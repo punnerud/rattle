@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // library.sh --catch-panics: a panic in a call from outside goes back to that call's caller.
-// No proof covers this file, catch.s or redirect.rs.
+// No proof covers this file or catch.s.
 //
 // Each export NAME gets a stub, rattle_catch_call_NAME, which takes the same arguments. If the export
 // panics, the stub returns zeros. After every call, ask rattle_catch_outcome whether it did.
@@ -12,7 +12,7 @@
 //    whose record still counts the call as open, so nothing unmaps or reuses it.
 //  - A call that entered Rattle more than once, as through a callback, isn't recovered. Frames of
 //    other code could lie between, so the process ends, as it does without this file. The same goes
-//    for a call from one of Rattle's own threads, which stays on that thread's stack.
+//    for a call from one of Rattle's own threads, since it would return to Rattle's code.
 //  - Only the runtime's panic routine comes here. An overflowed stack and a bad address end the
 //    process as before. So does a panic on one of Rattle's own threads. std::process::abort() does
 //    come here: the compiler makes the same call for it as for a `panic!` that prints nothing.
@@ -40,6 +40,7 @@ struct call {
   uint64_t saved[21];  // catch.s has the layout
   int active;          // between a stub's start and its end
   int entries;         // how often this call has entered Rattle
+  int own_thread;      // Rattle started this thread
   int outcome;
   size_t length;
   char message[MESSAGE];
@@ -84,7 +85,7 @@ HIDDEN uint64_t rattle_catch_end(void) {
 
 // Whether this thread is in a call that it made from its own stack, with no other code in between.
 static int can_leave(void) {
-  if (!call.active || call.entries != 1) return 0;
+  if (!call.active || call.entries != 1 || call.own_thread) return 0;
   pthread_t self = pthread_self();
   uint64_t top = (uint64_t)(uintptr_t)pthread_get_stackaddr_np(self), sp = call.saved[12];
   return sp <= top && top - sp <= pthread_get_stacksize_np(self);
@@ -146,8 +147,12 @@ HIDDEN ssize_t rattle_catch_write(int file, const void *bytes, size_t size) {
 
 // _enter asks for the thread's record once each time that foreign code calls Rattle.
 HIDDEN void *rattle_catch_getspecific(pthread_key_t key) {
+  void *record = pthread_getspecific(key);
   if (call.active) call.entries++;
-  return pthread_getspecific(key);
+  // hosted's enter.rt marks the record of a thread of ours so. With the proved encoder, C is on such a thread's
+  // pthread stack too, so sp doesn't tell.
+  call.own_thread = (uintptr_t)record & 1;
+  return record;
 }
 
 // The end of a thread that has called Rattle drops its thread locals, which is Rattle code too.

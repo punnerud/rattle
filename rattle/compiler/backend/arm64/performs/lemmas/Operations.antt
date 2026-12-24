@@ -1,0 +1,474 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The words of `operation_words` mean what the operation does, whatever is in the two registers.
+
+from Arm64.Decode use Instr, adds, decode, decode_more, eor, logic, orr, richer, sub, subs, sum
+use Arm64.Decode as Plain
+from Arm64.Execute use access_of, execute, invert, is_predictable, with_flags, wrap
+use Arm64.Richer as Richer
+from Arm64.RicherRuns use flags_of
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use Origin, after_integers
+from Rattle.arm64_performs.specs.Forms.Operations use at_width, operation_words, zero_test
+from Rattle.arm64_performs.specs.Lemmas.Stepping use put
+from Rattle.arm64_performs.specs.Shown use shown_flag
+from Rattle.arm64_theory.specs.Chip use cpu_of, machine_of
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_add, is_adds, is_eor, is_orr, is_subs
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.x64.specs.Flags use Flags, Is, flag
+from Rattle.x64.types use AluOp
+from Rattle.x64_theory.specs.Lemmas.Alu use alu_number, flags_number, logical
+from RattleFunction.Processor use Cpu
+from RattleLemmas.Widths use Width, w32, w64
+from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow
+from native.Bool use eqb
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, not, true
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+abbrev pub width_of : (wide : Bool) → Width
+width_of wide = cond wide w64 w32
+
+abbrev pub Numbers : (d n m : ℕ) → Type 0
+Numbers d n m = (d < 32) × (n < 32) × (m < 32)
+
+-- ## Words on 32 bits
+
+abbrev number : Richer.Bitwise → ℕ
+number Richer.Bitwise.and = 0
+number Richer.Bitwise.orr = 1
+number Richer.Bitwise.eor = 2
+number Richer.Bitwise.ands = 3
+
+few_numbers : (op : Richer.Bitwise) → number op < 4
+few_numbers Richer.Bitwise.and = omega
+few_numbers Richer.Bitwise.orr = omega
+few_numbers Richer.Bitwise.eor = omega
+few_numbers Richer.Bitwise.ands = omega
+
+mod _ (d n m : ℕ) (small : Numbers d n m) where
+  mod _ where
+    unfolding decode
+
+    sum_passes : (subtracts sets : Bool)
+        → let w = three_registers (0x0B000000 + cond subtracts (2 ^ 30) 0 + cond sets (2 ^ 29) 0) d n m in
+          decode w ≡ decode_more w
+    sum_passes true true = grind_qf only small
+    sum_passes true false = grind_qf only small
+    sum_passes false true = grind_qf only small
+    sum_passes false false = grind_qf only small
+
+    bitwise_passes : (op : Richer.Bitwise)
+        → let w = three_registers (0x0A000000 + number op * 2 ^ 29) d n m in decode w ≡ decode_more w
+    bitwise_passes op = grind_qf only (small, few_numbers op)
+
+    zero_passes : (wide : Bool) → decode (zero_test wide n) ≡ decode_more (zero_test wide n)
+    zero_passes true = grind_qf only small
+    zero_passes false = grind_qf only small
+
+  mod _ where
+    unfolding Richer.decode_richer
+
+    -- By the word's fields.
+    is_sum_by : (w : ℕ) (subtracts sets : Bool)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b01011) × (w / 2 ^ 22 % 2 ^ 2 ≡ 0) × (w / 2 ^ 21 % 2 ^ 1 ≡ 0)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ 0) × (w / 2 ^ 30 % 2 ^ 1 ≡ cond subtracts 1 0) × (w / 2 ^ 29 % 2 ^ 1 ≡ cond sets 1 0)
+        → w / 2 ^ 10 % 2 ^ 6 ≡ 0
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ n) × (w / 2 ^ 16 % 2 ^ 5 ≡ m)
+        → Richer.decode_richer w ≡ some (Richer.sum false subtracts sets Richer.lsl 0 d n m)
+    is_sum_by w true true kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by, registers.0, registers.1, registers.2) refl
+    is_sum_by w true false kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by, registers.0, registers.1, registers.2) refl
+    is_sum_by w false true kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by, registers.0, registers.1, registers.2) refl
+    is_sum_by w false false kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by, registers.0, registers.1, registers.2) refl
+
+    is_bitwise_by : (w : ℕ) (op : Richer.Bitwise)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b01010) × (w / 2 ^ 22 % 2 ^ 2 ≡ 0) × (w / 2 ^ 21 % 2 ^ 1 ≡ 0)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ 0) × (w / 2 ^ 29 % 2 ^ 2 ≡ number op)
+        → w / 2 ^ 10 % 2 ^ 6 ≡ 0
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ n) × (w / 2 ^ 16 % 2 ^ 5 ≡ m)
+        → Richer.decode_richer w
+          ≡ some (Richer.bitwise false op false Richer.lsl 0 d n m)
+    is_bitwise_by w Richer.Bitwise.and kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, by, registers.0, registers.1, registers.2) refl
+    is_bitwise_by w Richer.Bitwise.orr kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, by, registers.0, registers.1, registers.2) refl
+    is_bitwise_by w Richer.Bitwise.eor kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, by, registers.0, registers.1, registers.2) refl
+    is_bitwise_by w Richer.Bitwise.ands kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, by, registers.0, registers.1, registers.2) refl
+
+    -- `CMP` with zero, on both widths.
+    is_zero_test_by : (w : ℕ) (wide : Bool)
+        → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b10001) × (w / 2 ^ 21 % 2 ^ 8 ≡ 0b10001000) × (w / 2 ^ 23 % 2 ^ 6 ≡ 0b100010)
+        → (w / 2 ^ 31 % 2 ^ 1 ≡ cond wide 1 0) × (w / 2 ^ 30 % 2 ^ 1 ≡ 1) × (w / 2 ^ 29 % 2 ^ 1 ≡ 1)
+        → (w / 2 ^ 10 % 2 ^ 12 ≡ 0) × (w / 2 ^ 22 % 2 ^ 1 ≡ 0)
+        → (w / 2 ^ 0 % 2 ^ 5 ≡ 31) × (w / 2 ^ 5 % 2 ^ 5 ≡ n) × (eqb n 31 ≡ false)
+        → Richer.decode_richer w ≡ some (Richer.sum_constant wide true true 0 31 n)
+    is_zero_test_by w true kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by.0, by.1, registers.0, registers.1, registers.2) refl
+    is_zero_test_by w false kind flags by registers =
+        rw (kind.0, kind.1, kind.2, flags.0, flags.1, flags.2, by.0, by.1, registers.0, registers.1, registers.2) refl
+
+  mod _ where
+    unfolding decode_more
+
+    sum_follows : (subtracts sets : Bool)
+        → let w = three_registers (0x0B000000 + cond subtracts (2 ^ 30) 0 + cond sets (2 ^ 29) 0) d n m in
+          Richer.decode_richer w ≡ some (Richer.sum false subtracts sets Richer.lsl 0 d n m)
+        → decode_more w ≡ some (richer (Richer.sum false subtracts sets Richer.lsl 0 d n m))
+    sum_follows true true is = grind_qf only (small, is)
+    sum_follows true false is = grind_qf only (small, is)
+    sum_follows false true is = grind_qf only (small, is)
+    sum_follows false false is = grind_qf only (small, is)
+
+    bitwise_follows : (op : Richer.Bitwise) (it : Richer.Richer)
+        → let w = three_registers (0x0A000000 + number op * 2 ^ 29) d n m in
+          Richer.decode_richer w ≡ some it → decode_more w ≡ some (richer it)
+    bitwise_follows op it is = grind_qf only (small, few_numbers op, is)
+
+    zero_follows : (wide : Bool) (it : Richer.Richer)
+        → Richer.decode_richer (zero_test wide n) ≡ some it → decode_more (zero_test wide n) ≡ some (richer it)
+    zero_follows true it is = grind_qf only (small, is)
+    zero_follows false it is = grind_qf only (small, is)
+
+  pub is_sum_32 : (subtracts sets : Bool)
+      → decode (three_registers (0x0B000000 + cond subtracts (2 ^ 30) 0 + cond sets (2 ^ 29) 0) d n m)
+        ≡ some (richer (Richer.sum false subtracts sets Richer.lsl 0 d n m))
+  is_sum_32 subtracts sets =
+      sum_passes subtracts sets
+      ∙ sum_follows subtracts sets (
+        is_sum_by _ subtracts sets (omega only few, omega only few, omega only few)
+          (omega only few, omega only few, omega only few) (omega only few) (omega only few, omega only few, omega only few))
+    where
+      bits : (b : Bool) (k : ℕ) → (cond b k 0 ≡ k * cond b 1 0) × (cond b 1 0 < 2)
+      bits true k = (omega, omega)
+      bits false k = (omega, omega)
+
+      few : Numbers d n m × ((cond subtracts (2 ^ 30) 0 ≡ 2 ^ 30 * cond subtracts 1 0) × (cond subtracts 1 0 < 2))
+          × ((cond sets (2 ^ 29) 0 ≡ 2 ^ 29 * cond sets 1 0) × (cond sets 1 0 < 2))
+      few = (small, bits subtracts (2 ^ 30), bits sets (2 ^ 29))
+
+  pub is_bitwise_32 : (op : Richer.Bitwise)
+      → decode (three_registers (0x0A000000 + number op * 2 ^ 29) d n m)
+        ≡ some (richer (Richer.bitwise false op false Richer.lsl 0 d n m))
+  is_bitwise_32 op =
+      let few = few_numbers op in
+      bitwise_passes op
+      ∙ bitwise_follows op _ (
+        is_bitwise_by _ op (omega only (small, few), omega only (small, few), omega only (small, few))
+          (omega only (small, few), omega only (small, few)) (omega only (small, few))
+          (omega only (small, few), omega only (small, few), omega only (small, few)))
+
+  pub is_zero_test : (wide : Bool) → n < 31
+      → decode (zero_test wide n) ≡ some (richer (Richer.sum_constant wide true true 0 31 n))
+  is_zero_test wide fits = zero_passes wide ∙ zero_follows wide _ (by_width wide)
+    where
+      by_width : (wide : Bool)
+          → Richer.decode_richer (zero_test wide n) ≡ some (Richer.sum_constant wide true true 0 31 n)
+      by_width true =
+          is_zero_test_by _ true (omega only fits, omega only fits, omega only fits)
+            (omega only fits, omega only fits, omega only fits) (omega only fits, omega only fits)
+            (omega only fits, omega only fits, grind_qf only fits)
+      by_width false =
+          is_zero_test_by _ false (omega only fits, omega only fits, omega only fits)
+            (omega only fits, omega only fits, omega only fits) (omega only fits, omega only fits)
+            (omega only fits, omega only fits, grind_qf only fits)
+
+-- ## What they leave
+
+whole : (a : ℕ) → a < 2 ^ 64 → a % 2 ^ 64 ≡ a
+whole a fits = omega only fits
+
+low : (a : ℕ) → a % 2 ^ 32 < 2 ^ 32
+low a = omega
+
+same_low : (b : ℕ) → b % 2 ^ 32 * 2 ^ 0 % 2 ^ 32 ≡ b % 2 ^ 32
+same_low b = omega
+
+abbrev pub Writes : AluOp → Type 0
+Writes op = elim op [
+  | AluOp.Cmp ↦ false ≡ true
+  | AluOp.Adc ↦ false ≡ true
+  | AluOp.Sbb ↦ false ≡ true
+  | _ ↦ Unit
+]
+
+abbrev pub cut : (wide : Bool) → ℕ → ℕ
+cut wide a = a % 2 ^ cond wide 64 32
+
+abbrev pub on_32 : ℕ → ℕ
+on_32 b = b % 2 ^ 32 * 2 ^ 0 % 2 ^ 32
+
+abbrev pub quiet : (wide : Bool) → AluOp → (d n m : ℕ) → Instr
+quiet true AluOp.Sub d n m = sum sub d n m
+quiet true AluOp.And d n m = logic Plain.and d n m
+quiet true AluOp.Or d n m = logic orr d n m
+quiet true AluOp.Xor d n m = logic eor d n m
+quiet true _ d n m = sum Plain.add d n m
+quiet false AluOp.Sub d n m = richer (Richer.sum false true false Richer.lsl 0 d n m)
+quiet false AluOp.And d n m = richer (Richer.bitwise false Richer.Bitwise.and false Richer.lsl 0 d n m)
+quiet false AluOp.Or d n m = richer (Richer.bitwise false Richer.Bitwise.orr false Richer.lsl 0 d n m)
+quiet false AluOp.Xor d n m = richer (Richer.bitwise false Richer.Bitwise.eor false Richer.lsl 0 d n m)
+quiet false _ d n m = richer (Richer.sum false false false Richer.lsl 0 d n m)
+
+abbrev pub quiet_code : AluOp → ℕ
+quiet_code AluOp.Sub = 0xCB000000
+quiet_code AluOp.And = 0x8A000000
+quiet_code AluOp.Or = 0xAA000000
+quiet_code AluOp.Xor = 0xCA000000
+quiet_code _ = 0x8B000000
+
+abbrev pub result : (wide : Bool) → AluOp → (a b : ℕ) → ℕ
+result true AluOp.Sub a b = wrap (a + invert b + 1)
+result true AluOp.And a b = bit_and a b
+result true AluOp.Or a b = bit_or a b
+result true AluOp.Xor a b = bit_xor a b
+result true _ a b = wrap (a + b + 0)
+result false AluOp.Sub a b = (a % 2 ^ 32 + (2 ^ 32 - 1 - on_32 b) + 1) % 2 ^ 32
+result false AluOp.And a b = bit_and (a % 2 ^ 32) (on_32 b)
+result false AluOp.Or a b = bit_or (a % 2 ^ 32) (on_32 b)
+result false AluOp.Xor a b = bit_xor (a % 2 ^ 32) (on_32 b)
+result false _ a b = (a % 2 ^ 32 + on_32 b + 0) % 2 ^ 32
+
+mod _ (d n m : ℕ) where
+  mod _ (small : Numbers d n m) where
+    mod _ where
+      unfolding decode
+
+      is_plain_sub : decode (three_registers 0xCB000000 d n m) ≡ some (sum sub d n m)
+      is_plain_sub = grind_qf only small
+
+      is_plain_and : decode (three_registers 0x8A000000 d n m) ≡ some (logic Plain.and d n m)
+      is_plain_and = grind_qf only small
+
+    pub is_quiet : (wide : Bool) (op : AluOp) → Writes op
+        → decode (three_registers (at_width wide (quiet_code op)) d n m) ≡ some (quiet wide op d n m)
+    is_quiet true AluOp.Add _ = is_add d n m small
+    is_quiet true AluOp.Sub _ = is_plain_sub
+    is_quiet true AluOp.And _ = is_plain_and
+    is_quiet true AluOp.Or _ = is_orr d n m small
+    is_quiet true AluOp.Xor _ = is_eor d n m small
+    is_quiet false AluOp.Add _ = is_sum_32 d n m small false false
+    is_quiet false AluOp.Sub _ = is_sum_32 d n m small true false
+    is_quiet false AluOp.And _ = is_bitwise_32 d n m small Richer.Bitwise.and
+    is_quiet false AluOp.Or _ = is_bitwise_32 d n m small Richer.Bitwise.orr
+    is_quiet false AluOp.Xor _ = is_bitwise_32 d n m small Richer.Bitwise.eor
+    is_quiet _ AluOp.Cmp never = absurd (cc only never)
+    is_quiet _ AluOp.Adc never = absurd (cc only never)
+    is_quiet _ AluOp.Sbb never = absurd (cc only never)
+
+  pub quiet_is_plain : (wide : Bool) (op : AluOp)
+      → (is_predictable (quiet wide op d n m) ≡ true)
+        × ((s : Registers) → access_of (quiet wide op d n m) s ≡ none)
+  quiet_is_plain true AluOp.Sub = (refl, λ _. refl)
+  quiet_is_plain true AluOp.And = (refl, λ _. refl)
+  quiet_is_plain true AluOp.Or = (refl, λ _. refl)
+  quiet_is_plain true AluOp.Xor = (refl, λ _. refl)
+  quiet_is_plain true _ = (refl, λ _. refl)
+  quiet_is_plain false AluOp.Sub = (refl, λ _. refl)
+  quiet_is_plain false AluOp.And = (refl, λ _. refl)
+  quiet_is_plain false AluOp.Or = (refl, λ _. refl)
+  quiet_is_plain false AluOp.Xor = (refl, λ _. refl)
+  quiet_is_plain false _ = (refl, λ _. refl)
+
+  pub quiet_runs : (wide : Bool) (op : AluOp) (cpu : Cpu Registers)
+      → cpu_of (execute (quiet wide op d n m) (machine_of cpu)) ≡ record {
+        registers = record cpu.registers {
+          x = put d (result wide op (reg cpu.registers n) (reg cpu.registers m)) cpu.registers.x;
+          pc = wrap (cpu.registers.pc + 4);
+        };
+        bytes = cpu.bytes;
+      }
+  quiet_runs true AluOp.Sub _ = refl
+  quiet_runs true AluOp.And _ = refl
+  quiet_runs true AluOp.Or _ = refl
+  quiet_runs true AluOp.Xor _ = refl
+  quiet_runs true _ _ = refl
+  quiet_runs false AluOp.Sub _ = refl
+  quiet_runs false AluOp.And _ = refl
+  quiet_runs false AluOp.Or _ = refl
+  quiet_runs false AluOp.Xor _ = refl
+  quiet_runs false _ _ = refl
+
+pub is_result : (wide : Bool) (op : AluOp) (a b : ℕ) → Writes op → (a < 2 ^ 64) × (b < 2 ^ 64)
+    → (result wide op a b < 2 ^ cond wide 64 32)
+      × (result wide op a b ≡ alu_number op 0 (width_of wide) (cut wide a) (cut wide b))
+is_result true AluOp.Add a b _ fits = (omega only fits, omega only fits)
+is_result true AluOp.Sub a b _ fits = (omega only fits, omega only fits)
+is_result true AluOp.And a b _ fits =
+    (omega only (bit_and-le_left a b, fits), rw (whole a fits.0, whole b fits.1) refl)
+is_result true AluOp.Or a b _ fits =
+    (bit_or-lt-two-pow 64 a b fits.0 fits.1, rw (whole a fits.0, whole b fits.1) refl)
+is_result true AluOp.Xor a b _ fits =
+    (bit_xor-lt-two-pow 64 a b fits.0 fits.1, rw (whole a fits.0, whole b fits.1) refl)
+is_result false AluOp.Add a b _ fits = (omega, omega)
+is_result false AluOp.Sub a b _ fits = (omega, omega)
+is_result false AluOp.And a b _ fits =
+    (omega only (bit_and-le_left (a % 2 ^ 32) (on_32 b), low a), rw (same_low b) refl)
+is_result false AluOp.Or a b _ fits =
+    (bit_or-lt-two-pow 32 (a % 2 ^ 32) (on_32 b) (low a) omega, rw (same_low b) refl)
+is_result false AluOp.Xor a b _ fits =
+    (bit_xor-lt-two-pow 32 (a % 2 ^ 32) (on_32 b) (low a) omega, rw (same_low b) refl)
+is_result _ AluOp.Cmp _ _ never _ = absurd (cc only never)
+is_result _ AluOp.Adc _ _ never _ = absurd (cc only never)
+is_result _ AluOp.Sbb _ _ never _ = absurd (cc only never)
+
+-- ## With flags
+
+abbrev pub IsRight : Registers → Flags → Flag → Type 0
+IsRight s flags f = Is (shown_flag s f) (flag flags f)
+
+abbrev pub with_nzcv : (flags : Registers) → Registers → Registers
+with_nzcv flags s = record s { n = flags.n; z = flags.z; c = flags.c; v = flags.v }
+
+abbrev pub loud : (wide subtracts : Bool) → (d n m : ℕ) → Instr
+loud true false d n m = sum adds d n m
+loud true true d n m = sum subs d n m
+loud false subtracts d n m = richer (Richer.sum false subtracts true Richer.lsl 0 d n m)
+
+abbrev pub loud_code : (subtracts : Bool) → ℕ
+loud_code subtracts = cond subtracts 0xEB000000 0xAB000000
+
+abbrev pub as_op : (subtracts : Bool) → AluOp
+as_op subtracts = cond subtracts AluOp.Sub AluOp.Add
+
+abbrev pub flags_after : (wide subtracts : Bool) → (a b : ℕ) → Registers → Registers
+flags_after true false a b s = with_flags a b 0 s
+flags_after true true a b s = with_flags a (invert b) 1 s
+flags_after false false a b s = flags_of 32 (a % 2 ^ 32) (on_32 b) 0 s
+flags_after false true a b s = flags_of 32 (a % 2 ^ 32) (2 ^ 32 - 1 - on_32 b) 1 s
+
+mod _ (d n m : ℕ) where
+  pub is_loud : (wide subtracts : Bool) → Numbers d n m
+      → decode (three_registers (at_width wide (loud_code subtracts)) d n m) ≡ some (loud wide subtracts d n m)
+  is_loud true false small = is_adds d n m small
+  is_loud true true small = is_subs d n m small
+  is_loud false false small = is_sum_32 d n m small false true
+  is_loud false true small = is_sum_32 d n m small true true
+
+  pub loud_is_plain : (wide subtracts : Bool)
+      → (is_predictable (loud wide subtracts d n m) ≡ true)
+        × ((s : Registers) → access_of (loud wide subtracts d n m) s ≡ none)
+  loud_is_plain true false = (refl, λ _. refl)
+  loud_is_plain true true = (refl, λ _. refl)
+  loud_is_plain false _ = (refl, λ _. refl)
+
+  pub loud_runs : (wide subtracts : Bool) (cpu : Cpu Registers)
+      → cpu_of (execute (loud wide subtracts d n m) (machine_of cpu)) ≡ record {
+        registers = record (with_nzcv (flags_after wide subtracts (reg cpu.registers n) (reg cpu.registers m) cpu.registers) cpu.registers) {
+          x = put d (result wide (as_op subtracts) (reg cpu.registers n) (reg cpu.registers m)) cpu.registers.x;
+          pc = wrap (cpu.registers.pc + 4);
+        };
+        bytes = cpu.bytes;
+      }
+  loud_runs true false _ = refl
+  loud_runs true true _ = refl
+  loud_runs false false _ = refl
+  loud_runs false true _ = refl
+
+-- C is CF's opposite after a subtraction, but CF itself after a sum, so `CFINV` follows that.
+abbrev pub flipped : Registers → Registers
+flipped s = record s { c = not s.c }
+
+mod _ (s : Registers) (a b : ℕ) where
+  subtracts_64 : (f : Flag) → (a < 2 ^ 64) × (b < 2 ^ 64) → after_integers f ≡ Origin.set
+      → IsRight (with_flags a (invert b) 1 s) (flags_number AluOp.Sub 0 w64 a b) f
+  subtracts_64 Flag.pf fits never = absurd (cc only never)
+  subtracts_64 Flag.af fits _ = tt
+  subtracts_64 Flag.cf fits _ = grind_qf only fits
+  subtracts_64 Flag.zf fits _ = grind_qf only fits
+  subtracts_64 Flag.sf fits _ = grind_qf only fits
+  subtracts_64 Flag.of fits _ = grind_qf only fits
+
+  adds_64 : (f : Flag) → (a < 2 ^ 64) × (b < 2 ^ 64) → after_integers f ≡ Origin.set
+      → IsRight (flipped (with_flags a b 0 s)) (flags_number AluOp.Add 0 w64 a b) f
+  adds_64 Flag.pf fits never = absurd (cc only never)
+  adds_64 Flag.af fits _ = tt
+  adds_64 Flag.cf fits _ = grind_qf only fits
+  adds_64 Flag.zf fits _ = grind_qf only fits
+  adds_64 Flag.sf fits _ = grind_qf only fits
+  adds_64 Flag.of fits _ = grind_qf only fits
+
+  subtracts_32 : (f : Flag) → (a < 2 ^ 32) × (b < 2 ^ 32) → after_integers f ≡ Origin.set
+      → IsRight (flags_of 32 a (2 ^ 32 - 1 - b) 1 s) (flags_number AluOp.Sub 0 w32 a b) f
+  subtracts_32 Flag.pf fits never = absurd (cc only never)
+  subtracts_32 Flag.af fits _ = tt
+  subtracts_32 Flag.cf fits _ = grind_qf only fits
+  subtracts_32 Flag.zf fits _ = grind_qf only fits
+  subtracts_32 Flag.sf fits _ = grind_qf only fits
+  subtracts_32 Flag.of fits _ = grind_qf only fits
+
+  adds_32 : (f : Flag) → (a < 2 ^ 32) × (b < 2 ^ 32) → after_integers f ≡ Origin.set
+      → IsRight (flipped (flags_of 32 a b 0 s)) (flags_number AluOp.Add 0 w32 a b) f
+  adds_32 Flag.pf fits never = absurd (cc only never)
+  adds_32 Flag.af fits _ = tt
+  adds_32 Flag.cf fits _ = grind_qf only fits
+  adds_32 Flag.zf fits _ = grind_qf only fits
+  adds_32 Flag.sf fits _ = grind_qf only fits
+  adds_32 Flag.of fits _ = grind_qf only fits
+
+pub subtracts_right : (wide : Bool) (s : Registers) (a b : ℕ) (f : Flag)
+    → (a < 2 ^ 64) × (b < 2 ^ 64)
+    → after_integers f ≡ Origin.set
+    → IsRight (flags_after wide true a b s) (flags_number AluOp.Sub 0 (width_of wide) (cut wide a) (cut wide b)) f
+subtracts_right true s a b f fits is = rw (whole a fits.0, whole b fits.1) (subtracts_64 s a b f fits is)
+subtracts_right false s a b f fits is = rw (same_low b) (subtracts_32 s (a % 2 ^ 32) (b % 2 ^ 32) f (low a, low b) is)
+
+pub adds_right : (wide : Bool) (s : Registers) (a b : ℕ) (f : Flag)
+    → (a < 2 ^ 64) × (b < 2 ^ 64)
+    → after_integers f ≡ Origin.set
+    → IsRight (flipped (flags_after wide false a b s)) (flags_number AluOp.Add 0 (width_of wide) (cut wide a) (cut wide b)) f
+adds_right true s a b f fits is = rw (whole a fits.0, whole b fits.1) (adds_64 s a b f fits is)
+adds_right false s a b f fits is = rw (same_low b) (adds_32 s (a % 2 ^ 32) (b % 2 ^ 32) f (low a, low b) is)
+
+-- ## The zero test
+
+abbrev pub tests_zero : (wide : Bool) → (n : ℕ) → Instr
+tests_zero wide n = richer (Richer.sum_constant wide true true 0 31 n)
+
+abbrev pub after_zero_test : (wide : Bool) → (a : ℕ) → Registers → Registers
+after_zero_test wide a s = flags_of (cond wide 64 32) (cut wide a) (2 ^ cond wide 64 32 - 1 - 0) 1 s
+
+pub zero_test_runs : (wide : Bool) (n : ℕ) (cpu : Cpu Registers)
+    → cpu_of (execute (tests_zero wide n) (machine_of cpu)) ≡ record {
+      registers = record (with_nzcv (after_zero_test wide (reg cpu.registers n) cpu.registers) cpu.registers) {
+        x = put 31 ((cut wide (reg cpu.registers n) + (2 ^ cond wide 64 32 - 1 - 0) + 1) % 2 ^ cond wide 64 32) cpu.registers.x;
+        pc = wrap (cpu.registers.pc + 4);
+      };
+      bytes = cpu.bytes;
+    }
+zero_test_runs true _ _ = refl
+zero_test_runs false _ _ = refl
+
+pub zero_test_right : (wide : Bool) (s : Registers) (a : ℕ) (f : Flag)
+    → after_integers f ≡ Origin.set
+    → IsRight (after_zero_test wide a s) (logical (width_of wide) (cut wide a)) f
+zero_test_right wide s a Flag.pf never = absurd (cc only never)
+zero_test_right wide s a Flag.af _ = tt
+zero_test_right true s a Flag.cf _ = grind_qf only []
+zero_test_right true s a Flag.zf _ = grind_qf only []
+zero_test_right true s a Flag.sf _ = grind_qf only []
+zero_test_right true s a Flag.of _ = grind_qf only []
+zero_test_right false s a Flag.cf _ = grind_qf only []
+zero_test_right false s a Flag.zf _ = grind_qf only []
+zero_test_right false s a Flag.sf _ = grind_qf only []
+zero_test_right false s a Flag.of _ = grind_qf only []
+
+pub logic_flags : (wide : Bool) (op : AluOp) (a b : ℕ)
+    → elim op [ AluOp.And ↦ Unit | AluOp.Or ↦ Unit | AluOp.Xor ↦ Unit | _ ↦ false ≡ true ]
+    → flags_number op 0 (width_of wide) a b ≡ logical (width_of wide) (alu_number op 0 (width_of wide) a b)
+logic_flags _ AluOp.And _ _ _ = refl
+logic_flags _ AluOp.Or _ _ _ = refl
+logic_flags _ AluOp.Xor _ _ _ = refl
+logic_flags _ AluOp.Add _ _ never = absurd (cc only never)
+logic_flags _ AluOp.Sub _ _ never = absurd (cc only never)
+logic_flags _ AluOp.Cmp _ _ never = absurd (cc only never)
+logic_flags _ AluOp.Adc _ _ never = absurd (cc only never)
+logic_flags _ AluOp.Sbb _ _ never = absurd (cc only never)

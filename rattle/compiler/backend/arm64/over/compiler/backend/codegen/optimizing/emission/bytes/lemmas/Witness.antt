@@ -1,0 +1,116 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `Relocated` can be met: a function that adds its argument, in the bytes that `try_encode` writes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.arm64_performs.specs.Lemmas.Stepping use PassesFlags
+from Rattle.arm64_performs.specs.Shown use Host
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.o3_bytes.specs.Lines use Line, item, referent_of, symbol
+from Rattle.o3_bytes.specs.Relocated use Lie, Relocated, Written
+from Rattle.object.specs.Code use Code, little_endian
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.machine.types use Reg, Width
+from Rattle.x64.types use AluOp, Coding, Inst, Op-Type as Op, Rm
+from Rattle.x64_asm.types use Item
+from native.Bool use leb
+from native.List use drop, get_elem?, get_or, get_or-append, get_or-drop
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev sum : Inst
+sum = Inst.Op Coding.Plain (Op.Alu AluOp.Add Width.W64 (record { n = 0 }) (Rm.Reg (record { n = 7 })))
+
+abbrev own : List Item
+own = [ Item.Here (record { id = 0 }), Item.Inst sum, Item.Inst Inst.Ret ]
+
+pub lines : List Line
+lines = map item own
+
+pub code : Code
+code = record {
+  bytes = [ 0, 0, 7, 171, 31, 64, 0, 213, 144, 132, 64, 248, 0, 2, 95, 214 ];
+  relocations = [];
+}
+
+pub offset : ℕ → ℕ
+offset zero = 0
+offset (suc zero) = 0
+offset (suc (suc zero)) = 8
+offset _ = 16
+
+-- The carry is claimed to be right after the sum. Nothing asks for it at the return.
+pub flags : ℕ → Flag → Bool
+flags at Flag.cf = leb 8 at
+flags _ _ = false
+
+-- Checked by computing.
+pub by_bytes : (bytes : List ℕ) (at : ℕ) (own : List ℕ) (rest : List ℕ)
+    → drop at bytes ≡ own ++ rest → Lie bytes at own
+by_bytes bytes at own rest same i small =
+    sym (get_or-drop at bytes i 0) ∙ ap (λ bytes. get_or bytes i 0) same ∙ get_or-append own rest 0 i small
+
+-- An item waits for no symbol.
+pub waits_not : (own : List Item) (i : ℕ) (line : Line) (target : Symbol)
+    → get_elem? (map item own) i ≡ some line
+    → ¬ (referent_of line ≡ some (symbol target))
+waits_not [] _ line _ never _ = none-ne-some line never
+waits_not (_ ∷ _) zero line _ same waits = none-ne-some _ (ap referent_of (some-injective _ _ same) ∙ waits)
+waits_not (_ ∷ rest) (suc i) line target same waits = waits_not rest i line target same waits
+
+pub can_be_relocated : Relocated lines [] code
+unfolding lines code offset flags code_bytes little_endian
+can_be_relocated = record {
+  flags = flags;
+  pool_start = 16;
+  piece = record {
+    id = 0; items = lines; frame = 0; at = 0; end = 16; offset = offset; label = λ _. 0;
+  };
+  has_items = refl;
+  is_assembled = record { first = refl; last = refl; each = each; inside = inside; labels = λ _. omega };
+  starts = refl;
+  is_small = omega;
+  pool_follows = omega;
+  pool_fits = omega;
+  has_header = inl omega;
+  has_pool = λ _ is_index. absurd (omega only is_index);
+  lists_each = λ target _ (i, line, found, waits, _). absurd (waits_not own i line target found waits);
+  lists_only = λ _ it never. absurd (none-ne-some it never);
+}
+  where
+    host : Host
+    host = record { is_read = flags }
+
+    sum_passes : PassesFlags host true sum 0 8
+    sum_passes Flag.cf _ = tt
+    sum_passes Flag.pf never = absurd (false≢true never)
+    sum_passes Flag.af never = absurd (false≢true never)
+    sum_passes Flag.zf never = absurd (false≢true never)
+    sum_passes Flag.sf never = absurd (false≢true never)
+    sum_passes Flag.of never = absurd (false≢true never)
+
+    inside : (i : ℕ) → (0 ≤ offset i) × (offset i ≤ 16)
+    inside zero = omega
+    inside (suc zero) = omega
+    inside (suc (suc zero)) = omega
+    inside (suc (suc (suc _))) = omega
+
+    each : (i : ℕ) (x : Line)
+        → get_elem? lines i ≡ some x
+        → Written flags 0 code.bytes (λ _. 0) (offset i) (offset (suc i)) x
+    each zero _ same = rw (← some-injective _ _ same) (refl, refl)
+    each (suc zero) _ same =
+        rw (← some-injective _ _ same) (
+          true, [ 0xAB070000, 0xD500401F ], refl,
+          (λ _. record { passes = sum_passes; leaves = tt; reads = tt }),
+          by_bytes code.bytes 0 (code_bytes [ 0xAB070000, 0xD500401F ]) [ 144, 132, 64, 248, 0, 2, 95, 214 ] refl, refl)
+    each (suc (suc zero)) _ same =
+        rw (← some-injective _ _ same) (
+          false, [ 0xF8408490, 0xD65F0200 ], refl,
+          (λ never. absurd (false≢true (sym never))),
+          by_bytes code.bytes 8 (code_bytes [ 0xF8408490, 0xD65F0200 ]) [] refl, refl)
+    each (suc (suc (suc _))) x never = absurd (none-ne-some x never)

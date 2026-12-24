@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Loads and stores.
+//!
+//! An access has room for an offset of nine bits. X16 is free, and a longer offset or an index goes there first.
+
+ghost {
+    from Rattle.arm64_performs.specs.Forms.Memory use
+        access_words, base_way, by_way, extend_words, index_way, index_word, load_words, scale_bits, store_words, way_to
+};
+ghost { from Rattle.arm64_performs.specs.Spelled use IsFetch, IsWay, Listed };
+
+use crate::spell::{Words, part, registers, sum};
+use machine::{Reg, Scale, Width};
+use x64::{Mem, Narrow, Rm};
+
+/// Up to three words, and then the base and the offset for the access.
+#[derive(Clone, Copy, Drop)]
+pub(crate) struct Way {
+    pub(crate) count: usize,
+    pub(crate) a: u32,
+    pub(crate) b: u32,
+    pub(crate) c: u32,
+    pub(crate) from: u32,
+    pub(crate) offset: u32,
+}
+
+fn index(n: u32, m: u32, scale: Scale) -> u32
+    requires { (n < 32) × (m < 16) }
+    ensures { result ≡ index_word n m (scale_bits scale) }
+{
+    let by = match scale {
+        Scale::X1 => 0,
+        Scale::X2 => 1,
+        Scale::X4 => 2,
+        Scale::X8 => 3,
+    };
+    registers(0x8B000000, 16, n, m) + by * 1024
+}
+
+/// X16 is Xn and `disp`. An offset has 32 bits, so two words have it.
+fn from_base(n: u32, disp: i32) -> Way
+    requires { n < 16 }
+    ensures { IsWay (Option.some result) (base_way n disp) }
+{
+    let by = disp.unsigned_abs();
+    if disp >= 0 && by < 256 {
+        return Way { count: 0, a: 0, b: 0, c: 0, from: n, offset: by };
+    }
+    if disp < 0 && by <= 256 {
+        return Way { count: 0, a: 0, b: 0, c: 0, from: n, offset: 512 - by };
+    }
+    let value = by as u64;
+    Way {
+        count: 3,
+        a: part(0xD2800000, 16, value, 0),
+        b: part(0xF2800000, 16, value, 1),
+        c: sum(disp < 0, n),
+        from: 16,
+        offset: 0,
+    }
+}
+
+/// The base and the index go in one word. An offset with no room in the access goes first, if one word has it, or has
+/// all but what fits in the access.
+fn from_index(n: u32, m: u32, scale: Scale, disp: i32) -> Option<Way>
+    requires { (n < 32) × (m < 16) }
+    ensures { IsWay result (index_way n m scale disp) }
+{
+    let by = disp.unsigned_abs();
+    if disp >= 0 && by < 256 {
+        return Some(Way { count: 1, a: index(n, m, scale), b: 0, c: 0, from: 16, offset: by });
+    }
+    if disp < 0 && by <= 256 {
+        return Some(Way { count: 1, a: index(n, m, scale), b: 0, c: 0, from: 16, offset: 512 - by });
+    }
+    if by >= 0x10000 {
+        let low = by % 0x10000;
+        if disp < 0 || low >= 256 {
+            return None;
+        }
+        return Some(Way {
+            count: 3,
+            a: part(0xD2800000, 16, by as u64, 1),
+            b: sum(false, n),
+            c: index(16, m, scale),
+            from: 16,
+            offset: low,
+        });
+    }
+    Some(Way {
+        count: 3,
+        a: part(0xD2800000, 16, by as u64, 0),
+        b: sum(disp < 0, n),
+        c: index(16, m, scale),
+        from: 16,
+        offset: 0,
+    })
+}
+
+pub(crate) fn way(place: &Mem) -> Option<Way>
+    ensures { IsWay result (way_to place.now) }
+{
+    match place {
+        Mem::Base { base, disp } if base.n < 16 => Some(from_base(base.n, *disp)),
+        Mem::Indexed { base, index, scale, disp } if base.n < 16 && index.n < 16 => {
+            from_index(base.n, index.n, *scale, *disp)
+        }
+        Mem::Scaled { index, scale, disp } if index.n < 16 => from_index(31, index.n, *scale, *disp),
+        _ => None,
+    }
+}
+
+/// `log` is the logarithm of the size in bytes.
+fn access(opcode: u32, log: u32, t: Reg, place: &Mem) -> Option<Words>
+    requires { (opcode ≤ 0x38400000) × (log < 4) }
+    ensures { Listed result (access_words opcode log t place.now) }
+{
+    if t.n >= 16 {
+        return None;
+    }
+    at_way(opcode, log, t.n, place)
+}
+
+/// The address, and then the access of register `t`, whichever kind it is.
+pub(crate) fn at_way(opcode: u32, log: u32, t: u32, place: &Mem) -> Option<Words>
+    requires { (opcode ≤ 0x3CC00000) × (log < 4) × (t < 16) }
+    ensures { Listed result (by_way opcode log t (way_to place.now)) }
+{
+    let way = way(place)?;
+    let last = opcode + log * 0x40000000 + way.offset * 0x1000 + way.from * 32 + t;
+    Some(match way.count {
+        0 => Words { count: 1, a: last, b: 0, c: 0, d: 0 },
+        1 => Words { count: 2, a: way.a, b: last, c: 0, d: 0 },
+        2 => Words { count: 3, a: way.a, b: way.b, c: last, d: 0 },
+        _ => Words { count: 4, a: way.a, b: way.b, c: way.c, d: last },
+    })
+}
+
+/// The address and the load of 2^log bytes into X17, for the words of an operation on it.
+pub(crate) fn fetch(log: u32, place: &Mem) -> Option<Words>
+    requires { log < 4 }
+    ensures { IsFetch result log (way_to place.now) }
+{
+    let way = way(place)?;
+    let last = 0x38400000 + log * 0x40000000 + way.offset * 0x1000 + way.from * 32 + 17;
+    Some(match way.count {
+        0 => Words { count: 1, a: last, b: 0, c: 0, d: 0 },
+        1 => Words { count: 2, a: way.a, b: last, c: 0, d: 0 },
+        2 => Words { count: 3, a: way.a, b: way.b, c: last, d: 0 },
+        _ => Words { count: 4, a: way.a, b: way.b, c: way.c, d: last },
+    })
+}
+
+pub(crate) fn load(log: u32, dst: Reg, place: &Mem) -> Option<Words>
+    requires { log < 4 }
+    ensures { Listed result (load_words log dst place.now) }
+{
+    access(0x38400000, log, dst, place)
+}
+
+pub(crate) fn store(w: Width, place: &Mem, src: Reg) -> Option<Words>
+    ensures { Listed result (store_words w place.now src) }
+{
+    let log = match w {
+        Width::W8 => 0,
+        Width::W16 => 1,
+        Width::W32 => 2,
+        Width::W64 => 3,
+    };
+    access(0x38000000, log, src, place)
+}
+
+pub(crate) fn extend(from: Narrow, dst: Reg, src: &Rm) -> Option<Words>
+    ensures { Listed result (extend_words from dst src.now) }
+{
+    let Rm::Mem { mem } = src else {
+        return None;
+    };
+    load(if let Narrow::N8 = from { 0 } else { 1 }, dst, mem)
+}

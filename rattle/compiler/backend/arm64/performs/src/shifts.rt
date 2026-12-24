@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `SHL`, `SHR` and `ROL` of a register by a constant: `EXTR`, with zero or itself before or after the register.
+
+ghost {
+    from Rattle.arm64_performs.specs.Forms.Shifts use alone, extract_word, loud_words, places, shift_word, shift_words
+};
+ghost { from Rattle.arm64_performs.specs.Forms.Operations use at_width };
+ghost { from Rattle.arm64_performs.specs.Spelled use AreListed, Listed };
+ghost { from Rattle.assembler.specs.Encoding use three_registers };
+
+use crate::integers::zero_test;
+use crate::spell::{self, FLIP, Long, Words, registers};
+use machine::Size;
+use x64::{Rm, ShiftOp};
+
+pub(crate) fn words(sets: bool, op: ShiftOp, s: Size, dst: &Rm, count: u8) -> Option<Long>
+    ensures { AreListed result (shift_words sets op s dst.now count) }
+{
+    let Rm::Reg { reg } = dst else {
+        return None;
+    };
+    let d = reg.n;
+    let (wide, places) = match s {
+        Size::S64 => (true, 64),
+        Size::S32 => (false, 32),
+    };
+    let by = count as u32 % places;
+    if d >= 16 || by == 0 {
+        return None;
+    }
+    if sets { loud(wide, op, d, by) } else { spell::alone(quiet(wide, op, d, by)) }
+}
+
+fn quiet(wide: bool, op: ShiftOp, d: u32, by: u32) -> Option<Words>
+    requires { (d < 16) × (0 < by) × (by < places wide) }
+    ensures { Listed result (alone (shift_word wide op d by)) }
+{
+    let places = if wide { 64 } else { 32 };
+    match op {
+        ShiftOp::Shl => spell::one(extract(wide, d, d, 31, places - by)),
+        ShiftOp::Shr => spell::one(extract(wide, d, 31, d, by)),
+        ShiftOp::Rol => spell::one(extract(wide, d, d, d, places - by)),
+        ShiftOp::Sar => None,
+    }
+}
+
+fn loud(wide: bool, op: ShiftOp, d: u32, by: u32) -> Option<Long>
+    requires { (d < 16) × (0 < by) × (by < places wide) }
+    ensures { AreListed result (loud_words wide op d by) }
+{
+    let places = if wide { 64 } else { 32 };
+    match op {
+        ShiftOp::Shl if by == 1 => spell::alone(spell::two(twice(wide, d, d), FLIP)),
+        ShiftOp::Shl => {
+            spell::alone(spell::three(extract(wide, 16, d, 31, places - (by - 1)), twice(wide, d, 16), FLIP))
+        }
+        ShiftOp::Shr => {
+            let first = extract(wide, 16, 31, d, by - 1);
+            let second = extract(wide, d, 31, 16, 1);
+            let tested = zero_test(wide, d);
+            Some(if wide {
+                Long {
+                    head: Words { count: 4, a: first, b: second, c: tested, d: 0xBA1F8603 },
+                    tail: Words { count: 1, a: FLIP, b: 0, c: 0, d: 0 },
+                }
+            } else {
+                Long {
+                    head: Words { count: 4, a: first, b: second, c: tested, d: 0xBA0F8601 },
+                    tail: Words { count: 2, a: 0xBA1F8602, b: FLIP, c: 0, d: 0 },
+                }
+            })
+        }
+        ShiftOp::Rol if by == 1 => None,
+        ShiftOp::Rol => spell::alone(spell::three(extract(wide, d, d, d, places - by), 0xBA1F8402 + d * 32, FLIP)),
+        ShiftOp::Sar => None,
+    }
+}
+
+fn twice(wide: bool, d: u32, n: u32) -> u32
+    requires { (d < 32) × (n < 32) }
+    ensures { result ≡ three_registers (at_width wide 0xAB000000) d n n }
+{
+    registers(if wide { 0xAB000000 } else { 0x2B000000 }, d, n, n)
+}
+
+fn extract(wide: bool, d: u32, n: u32, m: u32, from: u32) -> u32
+    requires { (d < 32) × (n < 32) × (m < 32) × (from < 64) }
+    ensures { result ≡ extract_word wide d n m from }
+{
+    (if wide { 0x93C00000 } else { 0x13800000 }) + m * 0x10000 + from * 0x400 + n * 32 + d
+}

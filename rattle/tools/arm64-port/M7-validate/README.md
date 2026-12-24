@@ -2,7 +2,9 @@
 
 Does a function in the signed Mac executable do what Rattle proved?
 This experimental validator compares its instructions with the **MIR
-file written by the verdict**. Run it during a baseline build in a source
+file written by the verdict**. It reads the code of the
+older encoder, so it needs a compiler that `build-native.sh --quick-arm64` made, and
+refuses the proved encoder's code, which [has proofs of its own](../../../compiler/backend/arm64/README.md). Run it during a baseline build in a source
 checkout. A failed check stops publication of the executable.
 
 | Build option | Supported code | What it checks |

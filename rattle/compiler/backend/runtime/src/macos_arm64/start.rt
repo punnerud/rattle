@@ -13,8 +13,7 @@
 ghost { use Rattle.runtime.specs.Darwin as parts };
 ghost { from Rattle.runtime.specs.Words use IsWhole, view };
 
-use super::encode::{self, EQ, FP, LR, SP};
-use super::words::{Jump, Target, Words};
+use super::words::{EQ, FP, LR, SP, Jump, Target, Words};
 
 /// Offsets into `Runtime::Settings`, as in the x86 runtime's thread.rt: where the space for tables
 /// starts, and its size.
@@ -25,30 +24,38 @@ pub const TABLES_SIZE: u32 = 8;
 /// threads.c writes the default size of a thread's stack here.
 pub const STACK_SIZE: u32 = 16;
 
-/// x29 and x30, then x19-x28.
-pub const SAVED_BYTES: i64 = 96;
+/// x29 and x30, then x19-x28, then q8-q15, whose lower halves C needs kept.
+pub const SAVED_BYTES: i64 = 224;
 
-/// Saves x19-x30 as C needs them kept, and points x29 at the frame.
+const SAVED_FLOATS: i64 = 96;
+
+/// Saves x19-x30 and q8-q15 as C needs them kept, and points x29 at the frame.
 pub fn open_c_frame(w: &mut Words)
     ensures { view w.new ≡ parts.open_c_frame (view w.old) }
 {
-    w.put(encode::stp_pre(FP, LR, SP, -SAVED_BYTES));
-    w.put(encode::mov_sp(FP, SP));
+    w.put(runtime_words::stp_pre(FP, LR, SP, -SAVED_BYTES));
+    w.put(runtime_words::mov_sp(FP, SP));
     for pair in 0..5u32 {
-        w.put(encode::stp(19 + 2 * pair, 20 + 2 * pair, SP, 16 + 16 * pair as i64));
+        w.put(runtime_words::stp(19 + 2 * pair, 20 + 2 * pair, SP, 16 + 16 * pair as i64));
+    }
+    for pair in 0..4u32 {
+        w.put(runtime_words::stp_q(8 + 2 * pair, 9 + 2 * pair, SP, SAVED_FLOATS + 32 * pair as i64));
     }
 }
 
-/// Goes back to the C stack that x22 holds, puts back x19-x30, and returns.
+/// Goes back to the C stack that x22 holds, puts back x19-x30 and q8-q15, and returns.
 pub fn close_c_frame(w: &mut Words)
     ensures { view w.new ≡ parts.close_c_frame (view w.old) }
 {
-    w.put(encode::mov_sp(SP, 22));
+    w.put(runtime_words::mov_sp(SP, 22));
     for pair in 0..5u32 {
-        w.put(encode::ldp(19 + 2 * pair, 20 + 2 * pair, SP, 16 + 16 * pair as i64));
+        w.put(runtime_words::ldp(19 + 2 * pair, 20 + 2 * pair, SP, 16 + 16 * pair as i64));
     }
-    w.put(encode::ldp_post(FP, LR, SP, SAVED_BYTES));
-    w.put(encode::RET);
+    for pair in 0..4u32 {
+        w.put(runtime_words::ldp_q(8 + 2 * pair, 9 + 2 * pair, SP, SAVED_FLOATS + 32 * pair as i64));
+    }
+    w.put(runtime_words::ldp_post(FP, LR, SP, SAVED_BYTES));
+    w.put(runtime_words::RET);
 }
 
 /// Up to the tables. x0-x2 are still `main`'s argc, argv and envp. Leaves sp on the Rattle stack,
@@ -56,6 +63,7 @@ pub fn close_c_frame(w: &mut Words)
 /// the image's), x29 = 0 (the end of a backtrace) and the C stack in x22. The space for tables
 /// starts `tables_offset` bytes into the settings (the x86 runtime's `slots::END`).
 pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -> Words
+    requires { tables_offset < 4096 }
     ensures { IsWhole result }
 {
     let mut w = Words::new();
@@ -66,7 +74,7 @@ pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -
     // stack's top in x0, or 0, and its limit in x1.
     w.address(3, Target::InputBounds);
     w.address(4, Target::Settings);
-    w.put(encode::mov_reg(23, 4));
+    w.put(runtime_words::mov_reg(23, 4));
     w.constant(5, default_stack);
     w.constant(6, reserve);
     w.call(Target::Foreign("rattle_darwin_start"));
@@ -74,16 +82,16 @@ pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -
     w.branch(Target::Overflow);
     w.bind(mapped);
 
-    w.put(encode::add_imm(9, 23, tables_offset));
-    w.put(encode::str_x(9, 23, TABLES_START));
+    w.put(runtime_words::add_imm(9, 23, tables_offset));
+    w.put(runtime_words::str_x(9, 23, TABLES_START));
     w.constant(10, tables);
-    w.put(encode::str_x(10, 23, TABLES_SIZE));
+    w.put(runtime_words::str_x(10, 23, TABLES_SIZE));
 
-    w.put(encode::mov_sp(22, SP));
-    w.put(encode::mov_sp(SP, 0));
-    w.put(encode::mov_reg(27, 1));
-    w.put(encode::movz(28, 0, 0));
-    w.put(encode::movz(FP, 0, 0));
+    w.put(runtime_words::mov_sp(22, SP));
+    w.put(runtime_words::mov_sp(SP, 0));
+    w.put(runtime_words::mov_reg(27, 1));
+    w.put(runtime_words::movz(28, 0, 0));
+    w.put(runtime_words::movz(FP, 0, 0));
     fill_in_pointers(&mut w);
     w.finish();
     w
@@ -95,7 +103,7 @@ pub fn tail() -> Words
 {
     let mut w = Words::new();
     w.call(Target::Main);
-    w.put(encode::and_low_byte(0, 6));
+    w.put(runtime_words::and_low_byte(0, 6));
     close_c_frame(&mut w);
     w.finish();
     w
@@ -113,14 +121,14 @@ pub fn fill_in_pointers(w: &mut Words)
     w.address(10, Target::PointersStart);
     w.address(11, Target::PointersEnd);
     w.bind(next);
-    w.put(encode::cmp_reg(10, 11));
+    w.put(runtime_words::cmp_reg(10, 11));
     w.jump(Jump::BCond(EQ), done);
-    w.put(encode::ldr_x(12, 10, 0));
-    w.put(encode::ldr_x(13, 10, 16));
-    w.put(encode::add_reg(12, 12, 9));
-    w.put(encode::add_reg(13, 13, 9));
-    w.put(encode::str_x(13, 12, 0));
-    w.put(encode::add_imm(10, 10, 24));
+    w.put(runtime_words::ldr_x(12, 10, 0));
+    w.put(runtime_words::ldr_x(13, 10, 16));
+    w.put(runtime_words::add_reg(12, 12, 9));
+    w.put(runtime_words::add_reg(13, 13, 9));
+    w.put(runtime_words::str_x(13, 12, 0));
+    w.put(runtime_words::add_imm(10, 10, 24));
     w.jump(Jump::B, next);
     w.bind(done);
 }

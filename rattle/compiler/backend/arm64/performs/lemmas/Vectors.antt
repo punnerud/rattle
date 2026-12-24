@@ -1,0 +1,431 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Moves of 128 bits: between vector registers, and from and to memory.
+
+from Arm64.Decode use Instr, decode, decode_more, ldur_q, richer, stur_q, unscaled
+from Arm64.Execute use access_address
+use Arm64.Execute
+use Arm64.Richer as Richer
+from Arm64.RicherRuns use gathered, lane_at, shuffled
+from Arm64.State use Registers, vector
+from Prim.Native.Nat use bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use load_q, store_q
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Memory use Way, access_word, by_way, way_to
+from Rattle.arm64_performs.specs.Forms.Vectors use
+    clear_word, is_itself, load_quad, low_halves_word, shuffle_words, takes_upper, upper_twice_word, vector_access_words, vector_load_words, vector_move_words, vector_operation_words,
+    vector_store_words
+from Rattle.arm64_performs.specs.Lemmas.Alone use one_word_is_sound, passes_all, tested_word_is_sound
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Memory use Quiet, all_words, last_length, reads_at, stores_alike, writes_at
+from Rattle.arm64_performs.specs.Lemmas.Places use Between, is_no_stack, reaches, way_usable
+from Rattle.arm64_performs.specs.Lemmas.Reading use is_high_twice, is_low_halves, is_whole_or, is_whole_xor
+from Rattle.arm64_performs.specs.Lemmas.Returns use loads_alike
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, sets_vector, shows, stands
+from Rattle.arm64_performs.specs.Shown use AreLow, Host, Shows, permissions, shown_flag
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, Goes, HasWords, ends, first_step, then, word_at
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.machine.types use Vreg, Width
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.Flags use Is, flag
+from Rattle.x64.specs.State use Core, State, address
+from Rattle.x64.specs.Packed use lane_val, packed_val
+from Rattle.x64.specs.Vectors use four
+from Rattle.x64.types use
+    Coding, Inst, Mem-Type as Mem, Op-Type as Op, Xm, vector-LaneOp as LaneOp, vector-PackedOp as PackedOp,
+    vector-Whole as Whole
+from Rattle.x64_theory.specs.Lemmas.Packed use unpack_low_law
+from Rattle.x64_theory.specs.Lemmas.Shuffles use pshufd_law
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Lanes use join_lanes, lanes
+from RattleLemmas.Memory use allowed, can_read, can_write, load_bytes, store_bytes, update
+from RattleLemmas.Processor use IsWellFormed, at, set_mem
+from RattleLemmas.Proofs.Memory use load_bytes-lt
+
+from RattleLemmas.Widths use w64
+from RattleLists.Cases use both_true, by_test, guarded, same_some
+from RattleX86Arithmetic.Proofs.Packed use zipLanes-pxor
+from RattleX86Words.Proofs.Words use toNat-xor
+from X86.Base.Bits use ofNat
+from native.Bits use bit_or_self, bit_xor_self
+from native.Bool use eqb, ltb
+from RattleLemmas.Proofs.Tests use eq_of_eqb, lt_of_ltb
+from native.List use length
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Between registers
+
+pub vector_moves_are_sound : (sets : Bool) (d x : Vreg)
+    → Sound sets (plain_op (Op.Movaps d x)) (vector_move_words d x)
+unfolding exec perform meaning
+vector_moves_are_sound sets d x =
+    one_word_is_sound sets _ d.n x.n _ (richer (Richer.whole true Richer.Whole.orr d.n x.n x.n))
+      (λ core. record core { vec = update core.vec d.n (core.vec x.n) })
+      (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+      (λ small. (is_whole_or d.n x.n (omega only small), omega only small))
+      (λ _ _. refl) (λ _. refl)
+      λ core cpu small well stands.
+        let own = vector cpu.registers x.n % 2 ^ 128 in
+        sets_vector d.n (bit_or own own) (core.vec x.n)
+          (omega only (bit_or_self own, stands.vec x.n small.1)) stands
+
+-- ## Zero
+
+cancels : (a : ℕ) → packed_val PackedOp.Xorps a a ≡ 0
+unfolding packed_val
+cancels a = rw (zipLanes-pxor 32 refl (ofNat 128 a), toNat-xor) (bit_xor_self _)
+
+abbrev itself : Coding → (d x : Vreg) → Inst
+itself coding d x = Inst.Op coding (Op.Vector (Whole.Packed PackedOp.Xorps) d x (Xm.Xmm x))
+
+-- Only VEX reaches the bits above 128, which A64 doesn't have.
+abbrev cleared : Coding → (d : ℕ) → Core → Core
+cleared Coding.Plain d core = record core { vec = update core.vec d 0 }
+cleared Coding.Vex d core = record core { vec = update core.vec d 0; high = update core.high d 0 }
+
+mod _ where
+  unfolding exec perform meaning
+  clears : (coding : Coding) (d x : Vreg) (core : Core) (next : ℕ)
+      → exec (itself coding d x) next core ≡ some (at next (cleared coding d.n core))
+  clears Coding.Plain d x core next =
+      ap (λ (value : ℕ). some (at next (record core { vec = update core.vec d.n value }))) (cancels (core.vec x.n))
+  clears Coding.Vex d x core next =
+      ap (λ (value : ℕ). some (at next (record core { vec = update core.vec d.n value; high = update core.high d.n 0 })))
+        (cancels (core.vec x.n))
+
+zero_is_sound : (sets : Bool) (coding : Coding) (d x : Vreg)
+    → Sound sets (itself coding d x)
+      (cond (is_ours d.n && is_ours x.n) (some [ clear_word d.n x.n ]) none)
+zero_is_sound sets coding d x =
+    one_word_is_sound sets _ d.n x.n _ (richer (Richer.whole true Richer.Whole.eor d.n x.n x.n)) (cleared coding d.n)
+      (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+      (λ small. (is_whole_xor d.n x.n (omega only small), omega only small))
+      (clears coding d x) (same_flags coding)
+      λ core cpu small well stands. any_coding coding core
+        (sets_vector d.n _ 0 (rw (bit_xor_self (vector cpu.registers x.n % 2 ^ 128)) refl) stands)
+  where
+    same_flags : (coding : Coding) (core : Core) → (cleared coding d.n core).flags ≡ core.flags
+    same_flags Coding.Plain _ = refl
+    same_flags Coding.Vex _ = refl
+
+    any_coding : (coding : Coding) (core : Core) {x q bytes : ℕ → ℕ}
+        → Stands (record core { vec = update core.vec d.n 0 }) x q bytes
+        → Stands (cleared coding d.n core) x q bytes
+    any_coding Coding.Plain _ it = it
+    any_coding Coding.Vex _ it = record { gpr = it.gpr; vec = it.vec; same_bytes = it.same_bytes }
+
+-- ## Halves put together
+
+both_halves : (a b : ℕ) → lane_val LaneOp.UnpackLow w64 a b ≡ a % 2 ^ 64 + b % 2 ^ 64 * 2 ^ 64
+unfolding join_lanes lanes
+both_halves a b = unpack_low_law Width.W64 a b ∙ omega
+
+high_twice : (a : ℕ) → a < 2 ^ 128 → four 0xEE a ≡ a / 2 ^ 64 + a / 2 ^ 64 * 2 ^ 64
+unfolding join_lanes lanes
+high_twice a small = pshufd_law 0xEE a ∙ omega only small
+
+abbrev joined : (d first second : Vreg) → Coding → Inst
+joined d first second coding = Inst.Op coding (Op.Vector (Whole.Lanes LaneOp.UnpackLow Width.W64) d first (Xm.Xmm second))
+
+-- Only VEX reaches the bits above 128, which A64 doesn't have.
+abbrev becoming : Coding → (d value : ℕ) → Core → Core
+becoming Coding.Plain d value core = record core { vec = update core.vec d value }
+becoming Coding.Vex d value core = record core { vec = update core.vec d value; high = update core.high d 0 }
+
+mod _ (d first second : Vreg) where
+  unfolding exec perform meaning
+  joins : (coding : Coding) (core : Core) (next : ℕ)
+      → exec (joined d first second coding) next core
+        ≡ some (at next (becoming coding d.n (lane_val LaneOp.UnpackLow w64 (core.vec first.n) (core.vec second.n)) core))
+  joins Coding.Plain core next = refl
+  joins Coding.Vex core next = refl
+
+low_halves : (d first second : Vreg) (core : Core) (s : Registers) {x bytes : ℕ → ℕ}
+    → (d.n < 16) × (first.n < 16) × (second.n < 16)
+    → Stands core x s.q bytes
+    → gathered 64 2 (λ i. shuffled Richer.zip1 2 i (lane_at 64 (vector s first.n)) (lane_at 64 (vector s second.n))) % 2 ^ 128
+      ≡ lane_val LaneOp.UnpackLow w64 (core.vec first.n) (core.vec second.n)
+unfolding gathered
+low_halves d first second core s small stands =
+    rw (both_halves (core.vec first.n) (core.vec second.n))
+      (omega only (stands.vec first.n small.1, stands.vec second.n small.2))
+
+upper_twice : (d x : Vreg) (core : Core) (s : Registers) {own bytes : ℕ → ℕ}
+    → (d.n < 16) × (x.n < 16)
+    → IsWellFormed core
+    → Stands core own s.q bytes
+    → gathered 64 2 (λ i. shuffled Richer.zip2 2 i (lane_at 64 (vector s x.n)) (lane_at 64 (vector s x.n))) % 2 ^ 128
+      ≡ four 0xEE (core.vec x.n)
+unfolding gathered
+upper_twice d x core s small well stands =
+    rw (high_twice (core.vec x.n) (well.1 x.n)) (omega only (stands.vec x.n small.1, well.1 x.n))
+
+joins_are_sound : (sets : Bool) (coding : Coding) (d first second : Vreg)
+    → Sound sets (joined d first second coding)
+      (cond (is_ours d.n && (is_ours first.n && is_ours second.n))
+        (some [ low_halves_word d.n first.n second.n ]) none)
+joins_are_sound sets coding d first second =
+    tested_word_is_sound sets _ _ ((d.n < 16) × (first.n < 16) × (second.n < 16))
+      (λ all. let (own, others) = both_true (is_ours d.n) _ all in
+        let (one, two) = both_true (is_ours first.n) _ others in
+        (lt_of_ltb d.n 16 own, lt_of_ltb first.n 16 one, lt_of_ltb second.n 16 two))
+      _ (richer (Richer.shuffle Richer.zip1 3 d.n first.n second.n))
+      (λ core. becoming coding d.n (lane_val LaneOp.UnpackLow w64 (core.vec first.n) (core.vec second.n)) core)
+      (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+      (λ small. (is_low_halves d.n second.n first.n (omega only small), omega only small))
+      (joins d first second coding) (same_flags coding)
+      λ core cpu small well stands. any_coding coding core _
+        (sets_vector d.n _ _ (low_halves d first second core cpu.registers small stands) stands)
+  where
+    same_flags : (coding : Coding) (core : Core)
+        → (becoming coding d.n (lane_val LaneOp.UnpackLow w64 (core.vec first.n) (core.vec second.n)) core).flags ≡ core.flags
+    same_flags Coding.Plain _ = refl
+    same_flags Coding.Vex _ = refl
+
+    any_coding : (coding : Coding) (core : Core) (value : ℕ) {x q bytes : ℕ → ℕ}
+        → Stands (record core { vec = update core.vec d.n value }) x q bytes
+        → Stands (becoming coding d.n value core) x q bytes
+    any_coding Coding.Plain _ _ it = it
+    any_coding Coding.Vex _ _ it = record { gpr = it.gpr; vec = it.vec; same_bytes = it.same_bytes }
+
+takes_upper_twice : (d x : Vreg) (core : Core) (next : ℕ)
+    → exec (plain_op (Op.Pshufd d x 0xEE)) next core
+      ≡ some (at next (record core { vec = update core.vec d.n (four 0xEE (core.vec x.n)) }))
+unfolding exec perform meaning
+takes_upper_twice _ _ _ _ = refl
+
+pub shuffles_are_sound : (sets : Bool) (d x : Vreg) (order : ℕ)
+    → Sound sets (plain_op (Op.Pshufd d x order)) (shuffle_words d x order)
+shuffles_are_sound sets d x order = by_test (takes_upper order)
+    (λ is. rw is (subst (λ (order : ℕ). Sound sets (plain_op (Op.Pshufd d x order))
+        (cond (is_ours d.n && is_ours x.n) (some [ upper_twice_word d.n x.n ]) none))
+      (sym (eq_of_eqb _ _ is)) twice))
+    λ is. rw is refused
+  where
+    twice : Sound sets (plain_op (Op.Pshufd d x 0xEE))
+        (cond (is_ours d.n && is_ours x.n) (some [ upper_twice_word d.n x.n ]) none)
+    twice =
+        one_word_is_sound sets _ d.n x.n _ (richer (Richer.shuffle Richer.zip2 3 d.n x.n x.n))
+          (λ core. record core { vec = update core.vec d.n (four 0xEE (core.vec x.n)) })
+          (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+          (λ small. (is_high_twice d.n x.n (omega only small), omega only small))
+          (takes_upper_twice d x) (λ _. refl)
+          λ core cpu small well stands.
+            sets_vector d.n _ _ (upper_twice d x core cpu.registers small well stands) stands
+
+pub vector_operations_are_sound : (sets : Bool) (coding : Coding) (by : Whole) (d first : Vreg) (src : Xm)
+    → Sound sets (Inst.Op coding (Op.Vector by d first src)) (vector_operation_words by d first src)
+vector_operations_are_sound sets coding (Whole.Packed PackedOp.Xorps) d first (Xm.Xmm second) =
+    by_test (is_itself first second)
+      (λ is. rw is (subst (λ (it : Vreg). Sound sets
+          (Inst.Op coding (Op.Vector (Whole.Packed PackedOp.Xorps) d first (Xm.Xmm it)))
+          (cond (is_ours d.n && is_ours first.n) (some [ clear_word d.n first.n ]) none))
+        (same_register first second (eq_of_eqb _ _ is)) (zero_is_sound sets coding d first)))
+      λ is. rw is refused
+  where
+    same_register : (a b : Vreg) → a.n ≡ b.n → a ≡ b
+    same_register _ _ is = ap (λ (n : ℕ). record { n = n }) is
+vector_operations_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W64) d first (Xm.Xmm second) =
+    joins_are_sound sets coding d first second
+vector_operations_are_sound _ _ _ _ _ _ = refused
+
+-- ## The access
+
+abbrev loaded : Core → (t target : ℕ) → Core
+loaded core t target = record core { vec = update core.vec t (load_bytes core.mem 16 target) }
+
+abbrev kept_in_memory : Core → (t target : ℕ) → Core
+kept_in_memory core t target = set_mem core (store_bytes core.mem 16 target (core.vec t))
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    {start : Cpu Registers} (well : IsWellFormed core) (low : AreLow (plain readable writable))
+    (t : ℕ) (place : Mem) (way : Way) (pc : ℕ) (is_ours : t < 16) (is_way : way_to place ≡ some way)
+    (it : Between core start start pc) (sizes : (pc % 4 ≡ 0) × (pc + 4 * length way.before + 4 < 2 ^ 47)) where
+  abbrev target : ℕ
+  target = address core.gpr place
+
+  abbrev end : ℕ
+  end = pc + 4 * length way.before + 4
+
+  abbrev Lands : Core → Type 0
+  Lands own =
+      (later : Cpu Registers) → Between own start later end → Runs arm64_chip image (plain readable writable) Then later
+
+  small : (t < 32) × (way.from < 32) × (way.offset < 512)
+  small = let usable = way_usable place way is_way in omega only (is_ours, usable.from, usable.offset)
+
+  loads : HasWords image pc (way.before ++ [ access_word load_quad 0 t way.from way.offset ])
+      → allowed can_read (permissions image (plain readable writable)) 16 target ≡ true
+      → Lands (loaded core t target)
+      → Goes image (plain readable writable) Then start
+  loads words may rest =
+      reaches well _ place way pc start is_way it (omega only sizes) words λ now is_now is_place left. elim left [
+        | then word ends ↦
+          let same : Arm64.Execute.load 16 (access_address unscaled way.from way.offset now.registers) now.bytes
+              ≡ load_bytes core.mem 16 target =
+            rw is_place (loads_alike now.bytes core.mem is_now.stands_for.same_bytes well.2 16 target) in
+          let fits : load_bytes core.mem 16 target % 2 ^ 128 ≡ load_bytes core.mem 16 target =
+            omega only (load_bytes-lt core.mem well.2 16 target) in
+          first_step (word_at is_now.is_at word) (omega only (is_now.is_at, sizes)) (load_q t way.from way.offset small)
+            (is_no_stack way.from (way_usable place way is_way).from)
+            (rw is_place (reads_at image readable writable low 16 target omega may))
+            (rest _ (record {
+              is_at = omega only (is_now.is_at, sizes);
+              stands_for = sets_vector t _ _ (ap (◌% 2 ^ 128) same ∙ fits) is_now.stands_for;
+              flags = is_now.flags;
+            }))
+      ]
+
+  stores : HasWords image pc (way.before ++ [ access_word 0x3C800000 0 t way.from way.offset ])
+      → allowed can_write (permissions image (plain readable writable)) 16 target ≡ true
+      → Lands (kept_in_memory core t target)
+      → Goes image (plain readable writable) Then start
+  stores words may rest =
+      reaches well _ place way pc start is_way it (omega only sizes) words λ now is_now is_place left. elim left [
+        | then word ends ↦
+          first_step (word_at is_now.is_at word) (omega only (is_now.is_at, sizes)) (store_q t way.from way.offset small)
+            (is_no_stack way.from (way_usable place way is_way).from)
+            (rw is_place (writes_at image readable writable low 16 target omega may))
+            (rest _ (record {
+              is_at = omega only (is_now.is_at, sizes);
+              stands_for = record {
+                gpr = is_now.stands_for.gpr;
+                vec = is_now.stands_for.vec;
+                same_bytes = λ a.
+                    rw (is_place, is_now.stands_for.vec t is_ours)
+                      (stores_alike 16 target (core.vec t) now.bytes core.mem is_now.stands_for.same_bytes a);
+              };
+              flags = is_now.flags;
+            }))
+      ]
+
+-- ## The instructions
+
+-- What `vector_access_words` has if it has any.
+record Accessed (opcode t : ℕ) (place : Mem) (code : List ℕ) : Type 0 where
+  way : Way
+  is_ours : t < 16
+  is_way : way_to place ≡ some way
+  is_code : code ≡ way.before ++ [ access_word opcode 0 t way.from way.offset ]
+
+accessed : (opcode : ℕ) (t : Vreg) (place : Mem) (code : List ℕ)
+    → vector_access_words opcode t place ≡ some code
+    → Accessed opcode t.n place code
+accessed opcode t place code same =
+    let (is_ours, is) = guarded (is_ours t.n) _ code same in
+    by_way_to (way_to place) refl (lt_of_ltb t.n 16 is_ours) is
+  where
+    by_way_to : (found : Option Way) → way_to place ≡ found → t.n < 16 → by_way opcode 0 t.n found ≡ some code
+        → Accessed opcode t.n place code
+    by_way_to none _ _ never = absurd (none-ne-some code never)
+    by_way_to (some way) is_way small is =
+        record { way = way; is_ours = small; is_way = is_way; is_code = sym (same_some is) }
+
+fits : (opcode : ℕ) → opcode ≤ load_quad → (t : Vreg) (place : Mem) (code : List ℕ)
+    → vector_access_words opcode t place ≡ some code
+    → AreWords code
+fits opcode small t place code same =
+    let it = accessed opcode t place code same in
+    let usable = way_usable place it.way it.is_way in
+    rw it.is_code (all_words it.way.before _ usable.before (omega only (small, it.is_ours, usable.from, usable.offset)))
+
+-- After the access.
+ends_well : {host : Host} {sets : Bool} {it : Inst} {here next : ℕ} {image : Image} {code : List ℕ}
+    (is_quiet : Quiet sets it) (site : Site host image here next sets it code)
+    (core own : Core) (cpu later : Cpu Registers)
+    → own.flags ≡ core.flags
+    → Shows host core here cpu
+    → Between own cpu later next
+    → Shows host own next later
+ends_well {host} {sets} {it} {here} {next} is_quiet site core own cpu later same_flags shown done =
+    shows done.is_at
+      (λ f is_read. rw same_flags (by_flag f (shown.flags f
+        (passes_all {host = host} {sets = sets} {it = it} {here = here} {next = next} is_quiet site.flags.passes f is_read))))
+      done.stands_for
+  where
+    by_flag : (f : Flag) → Is (shown_flag cpu.registers f) (flag core.flags f)
+        → Is (shown_flag later.registers f) (flag core.flags f)
+    by_flag Flag.cf = rw done.flags.2 λ is. is
+    by_flag Flag.pf = rw done.flags.3 λ is. is
+    by_flag Flag.af = λ is. is
+    by_flag Flag.zf = rw done.flags.1 λ is. is
+    by_flag Flag.sf = rw done.flags.0 λ is. is
+    by_flag Flag.of = rw done.flags.3 λ is. is
+
+mod _ (t : Vreg) (place : Mem) (core : Core) (next : ℕ) (after : State) where
+  abbrev at_place : ℕ
+  at_place = address core.gpr place
+
+  -- An access that would end past the last address has no result at all, on x86.
+  loads_it : exec (plain_op (Op.VecLoad t place)) next core ≡ some after
+      → (allowed can_read core.perm 16 at_place ≡ true) × (after ≡ at next (loaded core t.n at_place))
+  unfolding exec perform meaning
+  loads_it = by_test (allowed can_read core.perm 16 at_place)
+    (λ may. by_test (ltb (at_place + 16) (2 ^ 64))
+      (λ ends_low. rw (may, ends_low) λ ran. (refl, sym (same_some ran)))
+      λ wraps. rw (may, wraps) λ never. absurd (cc only never))
+    λ may_not. rw may_not λ never. absurd (cc only never)
+
+  stores_it : exec (plain_op (Op.VecStore place t)) next core ≡ some after
+      → (allowed can_write core.perm 16 at_place ≡ true) × (after ≡ at next (kept_in_memory core t.n at_place))
+  unfolding exec perform meaning
+  stores_it = by_test (ltb (at_place + 16) (2 ^ 64))
+    (λ ends_low. by_test (allowed can_write core.perm 16 at_place)
+      (λ may. rw (ends_low, may) λ ran. (refl, sym (same_some ran)))
+      λ may_not. rw (ends_low, may_not) λ never. absurd (cc only never))
+    λ wraps. rw wraps λ never. absurd (cc only never)
+
+mod _ (sets : Bool) (t : Vreg) (place : Mem) (host : Host) (image : Image) (here next : ℕ) (code : List ℕ) where
+  does_load : vector_load_words t place ≡ some code
+      → Site host image here next sets (plain_op (Op.VecLoad t place)) code
+      → Does host image here next (plain_op (Op.VecLoad t place))
+  does_load same site readable writable low core cpu after well shown ran =
+      let own = accessed load_quad t place code same in
+      let count = ap length own.is_code ∙ last_length own.way.before _ in
+      let end : next ≡ here + 4 * length own.way.before + 4 = omega only (site.ends_at, count) in
+      let (may, is_after) = loads_it t place (record core { perm = permissions image (plain readable writable) }) next after ran in
+      loads {core = core} well low t.n place own.way here own.is_ours own.is_way
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+        (omega only (site.is_aligned, site.is_low, end))
+        (subst (HasWords image here) own.is_code site.has_words) may
+        λ later done. arrives (
+          rw is_after (ends_well (λ _. refl) site core _ cpu later refl shown
+            (record { is_at = done.is_at ∙ sym end; stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes }; flags = done.flags })))
+
+  does_store : vector_store_words place t ≡ some code
+      → Site host image here next sets (plain_op (Op.VecStore place t)) code
+      → Does host image here next (plain_op (Op.VecStore place t))
+  does_store same site readable writable low core cpu after well shown ran =
+      let own = accessed 0x3C800000 t place code same in
+      let count = ap length own.is_code ∙ last_length own.way.before _ in
+      let end : next ≡ here + 4 * length own.way.before + 4 = omega only (site.ends_at, count) in
+      let (may, is_after) = stores_it t place (record core { perm = permissions image (plain readable writable) }) next after ran in
+      stores {core = core} well low t.n place own.way here own.is_ours own.is_way
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+        (omega only (site.is_aligned, site.is_low, end))
+        (subst (HasWords image here) own.is_code site.has_words) may
+        λ later done. arrives (
+          rw is_after (ends_well (λ _. refl) site core _ cpu later refl shown
+            (record { is_at = done.is_at ∙ sym end; stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes }; flags = done.flags })))
+
+pub vector_loads_are_sound : (sets : Bool) (t : Vreg) (place : Mem)
+    → Sound sets (plain_op (Op.VecLoad t place)) (vector_load_words t place)
+vector_loads_are_sound sets t place = record {
+  does = λ host image here next code same site. does_load sets t place host image here next code same site;
+  fits = fits load_quad omega t place;
+}
+
+pub vector_stores_are_sound : (sets : Bool) (place : Mem) (t : Vreg)
+    → Sound sets (plain_op (Op.VecStore place t)) (vector_store_words place t)
+vector_stores_are_sound sets place t = record {
+  does = λ host image here next code same site. does_store sets t place host image here next code same site;
+  fits = fits 0x3C800000 omega t place;
+}

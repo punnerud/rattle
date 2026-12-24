@@ -7,23 +7,20 @@ from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, 
 from Rattle.o3_bytes.specs.Lines use
     Line, Referent, address_of, branch_to, byte_of, call_to, item, jump_to, pool, pool_byte,
     pool_header
+from Rattle.o3_bytes.specs.Processor use
+    Accesses, Host, MayRun, Registers, Shows, Step, outside, permissions
 from Rattle.x64.specs.Exec use exec, named, push, rax, spanned
 from Rattle.x64.specs.Flags use holds
 from Rattle.x64.specs.State use Core, State
 from Rattle.x64.types use Cond, Inst, SyncOp
 from Rattle.x64_asm.types use Item
-from Rattle.x64_performs.specs.Lemmas.Performs use view
-from Rattle.x86_processor.specs.Instruction use Host, MayRun, Registers, Step
-from Rattle.x86_processor.specs.Internal.Atomics use Accesses
-from Rattle.x86_processor.specs.Internal.Permissions use permissions
-from Rattle.x86_processor.specs.Internal.Showing use Shows
 from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain, reads
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use ◌>>=◌
 from RattleLemmas.Memory use update
-from RattleLemmas.Processor use IsWellFormed, at, set_gpr
+from RattleLemmas.Processor use IsWellFormed, at, set_gpr, set_mem
 from native.List use get_elem?, length
-from std.Bool use Bool, cond, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List
 from std.Option use Option, some
 from std.Path use ◌≡◌
@@ -37,9 +34,19 @@ Makes core it access = Accesses core.gpr it access
 
 -- The linker may send a call or a jump through a stub, which leaves the target in `rax`.
 abbrev pub arrived : (by_stub : Bool) (target : ℕ) → Core → Core
-arrived by_stub target core = record core {
+arrived by_stub target core = record (outside core) {
   gpr = cond by_stub (update core.gpr rax target) core.gpr;
 }
+
+-- The next instruction is another function's. A jump to an address in a register may also be to a row of a table, whose
+-- code may read a flag, so it isn't here.
+abbrev pub leaves : Inst → Bool
+leaves Inst.Ret = true
+leaves (Inst.CallTo _) = true
+leaves _ = false
+
+abbrev pub before : Inst → Core → Core
+before it core = cond (leaves it) (outside core) core
 
 mod _ (by_stub : Bool) (target : ℕ) where
   abbrev pub calling : (next : ℕ) → Core → Option State
@@ -67,7 +74,7 @@ mod _ (host : Host) (image : Image) where
       × ((later : Cpu Registers) → Step host image rights cpu later → Comes rights Then later)
 
   abbrev pub IsShown : State → Cpu Registers → Type 0
-  IsShown state = Shows host view state.core state.pc
+  IsShown state = Shows host state.core state.pc
 
   abbrev pub under : Rights → Core → Core
   under rights core = record core { perm = permissions image rights }
@@ -81,9 +88,55 @@ mod _ (host : Host) (image : Image) where
       → effect (under (plain readable writable) core) ≡ some after
       → Runs (plain readable writable) (IsShown after) cpu
 
-  -- It is one instruction, which may be atomic.
+  -- The processor gets to such registers in a few steps, whatever is in memory, and leaves memory alone. So it doesn't
+  -- matter what other threads do meanwhile.
+  pub data Quietly (Then : Registers → Type 0) : Registers → Type 0 where
+    settles : {now : Registers} → Then now → Quietly Then now
+    waits : {now : Registers}
+        → ((readable writable : ℕ → Bool) (bytes : ℕ → ℕ)
+            → MayRun host image (plain readable writable) (record { registers = now; bytes = bytes }))
+        → ((readable writable : ℕ → Bool) (bytes : ℕ → ℕ) (later : Cpu Registers)
+            → Step host image (plain readable writable) (record { registers = now; bytes = bytes }) later
+            → later.bytes ≡ bytes)
+        → ((readable writable : ℕ → Bool) (bytes : ℕ → ℕ) (later : Cpu Registers)
+            → Step host image (plain readable writable) (record { registers = now; bytes = bytes }) later
+            → Quietly Then later.registers)
+        → Quietly Then now
+
+  -- What an instruction does with the rights of ordinary code. Those don't let a processor make an atomic access.
+  abbrev pub Executes : (address : ℕ) → Inst → (next : ℕ) → Type 0
+  Executes _ (Inst.Sync _ _ _ _) _ = Unit
+  Executes address it next = From address λ core. exec it next (before it core)
+
+  -- They stand for this state with any bytes, since other threads may have written after the access.
+  abbrev pub IsDone : State → Registers → Type 0
+  IsDone after last =
+      (bytes : ℕ → ℕ)
+      → IsShown (at after.pc (set_mem after.core bytes)) (record { registers = last; bytes = bytes })
+
+  -- The next step makes the instruction's access, whatever other threads have written.
+  abbrev pub IsReady : Core → Inst → (next : ℕ) → Registers → Type 0
+  IsReady core it next now =
+      (access : Access) (bytes : ℕ → ℕ) (after : State)
+      → ((address : ℕ) → bytes address < 256)
+      → Makes (set_mem core bytes) it access
+      → exec it next (under (atomic access) (set_mem core bytes)) ≡ some after
+      → MayRun host image (atomic access) (record { registers = now; bytes = bytes })
+        × ((later : Cpu Registers)
+            → Step host image (atomic access) (record { registers = now; bytes = bytes }) later
+            → ((address : ℕ) → later.bytes address ≡ after.core.mem address)
+              × Quietly (IsDone after) later.registers)
+
+  -- If it is atomic, one of its steps makes the access, and the others leave memory alone.
   abbrev pub Syncs : (address : ℕ) → Inst → (next : ℕ) → Type 0
   Syncs address it next =
+      (core : Core) (registers : Registers)
+      → IsShown (at address core) (record { registers = registers; bytes = core.mem })
+      → Quietly (IsReady core it next) registers
+
+  -- The same in one step.
+  abbrev pub SyncsAtOnce : (address : ℕ) → Inst → (next : ℕ) → Type 0
+  SyncsAtOnce address it next =
       (access : Access) (core : Core) (cpu : Cpu Registers) (after : State)
       → Makes core it access
       → IsShown (at address core) cpu
@@ -100,7 +153,7 @@ mod _ (host : Host) (image : Image) where
   -- `address i` is where line `i` begins.
   mod _ (address label : ℕ → ℕ) (place : Referent → ℕ) where
     abbrev pub ItemBehaves : (here next : ℕ) → Item → Type 0
-    ItemBehaves here next (Item.Inst it) = From here (exec it next) × Syncs here it next
+    ItemBehaves here next (Item.Inst it) = Executes here it next × Syncs here it next
     ItemBehaves here next (Item.Here it) = (label it.id ≡ here) × (next ≡ here)
     ItemBehaves here _ (Item.Jmp to) = From here λ core. some (at (label to.id) core)
     ItemBehaves here next (Item.Jcc condition to) = From here λ core.

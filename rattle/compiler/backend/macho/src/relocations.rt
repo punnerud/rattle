@@ -16,6 +16,8 @@
 //! | `MovWide`, `Abs64`     | the base                   | none: the addend is a number                   |
 //! | `WordLow`, `WordHigh`  | a recipe, in `__text`      | none: a recipe's 64-bit distance, filled in    |
 //! | `WordLow`, `WordHigh`  | an item in another section | `SUBTRACTOR` (the user) and `UNSIGNED` of 8 bytes |
+//! | `NearWord`             | an item in `__text`        | none: a 32-bit distance, filled in             |
+//! | `NearWord`             | an item in another section or the base | `SUBTRACTOR` (the user) and `UNSIGNED` of 4 bytes |
 //! | a pointer in a static  | any                        | `UNSIGNED` of 8 bytes, which hold the addend   |
 //!
 //! The rest can't be written as a Mach-O object, and are `Error::Malformed`, or `Error::TooFar` for
@@ -113,28 +115,65 @@ impl Relocator {
                     if section as u8 == Section::Text as u8 {
                         relocation.apply(code, self.start + place, address);
                     } else if let Field::WordLow = relocation.field() {
-                        let Target::Local { symbol: own, section: own_section, .. } =
-                            resolver.resolve(scope, definition, definition.symbol())?
-                        else {
-                            return Err(malformed(definition));
-                        };
-                        if own_section as u8 != Section::Text as u8 {
-                            return Err(malformed(definition));
-                        }
                         // Its `WordHigh`, which is the other half of these 8 bytes, may be missing.
                         if code.len() - offset < 8 {
                             return Err(malformed(definition));
                         }
+                        let own = self.own_symbol(resolver, scope, definition)?;
                         let addend = 0u64.wrapping_sub(relocation.offset() as u64);
                         code[offset..offset + 8].copy_from_slice(&addend.to_le_bytes());
                         self.add(at, own, false, 3, ARM64_RELOC_SUBTRACTOR);
                         self.add(at, symbol, false, 3, ARM64_RELOC_UNSIGNED);
                     }
                 }
+                // The 32-bit distance to the target from the end of these 4 bytes, as on x86, which the
+                // proved A64 encoder refers to everything with. `ld` cuts one that doesn't fit, and says
+                // nothing. It can move the sections further apart than here, but macOS starts no program
+                // that reaches 2 GiB, where its libraries are.
+                Field::NearWord => {
+                    if let Target::Local { address, .. } = target {
+                        if i32::try_from(address.wrapping_sub(self.start + at + 4).cast_signed()).is_err() {
+                            return Err(too_far(definition));
+                        }
+                    }
+                    let (symbol, addend) = match target {
+                        Target::Local { section, address, .. }
+                            if section as u8 == Section::Text as u8 =>
+                        {
+                            relocation.apply(code, self.start + place, address);
+                            continue;
+                        }
+                        Target::Local { symbol, .. } => (symbol, 0),
+                        Target::Base { symbol, addend } => (symbol, addend),
+                        // Its code is in a library, which only a branch or a pointer gets to.
+                        Target::Foreign(_) => return Err(malformed(definition)),
+                    };
+                    let own = self.own_symbol(resolver, scope, definition)?;
+                    let addend = addend.wrapping_sub(relocation.offset() as u64 + 4).cast_signed();
+                    let Ok(stored) = i32::try_from(addend) else {
+                        return Err(too_far(definition));
+                    };
+                    code[offset..offset + 4].copy_from_slice(&stored.to_le_bytes());
+                    self.add(at, own, false, 2, ARM64_RELOC_SUBTRACTOR);
+                    self.add(at, symbol, false, 2, ARM64_RELOC_UNSIGNED);
+                }
                 _ => return Err(malformed(definition)),
             }
         }
         Ok(())
+    }
+
+    /// The symbol of an item in `__text`, which a `SUBTRACTOR` counts from.
+    fn own_symbol(
+        &self,
+        resolver: &Resolver<'_, '_>,
+        scope: &Scope,
+        definition: &Definition,
+    ) -> Result<u32, Error> {
+        match resolver.resolve(scope, definition, definition.symbol())? {
+            Target::Local { symbol, section, .. } if section as u8 == Section::Text as u8 => Ok(symbol),
+            _ => Err(malformed(definition)),
+        }
     }
 
     /// Handles the pointers of a static, whose bytes are `data`, `place` bytes into `__data`.

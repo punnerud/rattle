@@ -43,9 +43,10 @@ The bootstrap compiler and the full CLI produce the same bytes for `library/core
 - **Build and prove a program.** Follow the [Mac guide](../tools/release/GETTING-STARTED.md).
   The native proof driver checks the program and library without Bazel. The build wrapper’s
   `--prove` option builds the executable from the checked code.
-- **Choose a backend.** Use `--baseline` for ordinary builds. For experimental unproved
+- **Choose a backend.** Use `--baseline` for ordinary builds. Its code is written by the encoder that
+  [`compiler/backend/arm64`](../compiler/backend/arm64/README.md) proves. For experimental unproved
   development builds, use [Quick](../tools/arm64-port/M5-quick/README.md) with a compiler
-  built with `--quick-arm64`. Unsupported functions fall back to baseline.
+  built with `--quick-arm64`, which has the older encoder, without a proof. Unsupported functions fall back to baseline.
 - **Use existing code.** The [Mac build wrapper](../tools/rattle-mac/build.sh) accepts Rust
   crates and C files. [rattle-build](../tools/cargo/rattle-build) integrates Rattle with Cargo.
   [Darwin std](MACOS-STD.md) covers files, I/O, time, threads, sockets, processes and signals.
@@ -63,8 +64,8 @@ contracts. The Apple Silicon proof boundary is described above.
 
 ### Known limits
 
-- **Values of over 1 GiB to or from C.** On arm64, a call to or from C is refused at link time if its arguments and
-  result need a frame of over 1 GiB: "a value that `NAME` passes to or from foreign code is too large". Upstream's
+- **Values of over 256 MiB to or from C.** On arm64, a call to or from C is refused at link time if its arguments and
+  result need over 256 MiB on either stack (1 GiB with `--quick-arm64`): "a value that `NAME` passes to or from foreign code is too large". Upstream's
   x86-64 code takes values of over 2 GiB. Its test `tests/ffi/large_values` is kept and
   [listed as an expected refusal](../tools/arm64-port/upstream-tests/COUNTS.md).
 

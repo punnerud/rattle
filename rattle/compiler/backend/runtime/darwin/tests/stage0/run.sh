@@ -6,7 +6,7 @@
 # BACKEND=backend-a64, on a core base WORK (BASE, by default scratch/P0/base-core). It copies what it
 # checks into OUT/tree first, so that edits made meanwhile don't mix in.
 #
-#   words     src/macos_arm64/{encode,words,routines,start,spawn}.rt under the stand-in root of
+#   words     src/macos_arm64/{words,routines,start,spawn}.rt under the stand-in root of
 #             words/rtmac, and words/app, which prints every routine's words. The program runs here;
 #             compare_words.py checks its words against the twins in ../twins.S (test_threads --dump).
 #   front     the real src/macos_arm64.rt and its children under front/runtime, a stand-in of the
@@ -34,13 +34,14 @@ fi
 tree=$out/tree
 rm -rf "$tree" "$out/work" "$out/program" "$out/program.sums.new"
 mkdir -p "$tree"
-children=(encode words routines start spawn)
+children=(words routines start spawn)
 case $mode in
   words)
     cp -R "$here/words/rtmac" "$here/words/app" "$tree/"
     mkdir -p "$tree/rtmac/macos_arm64"
     for f in "${children[@]}"; do cp "$src/macos_arm64/$f.rt" "$tree/rtmac/macos_arm64/"; done
-    printf 'core %s\nrtmac %s\nos %s rtmac\n' "$repo/library/core/src/lib.rt" "$tree/rtmac/lib.rt" \
+    printf 'core %s\nruntime_words %s\nrtmac %s runtime_words\nos %s rtmac\n' \
+      "$repo/library/core/src/lib.rt" "$repo/compiler/backend/runtime/words/src/lib.rt" "$tree/rtmac/lib.rt" \
       "$tree/app/main.rt" > "$tree/crates"
     ;;
   front | negative)
@@ -66,7 +67,8 @@ case $mode in
       echo "base $tree/base/lib.rt std"
       echo "object $tree/object/lib.rt base std"
       echo "assembler $tree/arm64/assembler/lib.rt arm64_encode limits object std"
-      echo "runtime $tree/runtime/lib.rt assembler base limits object std"
+      echo "runtime_words $repo/compiler/backend/runtime/words/src/lib.rt"
+      echo "runtime $tree/runtime/lib.rt runtime_words assembler base limits object std"
       echo "app $tree/app/main.rt runtime base object std"
     } > "$tree/crates"
     ;;

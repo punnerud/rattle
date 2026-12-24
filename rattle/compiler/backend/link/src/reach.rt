@@ -4,17 +4,21 @@
 //! Checks that 32-bit distances reach their targets, and on arm64 the shorter ones too.
 
 ghost { from Rattle.limits.specs.TheConstants use MAX_OFFSET };
+ghost { from Rattle.link.specs.Internal.Layout use HasAddress, IsLayoutOf, address_in };
+ghost { from Rattle.link.specs.Internal.Parts use HasPlaces, all_land_in, lands_in };
+ghost { from Rattle.link.specs.Internal.References use HasReferences };
 ghost { from Rattle.link.specs.Internal.Sections use padded_total };
 ghost { from Rattle.link.specs.Link use all_relocations, definitions_of };
 ghost { from Rattle.object.specs.Code use has_near };
-ghost { from Rattle.object.specs.Stubs use all_reach };
+ghost { from Rattle.object.specs.Stubs use all_land, all_reach };
 ghost { from RattleLemmas.Lists use flat_map };
+ghost { from RattleLemmas.Quantifiers use All };
 ghost { from RattleLemmas.Results use IsOk };
 
 use crate::layout::Layout;
 use crate::{Error, contents};
 use limits::MAX_OFFSET;
-use object::{Definition, Field, Object, all_reach, has_near};
+use object::{Definition, Field, Object, Relocation, Symbol, all_reach, has_near};
 
 pub fn check(objects: &[Object], layout: &Layout<'_>) -> Result<(), Error>
     ensures {
@@ -60,7 +64,7 @@ pub fn check_batch(batch: &[Definition]) -> Result<(), Error>
     Ok(())
 }
 
-/// Checks that each reference reaches its target by the reach of its kind: on arm64 a `Branch26` only
+/// Checks that each reference reaches across the whole image, by the reach of its kind: on arm64 a `Branch26` only
 /// reaches within 128 MiB, a `Cond19` within 1 MiB and an `adrp` within 4 GiB. For x86 objects it
 /// agrees with `check`, but in an image of more than 1 MiB it looks at every relocation.
 pub fn check_each(objects: &[Object], layout: &Layout<'_>) -> Result<(), Error>
@@ -101,4 +105,75 @@ fn check_batch_within(batch: &[Definition], size: u64) -> Result<(), Error>
         }
     }
     Ok(())
+}
+
+/// Checks that each reference reaches its target where `layout` has the two. On arm64 a `Branch26` or a
+/// `Cond19` may do so in an image that it doesn't reach across. The rest go by the image's size.
+pub fn check_places(objects: &[Object], layout: &Layout<'_>) -> Result<(), Error>
+    requires is_layout { IsLayoutOf layout.now (definitions_of objects.now) }
+    requires has_references { All (HasReferences layout.now) objects.now }
+    ensures { IsOk result ↔ (all_land_in layout.now (definitions_of objects.now) ≡ true) }
+{
+    // No kind reaches less far than a `Cond19`.
+    if layout.sizes().padded_total() <= Field::Cond19.reach() {
+        return Ok(());
+    }
+    let batches = contents::batches(objects);
+    check_batches_in(batches.as_slice(), layout)
+}
+
+fn check_batches_in(batches: &[&[Definition]], layout: &Layout<'_>) -> Result<(), Error>
+    requires { All (HasPlaces layout.now) (flat_map (λ batch. batch.now) batches.now) }
+    ensures {
+        IsOk result ↔ (all_land_in layout.now (flat_map (λ batch. batch.now) batches.now) ≡ true)
+    }
+{
+    for batch in batches {
+        check_batch_in(*batch, layout)?;
+    }
+    Ok(())
+}
+
+fn check_batch_in(batch: &[Definition], layout: &Layout<'_>) -> Result<(), Error>
+    requires { All (HasPlaces layout.now) batch.now }
+    ensures { IsOk result ↔ (all_land_in layout.now batch.now ≡ true) }
+{
+    for definition in batch {
+        if !lands_in(definition, layout) {
+            return Err(Error::TooFar(definition.declaration().name().clone()));
+        }
+    }
+    Ok(())
+}
+
+fn lands_in(definition: &Definition, layout: &Layout<'_>) -> bool
+    requires { HasPlaces layout.now definition.now }
+    ensures { result ≡ lands_in layout.now definition.now }
+{
+    let relocations = definition.contents().relocations();
+    let size = layout.sizes().padded_total();
+    if all_reach(relocations, size) {
+        return true;
+    }
+    all_land(relocations, size, layout.address(definition.symbol()), layout)
+}
+
+fn all_land(
+    relocations: &[Relocation<Symbol>],
+    size: u64,
+    base: u64,
+    layout: &Layout<'_>,
+) -> bool
+    requires { All (λ r. HasAddress layout.now r.target) relocations.now }
+    ensures { result ≡ all_land (address_in layout.now) size base relocations.now }
+{
+    let mut found = true;
+    for relocation in relocations {
+        let field = relocation.field();
+        if size > field.reach() {
+            let place = base.wrapping_add(relocation.offset() as u64);
+            found &= field.is_branch() && field.is_within(place, layout.address(relocation.target()));
+        }
+    }
+    found
 }

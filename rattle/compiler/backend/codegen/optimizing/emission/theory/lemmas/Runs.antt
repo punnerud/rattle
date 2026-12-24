@@ -4,20 +4,20 @@
 -- Rules for runs of ordinary instructions.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.o3_bytes.specs.Behaves use Comes, From, under
-from Rattle.o3_emission.specs.Internal.Setup use Setup, ShownAt, frame, scene
+from Rattle.o3_bytes.specs.Behaves use Comes, From, Quietly, under
+from Rattle.o3_bytes.specs.Processor use Assumes, Registers, chip_may_run, has_stepped
+from Rattle.o3_emission.specs.Internal.Setup use Setup, ShownAt, frame, machine, scene
 from Rattle.o3_interface.specs.Emitted use HoldsNext, Performs, Runs
 from Rattle.o3_interface.specs.Frame use CpuOf, Frame, GrantsSpills, Scene
 from Rattle.o3_interface.specs.Held use Held
 from Rattle.wide_run.specs.Run use Act, Bytes, Fun, Junk, call, go, ret, stuck
 from Rattle.x64.specs.State use Core, State
-from Rattle.x86_processor.specs.Instruction use Registers
 from RattleFunction.Processor use Cpu, plain
 from RattleLemmas.Processor use IsWellFormed
 from std.Bool use Bool
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, some
-from std.Path use ◌≡◌
+from std.Path use subst, sym, ◌≡◌
 
 mod _ {scene : Scene} {readable writable : ℕ → Bool} where
   pub runs_then : {First Goal : ℕ → CpuOf scene → Type 0} {count : ℕ} {cpu : CpuOf scene}
@@ -30,6 +30,7 @@ mod _ {scene : Scene} {readable writable : ℕ → Bool} where
   runs_then (Runs.arrives first) rest = rest _ _ omega first
   runs_then (Runs.assumes given) rest =
       Runs.assumes λ sane mapped. runs_then (given sane mapped) rest
+  runs_then (Runs.reads_image given) rest = Runs.reads_image λ reads. runs_then (given reads) rest
   runs_then (Runs.executes may next) rest =
       Runs.executes may
         λ later step. runs_then (next later step) λ more last grows. rest more last omega
@@ -54,6 +55,8 @@ mod _ {scene : Scene} {readable writable : ℕ → Bool} where
           Runs.arrives (implies old new _ above below first)
       from old new below above (Runs.assumes given) =
           Runs.assumes λ sane mapped. from old new below above (given sane mapped)
+      from old new below above (Runs.reads_image given) =
+          Runs.reads_image λ reads. from old new below above (given reads)
       from old new below above (Runs.executes may next) =
           Runs.executes may λ later step. from (suc old) (suc new) omega omega (next later step)
 
@@ -154,13 +157,13 @@ mod _ {scene : Scene} (frame : Frame scene) (f : Fun)
 
 -- The core with the permissions that an ordinary instruction has.
 abbrev pub granted : Setup → (readable writable : ℕ → Bool) → Core → Core
-granted it readable writable = under it.x86.machine it.x86.setting.image (plain readable writable)
+granted it readable writable = under (machine it) it.x86.setting.image (plain readable writable)
 
 pub run_from :
     (it : Setup) {readable writable : ℕ → Bool} {Goal : ℕ → Cpu Registers → Type 0}
     {address count : ℕ} (effect : Core → Option State) (core : Core) (cpu : Cpu Registers)
     (after : State)
-    → From it.x86.machine it.x86.setting.image address effect
+    → From (machine it) it.x86.setting.image address effect
     → IsWellFormed core
     → ShownAt it address core cpu
     → effect (granted it readable writable core) ≡ some after
@@ -172,15 +175,59 @@ pub run_from :
 run_from it {readable} {writable} {Goal} {count = count} effect core cpu after from fits shown ran
       rest =
     let (may, next) = from readable writable core cpu after fits shown ran in
-    Runs.executes may λ later step. onward _ later omega (next later step)
+    Runs.assumes λ sane are_mapped. Runs.reads_image λ reads.
+      let mapped : Assumes it.x86.setting.image (plain readable writable) cpu.bytes =
+        (are_mapped, reads, sane.has_image) in
+      Runs.executes
+        (chip_may_run (machine it) it.x86.setting.image (plain readable writable) cpu mapped may)
+        λ later step.
+          onward _ later omega (
+            next later
+              (has_stepped (machine it) it.x86.setting.image (plain readable writable) cpu mapped
+                later step))
   where
     onward : (more : ℕ) (later : Cpu Registers)
         → count < more
-        → Comes it.x86.machine it.x86.setting.image
+        → Comes (machine it) it.x86.setting.image
             (plain readable writable)
             (ShownAt it after.pc after.core)
             later
         → Runs (scene it) readable writable Goal more later
     onward more later moved (Comes.has_come done) = rest more later moved done
-    onward more _ moved (Comes.goes_on may next) =
-        Runs.executes may λ last step. onward (suc more) last omega (next last step)
+    onward more now moved (Comes.goes_on may next) =
+        Runs.assumes λ sane are_mapped. Runs.reads_image λ reads.
+          let mapped : Assumes it.x86.setting.image (plain readable writable) now.bytes =
+            (are_mapped, reads, sane.has_image) in
+          Runs.executes
+            (chip_may_run (machine it) it.x86.setting.image (plain readable writable) now mapped
+              may)
+            λ last step.
+              onward (suc more) last omega (
+                next last
+                  (has_stepped (machine it) it.x86.setting.image (plain readable writable) now
+                    mapped last step))
+
+-- Steps that leave memory alone.
+pub runs_quietly :
+    (it : Setup) {readable writable : ℕ → Bool} {Goal : ℕ → Cpu Registers → Type 0}
+    {Then : Registers → Type 0} {count : ℕ} {registers : Registers} (bytes : Bytes)
+    → Quietly (machine it) it.x86.setting.image Then registers
+    → ((more : ℕ) (now : Registers)
+        → Then now
+        → Runs (scene it) readable writable Goal more (record { registers = now; bytes = bytes }))
+    → Runs (scene it) readable writable Goal count (record { registers = registers; bytes = bytes })
+runs_quietly it bytes (Quietly.settles there) rest = rest _ _ there
+runs_quietly it {readable} {writable} {Goal} {registers = registers} bytes (Quietly.waits may keeps next) rest =
+    let now : Cpu Registers = record { registers = registers; bytes = bytes } in
+    let rights = plain readable writable in
+    Runs.assumes λ sane are_mapped. Runs.reads_image λ reads.
+      let mapped : Assumes it.x86.setting.image rights bytes = (are_mapped, reads, sane.has_image) in
+      Runs.executes
+        (chip_may_run (machine it) it.x86.setting.image rights now mapped (may readable writable bytes))
+        λ later step.
+          let own = has_stepped (machine it) it.x86.setting.image rights now mapped later step in
+          subst
+            (λ (held : Bytes).
+              Runs (scene it) readable writable Goal _ (record { registers = later.registers; bytes = held }))
+            (sym (keeps readable writable bytes later own))
+            (runs_quietly it bytes (next readable writable bytes later own) rest)

@@ -10,7 +10,7 @@
 #   c  a Rattle panic called from Rust aborts visibly (tests/boundary: SIGILL and a message on stderr)
 #   d  8 Rust threads call Rattle at once (the example's parse test and the boundary test)
 #   e  the rebuild is incremental: a Rust-only edit runs no Rattle step and no proof
-#   f  two packages with Rattle crates in one program (tests/packages), called from 8 threads
+#   f  two packages with Rattle crates in one program (tests/packages), called from 8 threads, also nested in each other
 #
 # Environment: as rattle-build's (RATTLE_BIN, RATTLE_SRC, RATTLE_STORE, RATTLE_PROVE_CACHE, ...), and
 # CARGO (default: rustup's stable cargo), RUSTC (default Homebrew's rustc), JOBS (cargo -j, default 2).
@@ -134,7 +134,7 @@ for t in $tests; do
       # cargo only warns of a duplicate symbol, and the program then waits for ever.
       ! grep -q 'duplicate symbol' "$work/f/build.log" || fail "f: duplicate symbols ($work/f/build.log)"
       out=$(perl -e 'alarm 20; exec @ARGV' "$work/f/target/debug/app" 2>&1)
-      [ "$out" = '[101, 103, 105, 107, 109, 111, 113, 115]' ] && pass "f: two packages in one program" || fail "f: output '$out'"
+      [ "$out" = $'[101, 103, 105, 107, 109, 111, 113, 115]\n[500, 502, 500, 504] 500' ] && pass "f: two packages in one program" || fail "f: output '$out'"
       ;;
     *) echo "error: no test $t" >&2; exit 2 ;;
   esac

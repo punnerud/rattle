@@ -1,0 +1,172 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Where C on Apple's ARM64 expects each argument and result, for the forms that Rattle's `extern "C"` has.
+-- "Arm" is AAPCS64, release 2026Q3, with its rule's number. "Apple" is "Writing ARM64 code for Apple
+-- platforms", with its section. The README has the same as a table, with what neither says.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+
+pub data Kind : Type 0 where
+  -- A number, a bool, a pointer, or an enum with no fields.
+  integer : Kind
+  -- An f32 or an f64.
+  float : Kind
+  -- Arm, "Homogeneous Floating-point Aggregates": this many floats of so many bytes, at most four.
+  floats : ℕ → ℕ → Kind
+  -- Any other struct or enum.
+  composite : Kind
+
+pub record Arg : Type 0 where
+  pub size : ℕ
+  pub align : ℕ
+  pub kind : Kind
+
+abbrev pub arg : ℕ → ℕ → Kind → Arg
+arg n to of_kind = record { size = n; align = to; kind = of_kind }
+
+pub data Place : Type 0 where
+  x : ℕ → Place
+  v : ℕ → Place
+  -- Bytes above sp at the call.
+  stack : ℕ → Place
+
+pub record Part : Type 0 where
+  pub from_byte : ℕ
+  pub bytes : ℕ
+  pub place : Place
+
+abbrev pub part : ℕ → ℕ → Place → Part
+part start n at = record { from_byte = start; bytes = n; place = at }
+
+pub data Placed : Type 0 where
+  nowhere : Placed
+  parts : List Part → Placed
+  -- The caller's copy, whose address goes here.
+  copied : Place → Placed
+  -- A result that goes where x8 points.
+  through_x8 : Placed
+
+-- Arm, stage A: NGRN, NSRN and NSAA, which all start at 0 (NSAA from sp).
+pub record State : Type 0 where
+  pub words : ℕ
+  pub vectors : ℕ
+  pub bytes : ℕ
+
+abbrev pub state : ℕ → ℕ → ℕ → State
+state w n b = record { words = w; vectors = n; bytes = b }
+
+pub record Step : Type 0 where
+  pub placed : Placed
+  pub next : State
+
+abbrev pub step : Placed → State → Step
+step it s = record { placed = it; next = s }
+
+abbrev pub round_up : ℕ → ℕ → ℕ
+round_up n to = (n + to - 1) / to * to
+
+abbrev pub at_least : ℕ → ℕ → ℕ
+at_least low n = cond (leb low n) n low
+
+abbrev pub whole : ℕ → Place → Placed
+whole size place = parts (part 0 size place ∷ [])
+
+-- The next place on the stack for so many bytes at this alignment.
+abbrev pub on_stack : State → (size align bytes : ℕ) → Step
+on_stack s size align bytes =
+    let at = round_up s.bytes align in
+    step (whole size (stack at)) (state s.words s.vectors (at + bytes))
+
+abbrev pub one_word : State → (size : ℕ) → Step
+one_word s size = step (whole size (x s.words)) (state (s.words + 1) s.vectors s.bytes)
+
+-- Arm C.11 and C.12, but not C.10: Apple, "Pass arguments to functions correctly", lets a value with
+-- 16-byte alignment start in an odd register.
+abbrev pub two_words : State → (size : ℕ) → Step
+two_words s size =
+    step (parts (part 0 8 (x s.words) ∷ part 8 (size - 8) (x (s.words + 1)) ∷ []))
+      (state (s.words + 2) s.vectors s.bytes)
+
+-- Arm C.13: no later value takes a register that this one couldn't.
+abbrev pub no_words : State → State
+no_words s = state 8 s.vectors s.bytes
+
+abbrev pub no_vectors : State → State
+no_vectors s = state s.words 8 s.bytes
+
+-- Arm B.4 and then C.9 or C.17, for the address.
+abbrev pub copy : State → Step
+copy s =
+    cond (ltb s.words 8) (step (copied (x s.words)) (state (s.words + 1) s.vectors s.bytes))
+      (let at = round_up s.bytes 8 in step (copied (stack at)) (state 8 s.vectors (at + 8)))
+
+-- Arm C.9, C.11, C.12, and C.14 to C.17. `bytes` and `align` are for the stack.
+abbrev pub in_words : State → (size align bytes : ℕ) → Step
+in_words s size align bytes =
+    cond (leb size 8)
+      (cond (ltb s.words 8) (one_word s size) (on_stack (no_words s) size align bytes))
+      (cond (leb (s.words + 2) 8) (two_words s size) (on_stack (no_words s) size align bytes))
+
+unfoldable pub members : (count bytes from register : ℕ) → List Part
+members zero bytes from register = []
+members (suc n) bytes from register =
+    part from bytes (v register) ∷ members n bytes (from + bytes) (register + 1)
+
+-- Arm C.1 and C.2, or else C.3 to C.6. On the stack Apple rounds nothing up: "Function arguments may
+-- consume slots on the stack that are not multiples of 8 bytes".
+abbrev pub in_vectors : State → (count each : ℕ) → Arg → Step
+in_vectors s count each a =
+    cond (leb (s.vectors + count) 8)
+      (step (parts (members count each 0 s.vectors)) (state s.words (s.vectors + count) s.bytes))
+      (on_stack (no_vectors s) a.size a.align a.size)
+
+-- A named argument.
+unfoldable pub named_kind : Kind → State → Arg → Step
+named_kind integer s a = in_words s a.size a.align a.size
+named_kind float s a = in_vectors s 1 a.size a
+named_kind (floats count each) s a = in_vectors s count each a
+-- Arm B.5 rounds a struct's size up to a multiple of 8, and C.14 its alignment. Apple keeps both.
+named_kind composite s a =
+    cond (leb a.size 16) (in_words s a.size (at_least 8 a.align) (round_up a.size 8)) (copy s)
+
+-- Apple, "Update code that passes arguments to variadic functions": each in 8-byte slots on the stack.
+abbrev pub in_slots : State → Arg → Step
+in_slots s a = on_stack s a.size (at_least 8 a.align) (round_up a.size 8)
+
+unfoldable pub variadic_kind : Kind → State → Arg → Step
+variadic_kind integer s a = in_slots s a
+variadic_kind float s a = in_slots s a
+variadic_kind (floats count each) s a = in_slots s a
+-- The document doesn't say that stage B still copies a large struct, only that it is "as usual".
+variadic_kind composite s a = cond (leb a.size 16) (in_slots s a) (copy (no_words s))
+
+-- Apple, the same section: a value of no bytes is ignored.
+abbrev pub place_one : (is_variadic : Bool) → State → Arg → Step
+place_one is_variadic s a =
+    cond (eqb a.size 0) (step nowhere s)
+      (cond is_variadic (variadic_kind a.kind s a) (named_kind a.kind s a))
+
+unfoldable pub places : (named : ℕ) → State → List Arg → List Placed
+places named s [] = []
+places zero s (a ∷ rest) = let it = place_one true s a in it.placed ∷ places 0 it.next rest
+places (suc n) s (a ∷ rest) = let it = place_one false s a in it.placed ∷ places n it.next rest
+
+-- The first `named` arguments aren't variadic ones.
+abbrev pub arguments : (named : ℕ) → List Arg → List Placed
+arguments named all = places named (state 0 0 0) all
+
+unfoldable pub returned : Placed → Placed
+returned nowhere = nowhere
+returned (parts all) = parts all
+returned (copied where_to) = through_x8
+returned through_x8 = through_x8
+
+-- Arm, "Result return": in the registers of a first argument, or else where x8 points.
+abbrev pub result : Arg → Placed
+result a = returned (place_one false (state 0 0 0) a).placed
+
+-- Apple, "Pass arguments to functions correctly": who passes a number of fewer than 32 bits in a register
+-- extends it to 32. The bits above are anything. For a result the document says nothing, and clang does the same.
+abbrev pub extends_to_32 : Arg → Bool
+extends_to_32 a = ltb a.size 4

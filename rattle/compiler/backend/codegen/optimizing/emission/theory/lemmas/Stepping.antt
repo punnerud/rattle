@@ -6,8 +6,10 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.machine.types use Reg, Size
 from Rattle.o3_bytes.specs.Behaves use From
+from Rattle.o3_bytes.specs.Processor use
+    Registers, allows_reading, allows_writing, is_code, shown_under
 from Rattle.o3_emission.specs.Internal.Setup use
-    Setup, ShownAt, limit_register, scene, thread_register
+    Setup, ShownAt, limit_register, machine, scene, thread_register
 from Rattle.o3_emission.specs.Internal.Tracks use Tracks
 from Rattle.o3_emission.specs.Lemmas.Operations use tracks_continue
 from Rattle.o3_emission.specs.Lemmas.Permissions use widened
@@ -26,8 +28,6 @@ from Rattle.x64.specs.State use Core, State, rsp
 from Rattle.x64.types use Coding, Inst, Op-Type as Op, Rm
 from Rattle.x64_layout_theory.specs.Agrees use Agrees, Continues, Layout, ran_op
 from Rattle.x64_layout_theory.specs.Lemmas.Coded use ran_exec
-from Rattle.x86_processor.specs.Instruction use Registers, is_code
-from Rattle.x86_processor.specs.Lemmas.Attempt use permission_allows
 from RattleFunction.Processor use Cpu
 from RattleIntegers.Integer use pos, ℤ
 from RattleLemmas.Memory use allowed, can_read, can_write, load_bytes, update
@@ -38,17 +38,13 @@ from RattleLemmas.Proofs.Tests use true_of_Passes
 from RattleLemmas.Tests use Passes
 from RattleLemmas.Words use displace
 from native.Bool use eqb
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.Option use Option, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
-or_true : (first : Bool) → Passes (first || true)
-or_true true = tt
-or_true false = tt
-
 abbrev pub HasOperation : Setup → (here next : ℕ) → Coding → Op → Type 0
 HasOperation it here next coding written =
-    From it.x86.machine it.x86.setting.image here (exec (Inst.Op coding written) next)
+    From (machine it) it.x86.setting.image here (exec (Inst.Op coding written) next)
 
 mod _ (it : Setup) (readable writable : ℕ → Bool) where
   -- After at least one instruction, the processor shows this core.
@@ -61,15 +57,8 @@ mod _ (it : Setup) (readable writable : ℕ → Bool) where
   pub gets_to_under : {address count : ℕ} {core : Core} {cpu : Cpu Registers} (rights : Held)
       → GetsTo address core count cpu
       → GetsTo address (widened rights core) count cpu
-  gets_to_under _ run = runs_then run λ _ _ _ (moved, shown). Runs.arrives (moved,
-      record {
-        rip = shown.rip;
-        gpr = shown.gpr;
-        flags = shown.flags;
-        vec = shown.vec;
-        mask = shown.mask;
-        bytes = shown.bytes;
-      })
+  gets_to_under _ run =
+      runs_then run λ _ _ _ (moved, shown). Runs.arrives (moved, shown_under shown _)
 
   mod _ (core : Core) (size address : ℕ) where
     pub may_read :
@@ -78,21 +67,23 @@ mod _ (it : Setup) (readable writable : ℕ → Bool) where
     may_read each = true_of_Passes _ (
         allowed_of_each can_read _ size _ λ k small.
           let own = address + k in
-          rw
-            ((permission_allows (writable own) (is_code it.x86.setting.image own) (readable own)).0,
-              each k small)
-            (or_true _))
+          allows_reading (writable own) (is_code it.x86.setting.image own) (readable own)
+            (each k small))
 
     pub may_write :
-        ((k : ℕ) → k < size → writable (address + k) ≡ true)
+        ((k : ℕ) → k < size → readable (address + k) && writable (address + k) ≡ true)
         → allowed can_write (granted it readable writable core).perm size address ≡ true
     may_write each =
-        true_of_Passes _ (allowed_of_each can_write _ size _ λ k small. rw (each k small) tt)
+        true_of_Passes _ (
+          allowed_of_each can_write _ size _ λ k small.
+            let own = address + k in
+            allows_writing (writable own) (is_code it.x86.setting.image own) (readable own)
+              (each k small))
 
   mod _ (here next count : ℕ) (core : Core) (cpu : Cpu Registers) (fits : IsWellFormed core)
       (shown : ShownAt it here core cpu) where
     pub runs_effect : (effect : Core → Option State) (after : Core)
-        → From it.x86.machine it.x86.setting.image here effect
+        → From (machine it) it.x86.setting.image here effect
         → effect (granted it readable writable core)
           ≡ some (at next (granted it readable writable after))
         → GetsTo next after count cpu
@@ -117,7 +108,7 @@ mod _ (it : Setup) (readable writable : ℕ → Bool) where
           (copies next _ (register to) (register from))
 
     pub runs_pause :
-        From it.x86.machine it.x86.setting.image here (exec Inst.Pause next)
+        From (machine it) it.x86.setting.image here (exec Inst.Pause next)
         → GetsTo next core count cpu
     unfolding exec
     runs_pause has = runs_effect (exec Inst.Pause next) core has refl

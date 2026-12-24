@@ -12,6 +12,9 @@ for mode in baseline quick; do
 done
 cmp "$work/baseline.txt" "$work/quick.txt"
 grep -Fx 'C call passed' "$work/quick.txt"
+# C's numbers in d8 to d15 across calls into Rattle, from a comparison with many floats.
+/opt/homebrew/bin/bash ../../../tools/rattle-mac/build.sh ../float-callbacks.crates -o "$work/floats" --quick
+"$work/floats"
 # 3 is the count of arguments. 1 or 2 means that a C constructor's environment didn't reach main.
 for name in cleared replaced; do
   /opt/homebrew/bin/bash ../../../tools/rattle-mac/build.sh "../environment-$name.crates" -o "$work/$name" --quick
