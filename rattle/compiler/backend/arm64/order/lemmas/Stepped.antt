@@ -24,6 +24,20 @@ pub data Does : Type 0 where
   loads : (acquires : Bool) (address size : ℕ) → Does
   stores : (releases : Bool) (address size : ℕ) → Does
   updates : (address size : ℕ) → Does
+  -- An update of the kernel's own table, in a call. It's one access whatever its size: the kernel's lock makes it one, not the
+  -- processor, and the table is no memory of the program's. So `Arm64.Execute`, which says what one word can access, has none of it.
+  remakes : (address size : ℕ) → Does
+
+abbrev pub is_order : Does → Bool
+is_order quiet = false
+is_order (loads acquires _ _) = acquires
+is_order (stores releases _ _) = releases
+is_order (updates _ _) = true
+is_order (remakes _ _) = true
+
+abbrev pub is_remake : Does → Bool
+is_remake (remakes _ _) = true
+is_remake _ = false
 
 pub record Steps (State : Type 0) : Type 0 where
   pub does : State → Does
@@ -34,6 +48,8 @@ pub record Steps (State : Type 0) : Type 0 where
   pub orders : State → Option Kind
   -- Whether it is a call of the system and not a word.
   pub calls : State → Bool
+  -- The kernel's own updates are in calls alone, and no other atomic access is in one.
+  pub in_calls : (s : State) → is_order (does s) ≡ true → calls s ≡ is_remake (does s)
   -- Whether the machine has a step there at all. Where it hasn't, the others say nothing.
   pub knows : State → Bool
 
@@ -62,6 +78,7 @@ touches _ quiet _ _ _ = false
 touches limit (loads _ address size) offset part a = within limit address size offset part a
 touches limit (stores _ address size) offset part a = within limit address size offset part a
 touches limit (updates address size) offset part a = within limit address size offset part a
+touches limit (remakes address size) offset part a = within limit address size offset part a
 
 pub not_twice : (limit : ℕ) (d : Does) (offset part later piece a : ℕ) → offset + part ≤ later
     → touches limit d offset part a ≡ true → touches limit d later piece a ≡ true → ⊥
@@ -69,28 +86,28 @@ not_twice _ quiet _ _ _ _ _ _ wrong _ = grind only wrong
 not_twice limit (loads _ address size) offset part later piece a after one other = grind_qf only (after, one, other)
 not_twice limit (stores _ address size) offset part later piece a after one other = grind_qf only (after, one, other)
 not_twice limit (updates address size) offset part later piece a after one other = grind_qf only (after, one, other)
+not_twice limit (remakes address size) offset part later piece a after one other = grind_qf only (after, one, other)
 
 abbrev pub does_load : Does → Bool
 does_load (loads _ _ _) = true
 does_load (updates _ _) = true
+does_load (remakes _ _) = true
 does_load _ = false
 
 abbrev pub does_order : Does → Bool
-does_order quiet = false
-does_order (loads acquires _ _) = acquires
-does_order (stores releases _ _) = releases
-does_order (updates _ _) = true
+does_order = is_order
 
 abbrev pub is_acquire_load : Does → Bool
 is_acquire_load (loads acquires _ _) = acquires
 is_acquire_load _ = false
 
--- An update that leaves the byte as it was counts as no write, as `Threads` asks.
+-- An update that leaves the byte as it was counts as no write, but for the kernel's. That leaves nothing to follow back in `Rooted`.
 abbrev pub puts : Does → (covered : Bool) → (new old : ℕ) → Option ℕ
 puts quiet _ _ _ = none
 puts (loads _ _ _) _ _ _ = none
 puts (stores _ _ _) covered new _ = cond covered (some new) none
 puts (updates _ _) covered new old = cond covered (cond (eqb new old) none (some new)) none
+puts (remakes _ _) covered new _ = cond covered (some new) none
 
 pub both_true : (one other : Bool) → one && other ≡ true → (one ≡ true) × (other ≡ true)
 both_true true true _ = (refl, refl)
@@ -106,12 +123,14 @@ is_put quiet false _ _ _ wrong = grind only wrong
 is_put (loads _ _ _) false _ _ _ wrong = grind only wrong
 is_put (stores _ _ _) false _ _ _ wrong = grind only wrong
 is_put (updates _ _) false _ _ _ wrong = grind only wrong
+is_put (remakes _ _) false _ _ _ wrong = grind only wrong
 
 pub is_all : (d : Does) (covered : Bool) (new old : ℕ) → does_order d ≡ true → covered ≡ true
     → (does_load d && covered ≡ true) ⊎ ((n : ℕ) × (puts d covered new old ≡ some n))
 is_all quiet _ _ _ wrong _ = grind only wrong
 is_all (loads _ _ _) _ _ _ _ it = inl (rw it refl)
 is_all (updates _ _) _ _ _ _ it = inl (rw it refl)
+is_all (remakes _ _) _ _ _ _ it = inl (rw it refl)
 is_all (stores _ _ _) _ new _ _ it = inr (new, rw it refl)
 
 pub shaped : (d : Does) (covered : ℕ → Bool) (new old : ℕ → ℕ)
@@ -122,12 +141,15 @@ shaped (stores _ _ _) _ _ _ = inl (λ _. refl)
 shaped (loads _ _ _) _ _ _ = inr (λ _ _ wrong. grind only wrong)
 shaped (updates address size) covered new old =
     inr (λ a n it. (is_put (updates address size) (covered a) (new a) (old a) n it, refl))
+shaped (remakes address size) covered new old =
+    inr (λ a n it. (is_put (remakes address size) (covered a) (new a) (old a) n it, refl))
 
 abbrev pub size_of : Does → ℕ
 size_of quiet = 0
 size_of (loads _ _ size) = size
 size_of (stores _ _ size) = size
 size_of (updates _ size) = size
+size_of (remakes _ size) = size
 
 -- All that the step touches.
 abbrev pub in_all : (limit : ℕ) → Does → (a : ℕ) → Bool
@@ -142,6 +164,7 @@ in_the_step _ quiet _ _ _ it = it
 in_the_step limit (loads _ address size) offset part a it = in_piece limit address size offset part a it
 in_the_step limit (stores _ address size) offset part a it = in_piece limit address size offset part a it
 in_the_step limit (updates address size) offset part a it = in_piece limit address size offset part a it
+in_the_step limit (remakes address size) offset part a it = in_piece limit address size offset part a it
 
 -- ## Whether the pieces fit a step
 
@@ -445,12 +468,14 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
   is_low (loads _ _ _) _ _ a it = low (ltb a parts.limit) _ a refl it
   is_low (stores _ _ _) _ _ a it = low (ltb a parts.limit) _ a refl it
   is_low (updates _ _) _ _ a it = low (ltb a parts.limit) _ a refl it
+  is_low (remakes _ _) _ _ a it = low (ltb a parts.limit) _ a refl it
 
   puts_nothing : (d : Does) (has : Bool) (new old : ℕ) → is_acquire_load d ≡ true → puts d has new old ≡ none
   puts_nothing (loads _ _ _) _ _ _ _ = refl
   puts_nothing quiet _ _ _ _ = refl
   puts_nothing (stores _ _ _) _ _ _ wrong = grind only wrong
   puts_nothing (updates _ _) _ _ _ wrong = grind only wrong
+  puts_nothing (remakes _ _) _ _ _ wrong = grind only wrong
 
   pub laws : Laws code parts.limit
   laws = record {

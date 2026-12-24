@@ -4,13 +4,13 @@
 -- about what the ARM64 model does, and only what a store needs is left to say, which `Needed` does.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.arm64_order.specs.Graph use Graph, acquire_load, load_fence, release_store, swap_load, swap_store
-from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, Of
+from Rattle.arm64_order.specs.Graph use Graph, Fences, acquire_load, fence, load_fence, release_store, swap_load, swap_store
+from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, Of, Walled
 from Rattle.arm64_order.specs.Lemmas.OfRun use
     HasEvents, IsRun, Run, does_here, gave, got, in_all, in_the_step, is_update, load_kind, may_store, state_is, store_kind
 from Rattle.arm64_order.specs.Lemmas.Stepped use
     Does, Parts, Steps, at_slot, both_true, code, covered, does_load, does_order, found_value, is_acquire_load, loads, not_both, own, puts,
-    quiet, stores, touches, updates, written
+    is_remake, quiet, remakes, stores, touches, updates, written
 from Rattle.arm64_order.specs.Lemmas.Threads use Code, History
 from native.Bool use eqb
 from native.Decide use dec_le, ℕ_discrete
@@ -37,6 +37,7 @@ put_is (updates _ _) new old value false _ left it = absurd (go (eqb new old) re
     go : (same : Bool) → eqb new old ≡ same → cond same none (some new) ≡ some value → ⊥
     go true _ wrong = grind only wrong
     go false differs _ = grind_qf only (differs, left refl refl)
+put_is (remakes _ _) _ _ _ _ may _ it = (may, grind only it)
 
 left_is : (d : Does) (new old : ℕ) (stores_too : Bool) → may_store d stores_too → stores_too ≡ true
     → puts d true new old ≡ none → (does_load d ≡ true) × (new ≡ old)
@@ -48,18 +49,21 @@ left_is (updates _ _) new old _ _ _ nothing = (refl, go (eqb new old) refl nothi
     go : (same : Bool) → eqb new old ≡ same → cond same none (some new) ≡ none → new ≡ old
     go true it _ = grind_qf only it
     go false _ wrong = grind only wrong
+left_is (remakes _ _) _ _ _ _ _ wrong = grind only wrong
 
 can_write : (d : Does) (new old value : ℕ) → puts d true new old ≡ some value → (does_load d ≡ false) ⊎ (does_order d ≡ true)
 can_write quiet _ _ _ _ = inl refl
 can_write (loads _ _ _) _ _ _ wrong = grind only wrong
 can_write (stores _ _ _) _ _ _ _ = inl refl
 can_write (updates _ _) _ _ _ _ = inr refl
+can_write (remakes _ _) _ _ _ _ = inr refl
 
 can_store : (d : Does) (stores_too : Bool) → may_store d stores_too → stores_too ≡ true → (does_load d ≡ false) ⊎ (does_order d ≡ true)
 can_store quiet _ _ _ = inl refl
 can_store (loads _ _ _) _ isnt yes_it = absurd (not_both yes_it isnt)
 can_store (stores _ _ _) _ _ _ = inl refl
 can_store (updates _ _) _ _ _ = inr refl
+can_store (remakes _ _) _ _ _ = inr refl
 
 loads_all_of : (d : Does) (stores_too : Bool) → may_store d stores_too → stores_too ≡ false
     → (limit offset part a : ℕ) → touches limit d offset part a ≡ true → does_load d ≡ true
@@ -67,6 +71,7 @@ loads_all_of quiet _ _ _ _ _ _ _ wrong = grind only wrong
 loads_all_of (loads _ _ _) _ _ _ _ _ _ _ _ = refl
 loads_all_of (stores _ _ _) _ yes_it isnt _ _ _ _ _ = absurd (not_both yes_it isnt)
 loads_all_of (updates _ _) _ _ _ _ _ _ _ _ = refl
+loads_all_of (remakes _ _) _ _ _ _ _ _ _ _ = refl
 
 acquire_kind : (d : Does) → does_order d ≡ true → does_load d ≡ true → (load_kind d ≡ acquire_load) ⊎ (load_kind d ≡ swap_load)
 acquire_kind quiet wrong _ = grind only wrong
@@ -74,6 +79,7 @@ acquire_kind (loads true _ _) _ _ = inl refl
 acquire_kind (loads false _ _) wrong _ = grind only wrong
 acquire_kind (stores _ _ _) _ wrong = grind only wrong
 acquire_kind (updates _ _) _ _ = inr refl
+acquire_kind (remakes _ _) _ _ = inr refl
 
 release_kind : (d : Does) (stores_too : Bool) → may_store d stores_too → does_order d ≡ true → stores_too ≡ true
     → (store_kind d ≡ release_store) ⊎ (store_kind d ≡ swap_store)
@@ -82,6 +88,7 @@ release_kind (loads _ _ _) _ isnt _ yes_it = absurd (not_both yes_it isnt)
 release_kind (stores true _ _) _ _ _ _ = inl refl
 release_kind (stores false _ _) _ _ wrong _ = grind only wrong
 release_kind (updates _ _) _ _ _ _ = inr refl
+release_kind (remakes _ _) _ _ _ _ = inr refl
 
 update_kind : (d : Does) (stores_too : Bool) → may_store d stores_too → stores_too ≡ true → does_load d ≡ true
     → (load_kind d ≡ swap_load) × (store_kind d ≡ swap_store)
@@ -89,12 +96,29 @@ update_kind quiet _ _ _ wrong = grind only wrong
 update_kind (loads _ _ _) _ isnt yes_it _ = absurd (not_both yes_it isnt)
 update_kind (stores _ _ _) _ _ _ wrong = grind only wrong
 update_kind (updates _ _) _ _ _ _ = (refl, refl)
+update_kind (remakes _ _) _ _ _ _ = (refl, refl)
+
+-- What both loads and stores is atomic.
+update_orders : (d : Does) (stores_too : Bool) → may_store d stores_too → stores_too ≡ true → does_load d ≡ true → does_order d ≡ true
+update_orders quiet _ _ _ wrong = grind only wrong
+update_orders (loads _ _ _) _ isnt yes_it _ = absurd (not_both yes_it isnt)
+update_orders (stores _ _ _) _ _ _ wrong = grind only wrong
+update_orders (updates _ _) _ _ _ _ = refl
+update_orders (remakes _ _) _ _ _ _ = refl
+
+remake_puts : (d : Does) (new old : ℕ) → is_remake d ≡ true → puts d true new old ≡ some new
+remake_puts (remakes _ _) _ _ _ = refl
+remake_puts quiet _ _ wrong = grind only wrong
+remake_puts (loads _ _ _) _ _ wrong = grind only wrong
+remake_puts (stores _ _ _) _ _ wrong = grind only wrong
+remake_puts (updates _ _) _ _ wrong = grind only wrong
 
 update_it_is : (d : Does) → does_order d ≡ true → is_acquire_load d ≡ false → does_load d ≡ true → is_update d ≡ true
 update_it_is quiet wrong _ _ = grind only wrong
 update_it_is (loads _ _ _) orders isnt _ = absurd (not_both orders isnt)
 update_it_is (stores _ _ _) _ _ wrong = grind only wrong
 update_it_is (updates _ _) _ _ _ = refl
+update_it_is (remakes _ _) _ _ _ = refl
 
 both : {one other : Bool} → one ≡ true → other ≡ true → one && other ≡ true
 both first second = rw (first, second) refl
@@ -305,6 +329,33 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
       | no differs ↦ omega only (differs, parts.numbers_rise t i j (omega only less))
     ]
 
+    abbrev calls_at : (t j : ℕ) → Bool
+    calls_at t j = steps.calls (r.before t (step_of t j))
+
+    fence_at : (t m : ℕ) → r.ran t m → steps.orders (r.before t m) ≡ some fence
+        → (f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (g.slot f ≡ m)
+    fence_at t m ran it = let (f, low, kind, thread, slot) = has.fences_it t m fence ran it in (f, (low, kind), thread, slot)
+
+    -- The kernel's update lies between the barriers of its call.
+    walled : (t j : ℕ) → There t j → does_order (D t j) ≡ true → calls_at t j ≡ true → Walled drawing first t j
+    walled t j is_j orders calls = record {
+      all_before = λ i less.
+          let is_i = from_the_start t j i is_j (omega only less) in
+          let byte = is_run.not_empty t (step_of t i) i is_i.1 (parts.is_begun t i) is_i.0 in
+          let (m, after, until, is_dmb) = has.is_fenced_before t (step_of t i) (step_of t j) byte.0 is_j.1
+            (rises_past t i j less (λ same. alone_in t i j is_i is_j same (inr orders))) calls
+            (in_the_step parts.limit (D t i) (parts.offset t i) (parts.size t i) byte.0 byte.1) in
+          let (f, fences, thread, slot) = fence_at t m (is_run.from_the_start t (step_of t j) m is_j.1 (omega only until)) is_dmb in
+          (f, fences, thread, omega only (after, slot), omega only (until, slot));
+      all_after = λ k is_k less.
+          let byte = is_run.not_empty t (step_of t k) k is_k.1 (parts.is_begun t k) is_k.0 in
+          let (m, after, until, is_dmb) = has.is_fenced_after t (step_of t j) (step_of t k) byte.0 is_k.1
+            (rises_past t j k less (λ same. alone_in t j k is_j is_k same (inl orders))) calls
+            (in_the_step parts.limit (D t k) (parts.offset t k) (parts.size t k) byte.0 byte.1) in
+          let (f, fences, thread, slot) = fence_at t m (is_run.from_the_start t (step_of t k) m is_k.1 (omega only until)) is_dmb in
+          (f, fences, thread, omega only (after, slot), omega only (until, slot));
+    }
+
     owner_is : (t n a thread slot location : ℕ) → thread ≡ suc t → slot ≡ n → location ≡ a
         → Path (ℕ × ℕ) (thread - 1, r.piece_of (thread - 1) slot location) (t, r.piece_of t n a)
     owner_is t m a thread slot location one two three =
@@ -363,23 +414,37 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
       acquires = λ t j a is_there atomic reads.
           let two = reads_of t j is_there a reads in
           let it = has.loads_it t (step_of t j) a is_there.1 two.0 (in_it t j is_there a two.1) in
-          inl (it.0.0, elim (acquire_kind (D t j) (orders_of t j is_there atomic) two.0) [
-            | inl kind ↦ inl (it.1 ∙ kind)
-            | inr kind ↦ inr (it.1 ∙ kind)
-          ]);
+          let orders = orders_of t j is_there atomic in
+          let by = has.loads_by t (step_of t j) a is_there.1 two.0 (in_it t j is_there a two.1) in
+          by_flag (calls_at t j) refl (λ calls. walled t j is_there orders calls) (λ isn't.
+            (it.0.0, elim (acquire_kind (D t j) orders two.0) [
+              | inl kind ↦ inl (it.1 ∙ kind)
+              | inr kind ↦ inr (it.1 ∙ kind, by ∙ isn't)
+            ]));
       releases = λ t j a is_there atomic stores_too covers.
           let it = has.stores_it t (step_of t j) a is_there.1 stores_too (in_it t j is_there a (cov_of t j is_there a covers)) in
-          inl (it.0.0, elim (release_kind (D t j) (r.stores_too t (step_of t j)) (has.which_store t (step_of t j) is_there.1)
-              (orders_of t j is_there atomic) stores_too) [
-            | inl kind ↦ inl (it.1 ∙ kind)
-            | inr kind ↦ inr (it.1 ∙ kind)
-          ]);
+          let orders = orders_of t j is_there atomic in
+          let by = has.stores_by t (step_of t j) a is_there.1 stores_too (in_it t j is_there a (cov_of t j is_there a covers)) in
+          by_flag (calls_at t j) refl (λ calls. walled t j is_there orders calls) (λ isn't.
+            (it.0.0, elim (release_kind (D t j) (r.stores_too t (step_of t j)) (has.which_store t (step_of t j) is_there.1)
+                orders stores_too) [
+              | inl kind ↦ inl (it.1 ∙ kind)
+              | inr kind ↦ inr (it.1 ∙ kind, by ∙ isn't)
+            ]));
       updates = λ t j a is_there stores_too reads.
           let two = reads_of t j is_there a reads in
           let has_it = in_it t j is_there a two.1 in
           let kinds = update_kind (D t j) (r.stores_too t (step_of t j)) (has.which_store t (step_of t j) is_there.1) stores_too two.0 in
           ((has.loads_it t (step_of t j) a is_there.1 two.0 has_it).1 ∙ kinds.0,
             (has.stores_it t (step_of t j) a is_there.1 stores_too has_it).1 ∙ kinds.1);
+      by_word = λ t j a is_there stores_too reads.
+          let two = reads_of t j is_there a reads in
+          let orders = update_orders (D t j) (r.stores_too t (step_of t j)) (has.which_store t (step_of t j) is_there.1) stores_too two.0 in
+          let by = has.stores_by t (step_of t j) a is_there.1 stores_too (in_it t j is_there a two.1) in
+          by_word_or (calls_at t j) refl (λ isn't. by ∙ isn't) (λ calls.
+            (walled t j is_there orders calls, (_,
+              puts_it t j is_there a two.1 (inr orders)
+              ∙ remake_puts (D t j) _ _ (sym (steps.in_calls (r.before t (step_of t j)) orders) ∙ calls))));
       one_load = λ t j a b is_there one other.
           let first_it = reads_of t j is_there a one in
           let other_it = reads_of t j is_there b other in
@@ -425,3 +490,10 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
       left_it = λ t j a is_there stores_too covers nothing. left_it t j is_there a stores_too (cov_of t j is_there a covers) nothing;
       starts_with = has.starts_with;
     }
+      where
+        by_flag : {A B : Type 0} {it : Bool} (b : Bool) → it ≡ b → (it ≡ true → B) → (it ≡ false → A) → A ⊎ B
+        by_flag true is yes_it _ = inr (yes_it is)
+        by_flag false is _ not_it = inl (not_it is)
+
+        by_word_or : {A B : Type 0} {it : Bool} (b : Bool) → it ≡ b → (it ≡ false → A) → (it ≡ true → B) → A ⊎ B
+        by_word_or b is not_it yes_it = by_flag b is yes_it not_it

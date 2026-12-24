@@ -20,7 +20,7 @@ from Rattle.arm64_order.specs.Lemmas.Traced use not_none, some_same
 from Rattle.arm64_order.specs.Lemmas.Weak use
     Is, IsKept, Older, Weak, Writes, atomic, reads_byte, single, writes_byte, writes_it
 from native.Decide use dec_lt, ℕ_discrete
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, true, cond
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -97,12 +97,10 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
   -- a full barrier, `DMB ISH` or one that has it in it, and all after it comes after another. One barrier isn't enough: a store
   -- with one before it may still land after a later load.
   pub record Walled (t j : ℕ) : Type 0 where
-    pub front : ℕ
-    pub is_front : Fences g front × (g.thread front ≡ suc t) × (g.slot front < d.number t j)
-    pub all_before : (i : ℕ) → i < j → d.number t i < g.slot front
-    pub back : ℕ
-    pub is_back : Fences g back × (g.thread back ≡ suc t) × (d.number t j < g.slot back)
-    pub all_after : (k : ℕ) → d.there t k → j < k → g.slot back < d.number t k
+    pub all_before : (i : ℕ) → i < j
+        → (f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t i < g.slot f) × (g.slot f < d.number t j)
+    pub all_after : (k : ℕ) → d.there t k → j < k
+        → (f : ℕ) × Fences g f × (g.thread f ≡ suc t) × (d.number t j < g.slot f) × (g.slot f < d.number t k)
 
   pub record ByUpdate (t i j : ℕ) : Type 0 where
     pub between : ℕ
@@ -136,6 +134,9 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
         → Releases g (d.store t j a) ⊎ Walled t j
     pub updates : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ true → Reading t j a
         → (g.kind (d.load t j a) ≡ swap_load) × (g.kind (d.store t j a) ≡ swap_store)
+    -- One of the kernel's has barriers on both sides, and it writes each byte that it covers, also one that stays the same.
+    pub by_word : (t j a : ℕ) → d.there t j → d.stores_too t j ≡ true → Reading t j a
+        → (g.by_system (d.store t j a) ≡ false) ⊎ (Walled t j × ((n : ℕ) × (code.writes t j (d.gave t) a ≡ some n)))
     pub one_load : (t j a b : ℕ) → d.there t j → Reading t j a → Reading t j b → g.is_one (d.load t j a) (d.load t j b) ≡ true
     pub one_store : (t j a b : ℕ) → d.there t j → d.stores_too t j ≡ true → Covering t j a → Covering t j b
         → g.is_one (d.store t j a) (d.store t j b) ≡ true
@@ -167,7 +168,9 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
   pub silent : (x : ℕ) → Bool
   silent x = elim (is (g.kind x) swap_store) [
     | no _ ↦ false
-    | yes _ ↦ elim (code.writes (d.owner x).0 (d.owner x).1 (d.gave (d.owner x).0) (g.location x)) [ | none ↦ true | some _ ↦ false ]
+    | yes _ ↦
+        cond (g.by_system x) false
+          (elim (code.writes (d.owner x).0 (d.owner x).1 (d.gave (d.owner x).0) (g.location x)) [ | none ↦ true | some _ ↦ false ])
   ]
 
   not_initial : (x t : ℕ) → In x g.size → g.thread x ≡ suc t → ¬ (g.kind x ≡ initial)
@@ -183,7 +186,8 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
   mod _ where
     unfolding silent
 
-    pub is_silent : (w : ℕ) → Stores g w → silent w ≡ true → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r))
+    pub is_silent : (w : ℕ) → Stores g w → silent w ≡ true
+        → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r)) × (g.by_system w ≡ false)
     is_silent w in_graph it = go (is (g.kind w) swap_store) refl
       where
         t : ℕ
@@ -196,19 +200,20 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
         a = g.location w
 
         go : (kind : Dec (g.kind w ≡ swap_store)) → is (g.kind w) swap_store ≡ kind
-            → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r))
+            → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r)) × (g.by_system w ≡ false)
         go (no isn't) same = grind only (it, same)
-        go (yes kind) same = by_write (code.writes t j (d.gave t) a) refl
+        go (yes kind) same = by_write (g.by_system w) refl (code.writes t j (d.gave t) a) refl
           where
-            by_write : (wrote : Option ℕ) → code.writes t j (d.gave t) a ≡ wrote
-                → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r))
-            by_write (some n) wrote = grind only (it, same, wrote)
-            by_write none wrote =
+            by_write : (system : Bool) → g.by_system w ≡ system → (wrote : Option ℕ) → code.writes t j (d.gave t) a ≡ wrote
+                → (r : ℕ) × Pair g r w × (g.value w ≡ g.value (g.source r)) × (g.by_system w ≡ false)
+            by_write true system _ _ = grind only (it, same, system)
+            by_write false system (some n) wrote = grind only (it, same, system, wrote)
+            by_write false system none wrote =
                 let own = drawn.belongs w in_graph (λ is_first. grind only (kind, is_first)) in
                 let left = drawn.left_it t j a own.0 own.1 own.2 wrote in
                 (d.load t j a,
                   subst (Pair g (d.load t j a)) own.3 (a_pair t j a own.0 own.1 left.0),
-                  ap g.value (sym own.3) ∙ left.1 ∙ drawn.gave_it t j a own.0 left.0)
+                  ap g.value (sym own.3) ∙ left.1 ∙ drawn.gave_it t j a own.0 left.0, system)
 
   loud : (t j a n : ℕ) → d.there t j → code.writes t j (d.gave t) a ≡ some n → silent (d.store t j a) ≡ false
   unfolding silent
@@ -228,7 +233,11 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
 
       go : (kind : Dec (g.kind x ≡ swap_store)) → is (g.kind x) swap_store ≡ kind → silent x ≡ false
       go (no _) it = grind only it
-      go (yes _) it = grind only (it, same)
+      go (yes _) it = by_flag (g.by_system x) refl
+        where
+          by_flag : (system : Bool) → g.by_system x ≡ system → silent x ≡ false
+          by_flag true system = grind only (it, system)
+          by_flag false system = grind only (it, system, same)
 
   -- ## Where a load has its byte from
 
@@ -333,10 +342,10 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
         omega only (to, from)
 
     before_wall : Walled d first t j → P t i < P t j
-    before_wall it = through it.front it.is_front.0 it.is_front.1 (it.all_before i earlier) it.is_front.2
+    before_wall it = let (f, fences, thread, after, until) = it.all_before i earlier in through f fences thread after until
 
     after_wall : Walled d first t i → P t i < P t j
-    after_wall it = through it.back it.is_back.0 it.is_back.1 it.is_back.2 (it.all_after j is_j earlier)
+    after_wall it = let (f, fences, thread, after, until) = it.all_after j is_j earlier in through f fences thread after until
 
     goes_before : IsAtomic d first t j → d.stores_too t j ≡ true → P t i < P t j
     goes_before atomic stores = elim (drawn.releases t j (main t j) is_j atomic stores (main_covered t j is_j)) [
@@ -353,9 +362,14 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
         go : (b : Bool) → d.stores_too t i ≡ b → (d.stores_too t i ≡ true) ⊎ IsAtomic d first t i → P t i < P t j
         go true stores _ =
             let read_too = drawn.updates_all t i a (main t i) is_i stores reads (main_covered t i is_i) in
-            at.keeps (after_swap
-              (subst (Pair g (d.load t i (main t i))) (sym (is_store t i (main t i) stores)) (a_pair t i (main t i) is_i stores read_too))
-              (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
+            elim (drawn.by_word t i (main t i) is_i stores read_too) [
+              | inr (walled, _) ↦ after_wall walled
+              | inl by_word ↦
+                  at.keeps (after_swap
+                    (subst (Pair g (d.load t i (main t i))) (sym (is_store t i (main t i) stores)) (a_pair t i (main t i) is_i stores read_too))
+                    (ap g.by_system (is_store t i (main t i) stores) ∙ by_word)
+                    (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
+            ]
         go false loads_only (inl stores) = grind only (loads_only, stores)
         go false loads_only (inr atomic) =
             elim (drawn.acquires t i (main t i) is_i atomic (drawn.loads_all t i (main t i) is_i loads_only (main_covered t i is_i))) [
@@ -379,12 +393,13 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
               ]
         ]
       where
-        go : Releases g first_i → Acquires g first_j → (g.kind first_i ≡ release_store) ⊎ (g.kind first_i ≡ swap_store)
+        go : Releases g first_i → Acquires g first_j
+            → (g.kind first_i ≡ release_store) ⊎ ((g.kind first_i ≡ swap_store) × (g.by_system first_i ≡ false))
             → P t i < P t j
         go released acquired (inl kind) =
             at.keeps (release_acquire released.0 kind (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) acquired)
-        go released _ (inr kind) =
-            at.keeps (after_swap (formed.has_load first_i released.0 kind).1
+        go released _ (inr (kind, by_word)) =
+            at.keeps (after_swap (formed.has_load first_i released.0 kind).1 by_word
               (in_turn first_i first_j (main t i) (main t j) its_i.1 its_j.1) its_j.0)
 
         by_words : Releases g first_i → Acquires g first_j → P t i < P t j
@@ -538,15 +553,19 @@ mod _ {g : Graph} {code : Code} (d : Drawing g code) (first : (address : ℕ) �
                 (g.location (d.store u i a)) ≡ none =
               ap (λ (w : ℕ × ℕ). code.writes w.0 w.1 (d.gave w.0) (g.location (d.store u i a))) of_it.3
                 ∙ ap (code.writes u i (d.gave u)) of_it.2 ∙ wrote in
-            absurd (never (is (g.kind (d.store u i a)) swap_store) refl kind same)
+            absurd (elim (drawn.by_word u i a it.there it.stores left.0) [
+              | inl by_word ↦ never (is (g.kind (d.store u i a)) swap_store) refl kind by_word same
+              | inr (_, (n, does)) ↦ not_none (sym does ∙ wrote)
+            ])
           where
             never : (it_is : Dec (g.kind (d.store u i a) ≡ swap_store)) → is (g.kind (d.store u i a)) swap_store ≡ it_is
                 → g.kind (d.store u i a) ≡ swap_store
+                → g.by_system (d.store u i a) ≡ false
                 → code.writes (d.owner (d.store u i a)).0 (d.owner (d.store u i a)).1 (d.gave (d.owner (d.store u i a)).0)
                   (g.location (d.store u i a)) ≡ none
                 → ⊥
-            never (no isn't) _ kind _ = isn't kind
-            never (yes _) same _ nothing = grind only (same, nothing, it.root.wrote)
+            never (no isn't) _ kind _ _ = isn't kind
+            never (yes _) same _ by_word nothing = grind only (same, by_word, nothing, it.root.wrote)
 
     not_later_than : (i : ℕ) → from ≡ some (t, i) → i < j
     not_later_than i is_from =
