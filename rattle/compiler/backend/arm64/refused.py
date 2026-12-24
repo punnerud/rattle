@@ -41,6 +41,16 @@ def another_instruction(flat, want, got):
     return bool(has(found, parts[1])) and not any("decode" in it or "three_registers" in it or has(word, it) or has(other, it) for it in parts)
 
 
+def only_form(want, got):
+    """Whether what is asked for and what was given differ in form alone, so that neither says anything false. Such an error often
+    comes along with one that counts, or with none."""
+    word = r"\w+_word .* < 2 \^ 32$"
+    return (got == "𝕀"  # a proof with an argument too many or too few
+            or bool(re.search(r"→ AreWords \w+$", want))  # how a lemma spells the words
+            or bool(re.match(word, want) and re.match(word, got))  # that a word fits in 32 bits, of two spellings
+            or bool((it := re.fullmatch(r"\d+( < \d+)", want)) and re.fullmatch(r"\d+" + it[1], got)))  # a register's number is small enough, of two numbers
+
+
 def shows(error):
     """Whether one error is about a claim that the change made false."""
     first, flat = error.split("\n")[0], re.sub(r"\s+", " ", error)
@@ -68,6 +78,7 @@ def shows(error):
     if sides and not (want and got): return not any(re.match(OF_WORDS + r"|decode\b|HasWords?\b|AreWords\b", it) for it in sides.groups())
     if not (want and got): return any(f"{it} `" in first for it in ("the two sides are", "the two types are", "one side reads"))
     want, got = want[1], got[1]
+    if only_form(want, got): return False
     if re.match(r"HasWords?\b|AreWords\b|Site\b", want): return False
     # The words come last. If they are the same, the two differ in what the words do.
     if re.match(r"Sound\b|Synced\b|Acts\b|LaneRun\b", want): return last_part(want) == last_part(got)
@@ -82,9 +93,10 @@ def shows(error):
 
 
 def named_at(text, line):
-    """The lemma or function that a line is in."""
+    """The lemma or function that a line is in. After a `where` with helpers, a later clause of the lemma is the lemma's again."""
     for it in reversed(text.split("\n")[:line]):
         if found := re.match(r"\s*(?:(?:pub(?:\(crate\))?|abbrev|const|unsafe) )*(?:fn (\w+)|([^\s:(){}=]+) :(?: |$))", it): return found[1] or found[2]
+        if (found := re.match(r"([^\s:(){}=]+) .*=(?: |$)", it)) and re.search(rf"^(?:(?:pub|abbrev) )*{re.escape(found[1])} :(?: |$)", text, re.M): return found[1]
     return ""
 
 
@@ -98,16 +110,24 @@ def in_signature(text, line, name):
 def judge(said, text_of=lambda at: "", claim=None, examples=()):
     """What the refusal's whole text says. `text_of` gives a file's text as it was tried. With `claim`, the refusal shows something
     only in the lemma or function of that name. An example may be refused only since its text no longer fits, so an error in
-    the files `examples` is read only if there's no other."""
+    the files `examples` is read only if there's no other.
+    The checker may print the errors of two modules in either order. So each is judged by itself, and the refusal shows something
+    if one error alone does. That one is given back, or the first if none does."""
     errors = re.split(r"^.*?error: ", said, flags=re.M)[1:]
     if not errors: return Refusal(False, "", "", said.strip()[:300])
     place_of = lambda error: re.search(r"--> (\S+?):(\d+)", error)
-    chosen = next((e for e in errors if (at := place_of(e)) and not at[1].endswith(tuple(examples))), errors[0])
-    at, reason = place_of(chosen), chosen.split("\n")[0][:300]
+    others = [e for e in errors if (at := place_of(e)) and not at[1].endswith(tuple(examples))]
+    each = [judge_one(e, place_of(e), text_of, claim) for e in others or errors]
+    return next((it for it in each if it.shown), each[0])
+
+
+def judge_one(error, at, text_of, claim):
+    """What one error says, whatever the others do."""
+    reason = error.split("\n")[0][:300]
     if not at: return Refusal(False, "", "", reason)
     text = text_of(at[1]) or ""
     name = named_at(text, int(at[2]))
-    shown = shows(chosen) and not (name and at[1].endswith(".antt") and in_signature(text, int(at[2]), name))
+    shown = shows(error) and not (name and at[1].endswith(".antt") and in_signature(text, int(at[2]), name))
     if shown and claim and claim != name: shown, reason = False, f"it had to be refused in {claim}, not in {name}: {reason}"
     return Refusal(shown, f"{at[1]}:{at[2]}", name, reason)
 
