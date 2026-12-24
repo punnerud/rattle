@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """min_macos_calls.py [VERSION]: whether macOS VERSION (13.0) has each function that Rattle calls in libSystem.
 
-The functions are the `extern "C"` names in library/ outside its Linux files, and what the runtime's C half imports.
+The functions are the `extern "C"` names in library/ outside its Linux files, what the runtime's C half imports, and what
+the proved routines of compiler/backend/arm64/darwin import.
 Clang compares each with the SDK's headers. A function that no header declares is only listed: EXPLAINED says why it is
 taken to be there. The symbols' real presence on an old system can't be shown on a newer one."""
 import re
@@ -12,7 +13,7 @@ from pathlib import Path
 
 TREE = Path(__file__).resolve().parents[2]
 C_HALF = [*sorted((TREE / "compiler/backend/runtime/darwin").glob("*.c")), *(TREE / "tools/rattle-mac/library" / f"{n}.c" for n in ("start", "panic", "pin", "catch"))]
-HEADERS = """arpa/inet copyfile crt_externs dirent dlfcn errno execinfo fcntl grp libkern/OSCacheControl mach-o/dyld mach-o/getsect mach/mach
+HEADERS = """arpa/inet copyfile crt_externs dirent dlfcn errno execinfo fcntl grp libkern/OSAtomic libkern/OSCacheControl mach-o/dyld mach-o/getsect mach/mach
  mach/mach_time mach/mach_vm malloc/malloc netdb netinet/in netinet/tcp os/lock poll pthread pthread/qos pwd sched setjmp signal spawn stdio
  stdlib string sys/attr sys/clonefile sys/event sys/file sys/ioctl sys/mman sys/mount sys/random sys/resource sys/select
  sys/socket sys/stat sys/statvfs sys/sysctl sys/time sys/times sys/uio sys/un sys/utsname sys/wait sys/xattr termios time
@@ -27,6 +28,9 @@ EXPLAINED = {
     "__ulock_wake": "a private call that libc++ also uses",
     "fdatasync": "a call that Apple's headers leave out",
 }
+
+# `_exit`, `sigaction`, `read` and `write` do the work, and the other two read `errno`. lemmas/SayingWhole.antt has the list.
+PROVED = {"_exit", "sigaction", "read", "write", "__error", "OSAtomicAdd32"}
 
 
 def names_in_library():
@@ -70,7 +74,7 @@ def main():
             (work / "h.c").write_text(f"#include <{header}.h>\n")
             if not subprocess.run([*clang, "-w", "-fsyntax-only", work / "h.c"], capture_output=True).returncode:
                 includes.append(f"#include <{header}.h>")
-        names = sorted((library | half) - ours)
+        names = sorted((library | half | PROVED) - ours)
         test = work / "all.c"
         # Each name has a line of its own, which clang's messages give. No -w: it would hide the errors too.
         test.write_text("\n".join(includes + [f"const void *it{i}(void) {{ return (const void *)&{n}; }}" for i, n in enumerate(names)]))
@@ -87,7 +91,7 @@ def main():
             else:
                 raise SystemExit(f"{name}: {message}")
         known = len(names) - len(undeclared) - len(bad)
-    print(f"{len(library)} functions in library/ and {len(half)} in the C half: macOS {version} has {known} by the SDK's headers")
+    print(f"{len(library)} functions in library/, {len(half)} in the C half and {len(PROVED)} in the proved routines: macOS {version} has {known} by the SDK's headers")
     for name in undeclared:
         print(f"no header has {name}, so this is not shown: " + EXPLAINED.get(name, "not explained"))
         if name not in EXPLAINED:

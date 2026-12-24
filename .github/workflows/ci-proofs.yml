@@ -1,5 +1,5 @@
 # The full check of the proofs from nothing, before a release, in parts on x86-64 Linux: rattle/tools/ci-proofs/README.md.
-# It is started by hand only. The last job, `verdict`, is the only one that says whether the check passed.
+# It is started by hand, and once a week from nothing. The last job, `verdict`, is the only one that says whether the check passed.
 name: ci-proofs
 
 on:
@@ -9,17 +9,26 @@ on:
         description: 'the commit to check (empty: the head of the branch that this is started on)'
         default: ''
       parts:
-        description: 'all, or some of: arm64 x86 recheck hardware x86-all. Only `all` can end in a pass, and it is without x86-all'
+        description: 'some of: arm64 x86 recheck hardware x86-all o3. `all` is the first four, and `all o3` adds one. Only with `all` can it end in a pass'
         default: 'all'
+      from_nothing:
+        description: 'before a release: build all tools again, compare them with the kept ones, and take no step from an earlier run'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '17 1 * * 0'
 
 permissions:
   contents: read
+  actions: read  # for what earlier runs kept
 
 concurrency:
-  group: ci-proofs
+  # A new run takes the place of one that waits, so the weekly one has a group of its own.
+  group: ci-proofs${{ github.event_name == 'schedule' && '-weekly' || '' }}
   cancel-in-progress: false
 
 env:
+  FROM_NOTHING: ${{ (github.event_name == 'schedule' || inputs.from_nothing) && 'yes' || 'no' }}
   # An older `rattle` for Linux, which only compiles the compiler that does the checking.
   SEED_RELEASE: stage2-x86_64-linux-2026-12-19
   SEED: rattle-stage2-x86_64-linux
@@ -32,6 +41,7 @@ jobs:
     outputs:
       commit: ${{ steps.plan.outputs.commit }}
       parts: ${{ steps.plan.outputs.parts }}
+      reuse: ${{ steps.ours.outputs.reuse }}
       arm64: ${{ steps.plan.outputs.arm64 }}
       x86: ${{ steps.plan.outputs.x86 }}
       recheck: ${{ steps.plan.outputs.recheck }}
@@ -41,15 +51,41 @@ jobs:
       x86-theorems: ${{ steps.plan.outputs.x86-theorems }}
       x86-all: ${{ steps.plan.outputs.x86-all }}
       x86-all-groups: ${{ steps.plan.outputs.x86-all-groups }}
+      o3: ${{ steps.plan.outputs.o3 }}
+      o3-wrong: ${{ steps.plan.outputs.o3-wrong }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
+      - name: The commit is on the branch that this was started on, and only a work branch may take steps from earlier runs
+        id: ours
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          MAIN: ${{ github.event.repository.default_branch || 'main' }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          # `behind` or `identical`: the branch has the commit. An answer that we don't know stops the run.
+          where() { gh api "repos/$GITHUB_REPOSITORY/compare/$1...$head" --jq .status; }
+          on_branch=$(where "$BRANCH")
+          on_main=$(where "$MAIN")
+          case $on_branch in
+            identical | behind) ;;
+            *) echo "::error::the commit isn't on $BRANCH ($on_branch). What a run makes is kept for later ones, so it has to be ours"; exit 1 ;;
+          esac
+          case $on_main in
+            identical | behind) reuse=no ;;
+            ahead | diverged) reuse=yes ;;
+            *) echo "::error::$MAIN: $on_main"; exit 1 ;;
+          esac
+          [ "$FROM_NOTHING" = no ] || reuse=no
+          echo "reuse=$reuse" | tee -a "$GITHUB_OUTPUT"
       - name: The jobs, and every step that has to have a result
         id: plan
         env:
-          PARTS: ${{ inputs.parts }}
+          PARTS: ${{ inputs.parts || 'all' }}
         run: |
           set -euo pipefail
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -62,7 +98,7 @@ jobs:
 
   build:
     needs: plan
-    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes'
+    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes' || needs.plan.outputs.o3 == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
@@ -70,12 +106,29 @@ jobs:
       rattle: ${{ steps.pack.outputs.rattle }}
       antt: ${{ steps.pack.outputs.antt }}
       antt-core: ${{ steps.pack.outputs.antt-core }}
+      from: ${{ steps.kept.outputs.from }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
+      - name: Take the tools from an earlier run, if they are made from the same input
+        id: kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tools() { python3 -B rattle/tools/ci-proofs/tools.py "$@"; }
+          key=$(tools key tools)
+          echo "key=$key" | tee -a "$GITHUB_OUTPUT"
+          if [ "$FROM_NOTHING" = no ] && run=$(tools fetch "tools-$key" "$RUNNER_TEMP/tools"); then
+            echo "from=$run" >> "$GITHUB_OUTPUT"
+            echo "build reused from run $run, same input" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            tools export "$RUNNER_TEMP/tree"
+          fi
       - name: Fetch the seed and check its sha256
+        if: steps.kept.outputs.from == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -83,13 +136,39 @@ jobs:
           echo "$SEED_SHA256  $RUNNER_TEMP/$SEED" | sha256sum --check
           chmod +x "$RUNNER_TEMP/$SEED"
       - name: Rust, as antt/rust-toolchain.toml names it
+        if: steps.kept.outputs.from == ''
         run: |
           cd antt
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           rustup target add x86_64-unknown-linux-musl
           rustc -V; nproc; free -m; df -h /
       - name: Build the compiler, AnTT and AnTT's checker from the commit
-        run: rattle/tools/ci-proofs/build.sh "$RUNNER_TEMP/$SEED" "$RUNNER_TEMP/tools"
+        if: steps.kept.outputs.from == ''
+        id: built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: ${{ runner.temp }}/keep
+        run: |
+          set -euo pipefail
+          [ "$FROM_NOTHING" = yes ] || export TAKE=yes
+          NAME=tools-${{ steps.kept.outputs.key }}
+          "$RUNNER_TEMP/tree/rattle/tools/ci-proofs/build.sh" "$RUNNER_TEMP/$SEED" "$RUNNER_TEMP/tools"
+          python3 -B rattle/tools/ci-proofs/tools.py keep "$NAME" "$RUNNER_TEMP/tools" "$KEEP/tools.tar.zst"
+          rm "$RUNNER_TEMP/tools/from.json"
+      - name: The same input gives the same bytes as the kept tools have
+        if: env.FROM_NOTHING == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tools() { python3 -B rattle/tools/ci-proofs/tools.py "$@"; }
+          NAME=tools-${{ steps.kept.outputs.key }}
+          if run=$(tools fetch "$NAME" "$RUNNER_TEMP/kept"); then
+            echo "compared with run $run" | tee -a "$GITHUB_STEP_SUMMARY"
+            tools compare "$RUNNER_TEMP/kept" "$RUNNER_TEMP/tools"
+          else
+            echo "No earlier run has kept tools of this input, so there is nothing to compare with" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Pack them
         id: pack
         run: |
@@ -99,6 +178,16 @@ jobs:
           sum() { sha256sum "$1" | cut -d ' ' -f 1; }
           for tool in rattle antt antt-core; do echo "$tool=$(sum $tool)" >> "$GITHUB_OUTPUT"; done
           echo "tools-sum=$(sum ../tools.tar.zst)" >> "$GITHUB_OUTPUT"
+      # Kept for later runs, under the key of the input. When they have expired, the next run builds them again.
+      - uses: actions/upload-artifact@v4
+        if: steps.built.outputs.antt != ''
+        with: { name: "${{ steps.built.outputs.antt }}", path: "${{ runner.temp }}/keep/antt.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
+      - uses: actions/upload-artifact@v4
+        if: steps.built.outputs.image != ''
+        with: { name: "${{ steps.built.outputs.image }}", path: "${{ runner.temp }}/keep/image.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
+      - uses: actions/upload-artifact@v4
+        if: steps.kept.outputs.from == ''
+        with: { name: "tools-${{ steps.kept.outputs.key }}", path: "${{ runner.temp }}/keep/tools.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
       - uses: actions/upload-artifact@v4
         with:
           name: tools
@@ -128,6 +217,7 @@ jobs:
         with:
           job: arm64-ground
           tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
           pack: 'yes'
 
   x86-ground:
@@ -149,6 +239,7 @@ jobs:
         with:
           job: x86-ground
           tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
           pack: 'yes'
 
   arm64-theorems:
@@ -172,6 +263,7 @@ jobs:
         with:
           job: arm64-theorems-${{ matrix.group }}
           tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
           ground: arm64-ground
           ground-sum: ${{ needs.arm64-ground.outputs.sum }}
           pack: 'yes'
@@ -239,8 +331,10 @@ jobs:
         with:
           job: x86-theorems-${{ matrix.group }}
           tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
           ground: x86-ground
           ground-sum: ${{ needs.x86-ground.outputs.sum }}
+          pack: 'yes'
 
   # The other crates of the compiler, from the build files. No other part has these theorems for x86-64.
   x86-all:
@@ -264,8 +358,78 @@ jobs:
         with:
           job: x86-all-${{ matrix.group }}
           tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
           ground: x86-ground
           ground-sum: ${{ needs.x86-ground.outputs.sum }}
+          pack: 'yes'
+
+  # What performs/prove.py proves of the optimizer on ARM64. Its crates below the goals aren't quite arm64-ground's.
+  o3-ground:
+    needs: [plan, build]
+    if: needs.plan.outputs.o3 == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    outputs:
+      sum: ${{ steps.part.outputs.sum }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        id: part
+        with:
+          job: o3-ground
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
+          pack: 'yes'
+
+  o3-theorems:
+    needs: [plan, build, o3-ground]
+    if: needs.plan.outputs.o3 == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: o3-theorems
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
+          ground: o3-ground
+          ground-sum: ${{ needs.o3-ground.outputs.sum }}
+          pack: 'yes'
+
+  o3-wrong:
+    needs: [plan, build, o3-ground]
+    if: needs.plan.outputs.o3 == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.o3-wrong) }}
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: o3-wrong-${{ matrix.group }}
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          ground: o3-ground
+          ground-sum: ${{ needs.o3-ground.outputs.sum }}
 
   # AnTT's checker with no elaborator reads all the terms again, from the logic up.
   recheck:
@@ -321,7 +485,7 @@ jobs:
 
   # It always runs, and fails unless every expected step has a result from this run. A skipped job is a fault too.
   verdict:
-    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, arm64-model, x86-ground, x86-theorems, x86-all, recheck, hardware]
+    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, arm64-model, x86-ground, x86-theorems, x86-all, o3-ground, o3-theorems, o3-wrong, recheck, hardware]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -337,11 +501,13 @@ jobs:
       - name: Every step has a result, and all of it is of this run
         env:
           NEEDS: ${{ toJSON(needs) }}
-          PARTS: ${{ inputs.parts }}
+          PARTS: ${{ inputs.parts || 'all' }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           RATTLE_SUM: ${{ needs.build.outputs.rattle }}
           ANTT_SUM: ${{ needs.build.outputs.antt }}
           ANTT_CORE_SUM: ${{ needs.build.outputs.antt-core }}
+          TOOLS_FROM: ${{ needs.build.outputs.from }}
+          REUSE: ${{ needs.plan.outputs.reuse }}
         run: |
           mkdir -p "$RUNNER_TEMP/results"
           printf '%s' "$NEEDS" > "$RUNNER_TEMP/needs"

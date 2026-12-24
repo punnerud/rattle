@@ -11,6 +11,8 @@ from Arm64.Richer use Transfer, ahead, call, decode_richer, load as load_word, m
 from Arm64.RicherRuns use extended
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
 use Rattle.arm64_darwin.specs.Lemmas.Entering
 from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
 use Rattle.arm64_darwin.specs.Lemmas.Library
@@ -43,6 +45,7 @@ from native.Bool use ltb
 from native.List use get_or
 from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
+from std.Logic use inl
 from std.Option use some
 from std.Path use refl, sym, ◌∙◌, ◌≡◌
 
@@ -77,54 +80,58 @@ pub record Reaches (image : Image) (ram : ℕ → ℕ) (address destination : �
   pub destination_is_low : destination < 2 ^ 64
 
 abbrev pub ImageIsRead : Image → (readable : (address : ℕ) → Bool) → Type 0
-ImageIsRead image readable = (address : ℕ) → is_some (image.bytes address) ≡ true → readable address ≡ true
+ImageIsRead image readable =
+    (address : ℕ) → is_some (image.bytes address) ≡ true → readable address ≡ true
 
 -- From that `BL`, at `address`, to the function.
 pub calls :
     {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
     {address destination : ℕ} (sp : ℕ) {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
     → ImageIsRead image readable
-    → (reaches : Reaches image ram address destination)
-    → address % 4 ≡ 0
+    → (reaches : Reaches image ram address destination) → address % 4 ≡ 0
     → address + 4 < 2 ^ 64
     → Knows address sp known ram now
     → ((after : Cpu Registers)
         → Knows destination sp (without 16 ((30, address + 4) ∷ without 30 known)) ram after
         → Runs arm64_chip image (plain readable writable) Goal after)
     → Runs arm64_chip image (plain readable writable) Goal now
-calls {image} {readable} {writable} Goal {address} {destination} sp {known} {ram} {now} image_is_read reaches is_aligned
-      is_low knows arrived =
+calls {image} {readable} {writable} Goal {address} {destination} sp {known} {ram} {now}
+      image_is_read reaches is_aligned is_low knows arrived =
     let stub = reaches.stub in
     let linked = (30, address + 4) ∷ without 30 known in
     let page : ℕ = (stub / 4096 * 4096 + extended 21 64 reaches.imm21 * 4096) % 2 ^ 64 in
-    Entering.step {readable = readable} {writable = writable} Goal address sp {i = richer (call reaches.imm26)}
-      knows.at is_aligned reaches.has_word reaches.means refl tt (
-      Entering.sets {image = image} {readable = readable} {writable = writable} Goal stub sp
-        {value = page} {i = richer (page_address reaches.imm21 16)} {known = without 16 linked} {ram = ram} 0 4 16 _
+    Entering.step {readable = readable} {writable = writable} Goal address sp
+      {i = richer (call reaches.imm26)} knows.at is_aligned reaches.has_word reaches.means refl tt
+      (Entering.sets {image = image} {readable = readable} {writable = writable} Goal stub sp
+        {value = page} {i = richer (page_address reaches.imm21 16)} {known = without 16 linked}
+        {ram = ram} 0 4 16 _
         (record {
           at = rw (knows.at, reaches.leads) omega;
           has_sp = knows.has_sp;
-          has =
-              Library.fewer 16 linked _
-                (rw knows.at (omega only is_low), Library.still_without 30 _ known now.registers.x knows.has);
+          has = Library.fewer 16 linked _ (rw knows.at (omega only is_low),
+              Library.still_without 30 _ known now.registers.x knows.has);
           has_ram = knows.has_ram;
         })
-        (reaches.is_aligned, omega, omega only reaches.is_low, omega) (word_at omega reaches.has_page)
-        reaches.page_means refl tt refl (rw (knows.at, reaches.leads) omega) (Library.is_without 16 linked)
+        (reaches.is_aligned, omega, omega only reaches.is_low, omega)
+        (word_at omega reaches.has_page) reaches.page_means refl tt refl
+        (rw (knows.at, reaches.leads) omega) (Library.is_without 16 linked)
         λ found_page a.
-          let at_slot : (found_page.registers.x 16 % 2 ^ 64 + reaches.offset) % 2 ^ 64 ≡ reaches.slot =
+          let at_slot : (found_page.registers.x 16 % 2 ^ 64 + reaches.offset) % 2 ^ 64
+              ≡ reaches.slot =
             rw a.has.0 reaches.finds in
           Entering.sets {image = image} {readable = readable} {writable = writable} Goal stub sp
             {value = destination} {i = richer (moves Transfer.load 3 (ahead 16 reaches.offset) 16)}
             {known = without 16 linked} {ram = ram} 4 8 16 _
-            (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal stub sp
-              (λ has. has.1) a)
-            (reaches.is_aligned, omega, omega only reaches.is_low, omega) reaches.has_load reaches.load_means refl
+            (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal stub
+              sp (λ has. has.1) a)
+            (reaches.is_aligned, omega, omega only reaches.is_low, omega) reaches.has_load
+            reaches.load_means refl
             (rw at_slot (record {
               each = λ byte above below.
                   let same : byte ≡ reaches.slot + (byte - reaches.slot) = omega only above in
                   image_is_read byte (
-                    rw same (reaches.slot_is_fixed (byte - reaches.slot) (omega only (above, below))));
+                    rw same
+                      (reaches.slot_is_fixed (byte - reaches.slot) (omega only (above, below))));
               is_low = reaches.slot_is_low;
             }))
             refl
@@ -132,19 +139,16 @@ calls {image} {readable} {writable} Goal {address} {destination} sp {known} {ram
               (omega only reaches.destination_is_low))
             (Library.is_without 16 linked)
             λ found_it b.
-              Entering.step {readable = readable} {writable = writable} Goal stub sp {i = br 16} b.at
-                (omega only reaches.is_aligned) reaches.has_jump reaches.jump_means refl tt
-                (arrived _ (record {
-                  at = b.has.0;
-                  has_sp = b.has_sp;
-                  has = b.has.1;
-                  has_ram = b.has_ram;
-                })))
+              Entering.step {readable = readable} {writable = writable} Goal stub sp {i = br 16}
+                b.at (omega only reaches.is_aligned) reaches.has_jump reaches.jump_means refl tt
+                (arrived _
+                  (record { at = b.has.0; has_sp = b.has_sp; has = b.has.1; has_ram = b.has_ram })))
 
-mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for arm64_chip interface)))
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
     (region : Region) (start : Cpu Registers) where
   abbrev pub first : Core
-  first = core_of arm64_chip start
+  first = core_of (darwin_chip quiet) start
 
   abbrev pub v : ℕ → ℕ
   v number = start.registers.x number % 2 ^ 64
@@ -159,7 +163,18 @@ mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for a
       → Runs arm64_chip build.host.image rights Then now
       → RunsTo build rights Then now
   as_asked (arrives there) = has_run there
-  as_asked (advances may_run goes) = runs_one may_run λ after went. as_asked (goes after went)
+  as_asked (advances may goes) =
+      runs_one (inl may)
+        λ after went. as_asked (goes after (runs_code quiet build.host.image may went))
+
+  -- The same, and on from there.
+  pub goes_on : {rights : _} {Middle Then : Cpu Registers → Type 0} {now : Cpu Registers}
+      → Runs arm64_chip build.host.image rights Middle now
+      → ((last : Cpu Registers) → Middle last → RunsTo build rights Then last)
+      → RunsTo build rights Then now
+  goes_on (arrives there) rest = rest _ there
+  goes_on {rights} (advances may goes) rest = runs_one (inl may) λ after went.
+      goes_on (goes after (runs_code quiet build.host.image {rights = rights} may went)) rest
 
   -- The place of the return address, which nobody else may write.
   pub record HasFrame : Type 0 where
@@ -177,15 +192,16 @@ mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for a
   HasGiven parameters last =
       (after : Knowledge build)
       → IsPublicIn build after no_provenance
-      → HasReturned (setting_of build region) (record { parameters = parameters; result = in_word }) first
-          (encoding_in build after) unit last.registers.pc (core_of arm64_chip last)
+      → HasReturned (setting_of build region) (record { parameters = parameters; result = in_word })
+          first (encoding_in build after) unit last.registers.pc (core_of (darwin_chip quiet) last)
 
-  mod _ (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47)
-      (frame : HasFrame) (is_for_x86 : build.source.program.declarations.target ≡ x86_64) where
+  mod _ (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) (frame : HasFrame)
+      (is_for_x86 : build.source.program.declarations.target ≡ x86_64) where
     -- At the end the memory is as before and the caller has its registers.
     abbrev pub Ended : List Passing → (ram : ℕ → ℕ) → Cpu Registers → Type 0
     Ended parameters ram last =
-        ((address : ℕ) → scratch address ≡ false → last.bytes address ≡ ram address) × HasGiven parameters last
+        ((address : ℕ) → scratch address ≡ false → last.bytes address ≡ ram address)
+        × HasGiven parameters last
 
     -- From `back_words`, which start at word `k`.
     pub gives_back :
@@ -193,47 +209,52 @@ mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for a
         (may_pop : (address : ℕ) → scratch address ≡ true → readable address ≡ true) {ram : ℕ → ℕ}
         {now : Cpu Registers} (k : ℕ)
         → k < 900
-        → ((j : ℕ) → j < 9
-            → HasWord build.host.image (base + 4 * (j + k)) (get_or back_words j 0))
+        → ((j : ℕ) → j < 9 → HasWord build.host.image (base + 4 * (j + k)) (get_or back_words j 0))
         → load 8 (v 4) ram ≡ load 8 (v 4) start.bytes
         → Knows (base + 4 * k) start.registers.sp (saved v) ram now
         → Runs arm64_chip build.host.image (plain readable writable) (Ended parameters ram) now
     gives_back parameters {readable} {writable} may_pop {ram} k is_near word same knows =
-        Library.returns {readable = readable} {writable = writable} (Ended parameters ram) base start.registers.sp
-          is_aligned is_low v fits k is_near word (omega only frame.is_low) (rw same (omega only frame.can_return))
+        Library.returns {readable = readable} {writable = writable} (Ended parameters ram) base
+          start.registers.sp is_aligned is_low v fits k is_near word (omega only frame.is_low)
+          (rw same (omega only frame.can_return))
           (record {
-            each = λ address above below. may_pop address ((can_pop frame).each address above below);
+            each =
+                λ address above below. may_pop address ((can_pop frame).each address above below);
             is_low = omega only frame.is_low;
           })
           knows
-          λ last back. arrives (
-            (λ address _. rw back.has_ram),
+          λ last back. arrives (λ address _. rw back.has_ram,
             λ after _. record {
-              has_result = write_unit
-                (((abi_for arm64_chip interface).cache build.source.program build.host.image).Describes after.tables) after.memory _ is_for_x86 _;
+              has_result =
+                  write_unit
+                    (((abi_for (darwin_chip quiet) interface).cache build.source.program
+                        build.host.image).Describes
+                      after.tables)
+                    after.memory _ is_for_x86 _;
               is_back = (back.is_there ∙ same, back.has_popped);
-              keeps_registers =
-                  rw (back.has_kept.0, back.has_kept.1.0, back.has_kept.1.1.0, back.has_kept.1.1.1.0,
-                    back.has_kept.1.1.1.1.0, back.has_kept.1.1.1.1.1.0);
+              keeps_registers = rw (back.has_kept.0, back.has_kept.1.0, back.has_kept.1.1.0,
+                  back.has_kept.1.1.1.0, back.has_kept.1.1.1.1.0, back.has_kept.1.1.1.1.1.0);
             })
 
     -- What libSystem has to be here.
     mod _ (address_of : Name → ℕ) (may_call : Name → ℕ → Bool)
-        (has_threads : HasThreads (abi_for arm64_chip interface) build.host.kernel address_of may_call)
+        (has_threads : HasThreads
+          (abi_for (darwin_chip quiet) interface)
+          build.host.kernel address_of may_call)
         (has_room : HasRoom may_call start.registers.sp) where
       abbrev pub Done : List Passing → Service → Cpu Registers → Type 0
       Done parameters service cpu =
           ((address : ℕ) → scratch address ≡ false → cpu.bytes address ≡ start.bytes address)
           × ((build.host.kernel.service_at cpu.registers ≡ some service)
-            × ((result : ℤ)
-              → OnResult build scratch result
-                  (RunsWithin build scratch (λ _. false) (HasGiven parameters)) cpu))
+              × ((result : ℤ)
+                  → OnResult build scratch result
+                      (RunsWithin build scratch (λ _. false) (HasGiven parameters)) cpu))
 
       -- From `BL` at word `k`, with the arguments in place, to the request, and from the answer to the next word.
       pub asks_and_returns :
           (parameters : List Passing) {readable writable : (address : ℕ) → Bool}
-          (image_is_read : ImageIsRead build.host.image readable) {known : List (ℕ × ℕ)} {now : Cpu Registers}
-          (k : ℕ) {symbol : Name} (service : Service)
+          (image_is_read : ImageIsRead build.host.image readable) {known : List (ℕ × ℕ)}
+          {now : Cpu Registers} (k : ℕ) {symbol : Name} (service : Service)
           → k < 900
           → ComesBack symbol
           → Reaches build.host.image start.bytes (base + 4 * k) (address_of symbol)
@@ -250,32 +271,34 @@ mod _ {interface : Interface} (build : Build (processor_of arm64_chip (abi_for a
               → Knows (base + 4 * suc k) start.registers.sp (saved v) after.bytes after
               → RunsWithin build scratch (λ _. false) (HasGiven parameters) after)
           → Runs arm64_chip build.host.image (plain readable writable) (Done parameters service) now
-      asks_and_returns parameters {readable} {writable} image_is_read k {symbol} service is_near which reaches knows is_due
-            comes_back =
-          calls {readable = readable} {writable = writable} (Done parameters service) start.registers.sp
-            image_is_read reaches (omega only is_aligned) (omega only (is_low, is_near)) knows
+      asks_and_returns parameters {readable} {writable} image_is_read k {symbol} service is_near
+            which reaches knows is_due comes_back =
+          calls {readable = readable} {writable = writable} (Done parameters service)
+            start.registers.sp image_is_read reaches (omega only is_aligned)
+            (omega only (is_low, is_near)) knows
             λ asking at_symbol.
-              let can : may_call symbol asking.registers.sp ≡ true = rw at_symbol.has_sp (has_room symbol which) in
-              let (due, has_saved, has_link) = is_due asking.registers at_symbol.at can at_symbol.has in
-              arrives (
-                (λ address _. rw at_symbol.has_ram),
-                (due,
+              let can : may_call symbol asking.registers.sp ≡ true =
+                rw at_symbol.has_sp (has_room symbol which) in
+              let (due, has_saved, has_link) =
+                is_due asking.registers at_symbol.at can at_symbol.has in
+              arrives (λ address _. rw at_symbol.has_ram, (due,
                 λ result after resumes same.
                   let back : Returns service asking.registers result after.registers =
-                    has_threads.returns asking.registers after.registers service result which at_symbol.at can due
-                      resumes in
+                    has_threads.returns asking.registers after.registers service result which
+                      at_symbol.at can due resumes in
                   comes_back after
                     (same_word start.bytes after.bytes
-                      (λ address inside. same address inside ∙ rw at_symbol.has_ram) (can_pop frame))
+                      (λ address inside. same address inside ∙ rw at_symbol.has_ram)
+                      (can_pop frame))
                     (record {
                       at = back.to_caller ∙ has_link ∙ omega only;
                       has_sp = back.keeps_stack ∙ at_symbol.has_sp;
                       has = (rw (back.keeps 27 refl) has_saved.0,
-                        (rw (back.keeps 26 refl) has_saved.1.0,
-                        (rw (back.keeps 25 refl) has_saved.1.1.0,
-                        (rw (back.keeps 24 refl) has_saved.1.1.1.0,
-                        (rw (back.keeps 23 refl) has_saved.1.1.1.1.0,
-                        (rw (back.keeps 20 refl) has_saved.1.1.1.1.1.0,
-                        (rw (back.keeps 19 refl) has_saved.1.1.1.1.1.1.0, tt)))))));
+                          (rw (back.keeps 26 refl) has_saved.1.0,
+                          (rw (back.keeps 25 refl) has_saved.1.1.0,
+                          (rw (back.keeps 24 refl) has_saved.1.1.1.0,
+                          (rw (back.keeps 23 refl) has_saved.1.1.1.1.0,
+                          (rw (back.keeps 20 refl) has_saved.1.1.1.1.1.0,
+                          (rw (back.keeps 19 refl) has_saved.1.1.1.1.1.1.0, tt)))))));
                       has_ram = refl;
                     })))

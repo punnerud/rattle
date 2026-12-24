@@ -10,6 +10,7 @@ from Arm64.Decode use bits64, decode, decode_more, ldr, unscaled
 from Arm64.Richer use decode_richer
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, darwin_chip, error_symbol
 use Rattle.arm64_darwin.specs.Lemmas.Hosted
 from Rattle.arm64_darwin.specs.Lemmas.Hosted use HasTrap, has_trap
 from Rattle.arm64_darwin.specs.Lemmas.Kept use call_kept, own_build, plain_known, plain_region
@@ -24,7 +25,7 @@ from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
     IsDarwin, MayCall, break_word, exits, reads_file, symbol_of as symbol_for_call, writes_file
 from Rattle.arm64_darwin.specs.Told use as_told
-from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.link.specs.Placement use start_of_item
 from Rattle.object.specs.Code use Code, has_near, little_endian
@@ -58,7 +59,7 @@ from RattleThreads.Build use Build, IsRegion, Region, setting_of
 from RattleThreads.Kernel use Kernel
 from RattleThreads.Stubs use Does, DoesCall, IsCalled, Knowledge, Stubs
 from native.List use take
-from std.Bool use Bool, false, true, ◌&&◌
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, some, some-injective
@@ -83,6 +84,11 @@ mod _ (mapped : Mapped) (address_of_function : Name → ℕ) where
     pub writes :
         uses.writes ≡ true
         → IsImported mapped 24 (address_of_function (symbol_for_call writes_file))
+    -- Each of the two reads the number of a failure.
+    pub finds_error :
+        uses.reads || uses.writes ≡ true → IsImported mapped 32 (address_of_function error_symbol)
+    pub adds :
+        uses.reads || uses.writes ≡ true → IsImported mapped 40 (address_of_function add_symbol)
     pub leaves :
         uses.leaves ≡ true → IsImported mapped 0 (address_of_function (symbol_for_call exits))
 
@@ -112,7 +118,7 @@ mod _ (mapped : Mapped) (address_of_function : Name → ℕ) where
 
 -- ## The routines
 
-moving_size : (load_word : ℕ) → size_of (Kinds.Code (moving_code load_word)) ≡ 104
+moving_size : (load_word : ℕ) → size_of (Kinds.Code (moving_code load_word)) ≡ 376
 unfolding code_bytes little_endian
 moving_size _ = refl
 
@@ -132,31 +138,32 @@ loads_from_0 : decode loads_exit ≡ some (ldr bits64 unscaled 16 16 0)
 unfolding decode decode_more decode_richer
 loads_from_0 = refl
 
-mod _ (source : Behavior.Source) (mapped : Mapped) (space : Space) (is_space : IsSpace mapped space)
-    {holes : List Hole} (compiled : IsCompiled source arm64_chip mapped [] holes)
-    (kernel : Kernel (Hosted.processor source mapped space is_space compiled))
+mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Space)
+    (is_space : IsSpace mapped space) {holes : List Hole}
+    (compiled : IsCompiled source (darwin_chip quiet) mapped [] holes)
+    (kernel : Kernel (Hosted.processor quiet source mapped space is_space compiled))
     (address_of_function : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
     (darwin : IsDarwin
-      (abi_of arm64_chip (Hosted.linking source mapped space is_space compiled))
+      (abi_of (darwin_chip quiet) (Hosted.linking quiet source mapped space is_space compiled))
       kernel
-      (Hosted.image source mapped space is_space compiled)
+      (Hosted.image quiet source mapped space is_space compiled)
       address_of_function may_call) where
   abbrev the_linking : Linking
-  the_linking = Hosted.linking source mapped space is_space compiled
+  the_linking = Hosted.linking quiet source mapped space is_space compiled
 
   abbrev processor : Processor
-  processor = Hosted.processor source mapped space is_space compiled
+  processor = Hosted.processor quiet source mapped space is_space compiled
 
   abbrev symbols : Routine → Option Symbol
-  symbols = Hosted.symbol_for source mapped space is_space compiled
+  symbols = Hosted.symbol_for quiet source mapped space is_space compiled
 
   -- What every thread promises of its registers.
   abbrev pub Good : processor.Registers → Type 0
   Good registers = MayCall may_call registers.sp
 
-  -- Its kernel is macOS, with every failure told as error 1.
+  -- Its kernel is macOS, with every failure told by Linux's number.
   abbrev pub plain : Build processor
-  plain = Hosted.build source mapped space is_space compiled (as_told kernel)
+  plain = Hosted.build quiet source mapped space is_space compiled (as_told kernel)
 
   abbrev pub own : Build (kept processor Good)
   own = own_build Good plain
@@ -218,18 +225,18 @@ mod _ (source : Behavior.Source) (mapped : Mapped) (space : Space) (is_space : I
       by_reading used operands values same =
           let has = routines.reads used in
           let place =
-            is_placed mapped address_of_function (named "read") (moving_code loads_read) 104 has
+            is_placed mapped address_of_function (named "read") (moving_code loads_read) 376 has
               (moving_size loads_read) refl in
           by_row "read" operands values (call_of read_row) are_their_own.0 (
-            does_read {interface = interface_of the_linking} plain compiled.is_for_x86 kernel refl
-              address_of_function may_call darwin region (plain_known Good plain known)
-              (bare processor Good start) (plain_region Good plain is_region) start.registers.1
-              operands values (front_of operands values same)
-              {base = address_of mapped (Runtime (named "read"))}
+            does_read {quiet = quiet} {interface = interface_of the_linking} plain
+              compiled.is_for_x86 kernel refl address_of_function may_call darwin region
+              (plain_known Good plain known) (bare processor Good start)
+              (plain_region Good plain is_region) start.registers.1 operands values
+              (front_of operands values same) {base = address_of mapped (Runtime (named "read"))}
               (entry "read", place.is_aligned, omega only (place.is_below, place.is_low))
-              λ holds.
-                has_transfer mapped space symbols {slot = 16} loads_read start.bytes has
-                  (omega only) loads_from_16 place (imports.reads used) holds)
+              (has_transfer mapped space symbols {slot = 16} loads_read has (omega only)
+                loads_from_16 place (imports.reads used) (imports.finds_error (grind_qf only used))
+                (imports.adds (grind_qf only used))))
 
       by_writing :
           uses.writes ≡ true
@@ -238,18 +245,18 @@ mod _ (source : Behavior.Source) (mapped : Mapped) (space : Space) (is_space : I
       by_writing used operands values same =
           let has = routines.writes used in
           let place =
-            is_placed mapped address_of_function (named "write") (moving_code loads_write) 104 has
+            is_placed mapped address_of_function (named "write") (moving_code loads_write) 376 has
               (moving_size loads_write) refl in
           by_row "write" operands values (call_of write_row) are_their_own.1 (
-            does_write {interface = interface_of the_linking} plain compiled.is_for_x86 kernel refl
-              address_of_function may_call darwin region (plain_known Good plain known)
-              (bare processor Good start) (plain_region Good plain is_region) start.registers.1
-              operands values (front_of operands values same)
-              {base = address_of mapped (Runtime (named "write"))}
+            does_write {quiet = quiet} {interface = interface_of the_linking} plain
+              compiled.is_for_x86 kernel refl address_of_function may_call darwin region
+              (plain_known Good plain known) (bare processor Good start)
+              (plain_region Good plain is_region) start.registers.1 operands values
+              (front_of operands values same) {base = address_of mapped (Runtime (named "write"))}
               (entry "write", place.is_aligned, omega only (place.is_below, place.is_low))
-              λ holds.
-                has_transfer mapped space symbols {slot = 24} loads_write start.bytes has
-                  (omega only) loads_from_24 place (imports.writes used) holds)
+              (has_transfer mapped space symbols {slot = 24} loads_write has (omega only)
+                loads_from_24 place (imports.writes used) (imports.finds_error (grind_qf only used))
+                (imports.adds (grind_qf only used))))
 
       by_leaving :
           uses.leaves ≡ true
@@ -261,10 +268,11 @@ mod _ (source : Behavior.Source) (mapped : Mapped) (space : Space) (is_space : I
             is_placed mapped address_of_function (named "exit_group") (leaving_code loads_exit) 36
               has (leaving_size loads_exit) refl in
           by_row "exit_group" operands values exit_group are_their_own.2 (
-            does_leave {interface = interface_of the_linking} plain compiled.is_for_x86 kernel refl
-              address_of_function may_call darwin region (plain_known Good plain known)
-              (bare processor Good start) (plain_region Good plain is_region) start.registers.1
-              operands values same {base = address_of mapped (Runtime (named "exit_group"))}
+            does_leave {quiet = quiet} {interface = interface_of the_linking} plain
+              compiled.is_for_x86 kernel refl address_of_function may_call darwin region
+              (plain_known Good plain known) (bare processor Good start)
+              (plain_region Good plain is_region) start.registers.1 operands values same
+              {base = address_of mapped (Runtime (named "exit_group"))}
               (entry "exit_group", place.is_aligned, omega only (place.is_below, place.is_low))
               λ holds.
                 has_exit mapped space symbols {slot = 0} loads_exit start.bytes has (omega only)

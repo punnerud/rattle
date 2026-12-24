@@ -8,6 +8,7 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, darwin_chip, error_symbol, quiet_of
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Bytes use AreBytes
 from Rattle.arm64_darwin.specs.Lemmas.Calling use
@@ -20,7 +21,8 @@ from Rattle.arm64_darwin.specs.Lemmas.Example use are_distinct
 from Rattle.arm64_darwin.specs.Lemmas.Image use HasSmallLocals
 from Rattle.arm64_darwin.specs.Lemmas.Linked use
     code_may_execute, code_may_read, import_is_bound, import_may_be_read, library_is_apart,
-    linked_image, linked_list, linked_ram, starts_at_start, variables_may_change
+    library_is_past, linked_image, linked_list, linked_ram, no_byte_outside, starts_at_start,
+    variables_may_change
 from Rattle.arm64_darwin.specs.Lemmas.Listed use holds_its_pointer
 from Rattle.arm64_darwin.specs.Lemmas.Program use
     Compiled, choices, defined, fits_backend, holds, main_of, program, source_of
@@ -47,6 +49,7 @@ from Rattle.arm64_witness.specs.Lemmas.Layout use
 from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.assembler.specs.Follows use Runs
+from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Machine use load
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Link use definitions_of
@@ -56,7 +59,8 @@ from Rattle.object.specs.Contents use pointers_of
 from Rattle.object.specs.Object use Definition, Object
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    FirstLocal, LocalsEnd, LocalsStart, Marker, Runtime, Settings, Start, symbol-Symbol as Symbol
+    FirstLocal, LocalsEnd, LocalsStart, Marker, PointersEnd, Runtime, Settings, Start,
+    symbol-Symbol as Symbol
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, linked_of
 from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
 from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
@@ -85,7 +89,7 @@ from native.List use get_or, length
 from std.Bool use false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
-from std.Option use bind, some
+from std.Option use bind, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 abbrev pub the_start : Code
@@ -141,6 +145,19 @@ names = [ [ 95, 95, 101, 120, 105, 116 ] ]
 pub rooms_differ : ¬ (room_symbol ≡ pointing_symbol)
 rooms_differ = λ never. cc only never
 
+-- `IsDarwin` is about a processor with the two functions that show nothing. This start doesn't call them.
+abbrev pub quiet_at : Process → Quiet
+quiet_at process = quiet_of process.address_of (on_stack process.stack)
+
+abbrev pub on_darwin : (quiet : Quiet) {linking : Linking}
+    → Kernel (processor_of arm64_chip (abi_of arm64_chip linking))
+    → Kernel (processor_of (darwin_chip quiet) (abi_of (darwin_chip quiet) linking))
+on_darwin _ kernel = record {
+  service_at = kernel.service_at;
+  Resumes = kernel.Resumes;
+  Forks = kernel.Forks;
+}
+
 -- `main`, compiled. Everything else about the process follows.
 mod _ (it : Compiled) where
   abbrev pub objects : List Object
@@ -152,7 +169,7 @@ mod _ (it : Compiled) where
       → Table.IsIn one (items it.code it.fits)
       → Table.IsIn one (definitions_of objects)
   is_among one is =
-      inr (inr (inr (inr (inr (inr (inr (is_in_longer one (items it.code it.fits) [] is)))))))
+      inr (inr (inr (inr (inr (inr (inr (inr (is_in_longer one (items it.code it.fits) [] is))))))))
 
   pub can_start : CanStart objects
   can_start = record {
@@ -222,8 +239,8 @@ mod _ (it : Compiled) where
     stack_pointer = process.registers.sp
 
     next :
-        (7 < length (definitions_of objects))
-        × (get_or (definitions_of objects) 7 (definition_in it.code it.fits settings_slot)
+        (8 < length (definitions_of objects))
+        × (get_or (definitions_of objects) 8 (definition_in it.code it.fits settings_slot)
             ≡ definition_in it.code it.fits settings_slot)
     next =
         settings_are_next the_room the_pointing rooms_differ it.code it.fits it.is_closed the_start
@@ -343,8 +360,9 @@ mod _ (it : Compiled) where
           let at = setting now.bytes started in
           (kernel : Kernel (processor its at 0))
           → IsDarwin
-              (abi_of arm64_chip its)
-              kernel at.image process.address_of
+              (abi_of (darwin_chip (quiet_at process)) its)
+              (on_darwin (quiet_at process) {linking = its} kernel)
+              at.image process.address_of
               (on_stack process.stack)
           → (last : State (processor its at 0))
             (exit : IsExit (processor its at 0) at (call_of 0) (begun its at 0 now) last) (code : ℕ)
@@ -366,8 +384,8 @@ mod _ (it : Compiled) where
       pub kernel : Kernel (processor (linking now.bytes started) (setting now.bytes started) 0)
       pub is_darwin :
           IsDarwin
-            (abi_of arm64_chip (linking now.bytes started))
-            kernel
+            (abi_of (darwin_chip (quiet_at process)) (linking now.bytes started))
+            (on_darwin (quiet_at process) {linking = linking now.bytes started} kernel)
             (setting now.bytes started).image
             process.address_of
             (on_stack process.stack)
@@ -387,7 +405,8 @@ mod _ (it : Compiled) where
     has_an_end distinct now code is_byte (given, started) =
         let its = linking now.bytes started in
         let at = setting now.bytes started in
-        let abi = abi_of arm64_chip its in
+        let abi = abi_of (darwin_chip (quiet_at process)) its in
+        let its_kernel = darwin_kernel process.address_of (on_stack process.stack) at.image abi in
         let where_it_is =
           places can_start the_image the_code start_listed refl refl room_item room_listed refl refl
             has_tables in
@@ -396,18 +415,31 @@ mod _ (it : Compiled) where
         let pointer = (room_there + 61440 + (2 ^ 64 - first)) % 2 ^ 64 in
         let text = the_image.program.has_text in
         let bounds = the_image.program.has_bounds in
-        let outside : AreOutside process.address_of at.image = λ call.
-          grind_qf only (library_is_apart linked loaded locals_are_small (symbol_of call),
-            text.is_in_range, bounds.last (Marker LocalsStart) refl) in
+        let no_byte = λ (name : Name).
+          let past = library_is_past linked loaded locals_are_small name in
+          no_byte_outside there (space_in can_start the_image now.bytes)
+            (symbols_in (choices it) there) (process.address_of name) (grind_qf only past)
+            (grind_qf only (past, bounds.last (Marker PointersEnd) refl)) in
+        let outside : AreOutside process.address_of at.image = record {
+          calls = λ call.
+              grind_qf only (library_is_apart linked loaded locals_are_small (symbol_of call),
+                text.is_in_range, bounds.last (Marker LocalsStart) refl);
+          error = no_byte error_symbol;
+          add = no_byte add_symbol;
+        } in
         let (exit, is_answer) =
           can_end its at 0 main_there room_there pointer stack_pointer leave returns_to told refl
             refl refl (omega only where_it_is) (omega only where_it_is) (omega only where_it_is)
             refl now given code is_byte in
         record {
           started = started;
-          kernel = darwin_kernel process.address_of at.image abi;
+          kernel = record {
+            service_at = its_kernel.service_at;
+            Resumes = its_kernel.Resumes;
+            Forks = its_kernel.Forks;
+          };
           is_darwin =
-              is_darwin process.address_of at.image abi distinct outside (on_stack process.stack);
+              is_darwin process.address_of (on_stack process.stack) at.image abi distinct outside;
           last =
               ended its at 0 main_there room_there pointer stack_pointer leave returns_to told refl
                 refl refl (omega only where_it_is) (omega only where_it_is) (omega only where_it_is)
@@ -507,7 +539,7 @@ mod _ (it : Compiled) where
                     (few_there i few))
                 has_leave.1
                 (λ i few.
-                  (rw next.1 at (may_set 7 (definition_in it.code it.fits settings_slot) next.0))
+                  (rw next.1 at (may_set 8 (definition_in it.code it.fits settings_slot) next.0))
                     refl i (omega only few))
                 (λ i few. may_set 1 room_item (omega only next.0) refl i few)
                 (linked_list linked loaded locals_are_small) leave has_leave.0
@@ -552,4 +584,9 @@ mod _ (it : Compiled) where
           is_whole is_low
 
     pub are_apart : AreDistinct a_process.address_of
-    are_apart a b same = are_distinct a b (omega only same)
+    are_apart = record {
+      among = λ a b same. are_distinct.among a b (omega only same);
+      no_error = λ call same. are_distinct.no_error call (omega only same);
+      no_add = λ call same. are_distinct.no_add call (omega only same);
+      are_two = λ same. are_distinct.are_two (omega only same);
+    }

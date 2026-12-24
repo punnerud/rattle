@@ -8,9 +8,11 @@
 
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, add_symbol, darwin_chip, error_symbol, quiet_of
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Begun use main_begins
 from Rattle.arm64_darwin.specs.Lemmas.Calling use status
+from Rattle.arm64_darwin.specs.Lemmas.Carried use carried, runs_code
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
 use Rattle.arm64_darwin.specs.Lemmas.Hosted
 from Rattle.arm64_darwin.specs.Lemmas.Hosted use
@@ -163,6 +165,10 @@ pub record HasNames (uses : Uses) (names : List Name) : Type 0 where
       uses.reads ≡ true → (2 < length names) × (get_or names 2 [] ≡ symbol_for_call reads_file)
   pub writes :
       uses.writes ≡ true → (3 < length names) × (get_or names 3 [] ≡ symbol_for_call writes_file)
+  pub finds_error :
+      uses.reads || uses.writes ≡ true → (4 < length names) × (get_or names 4 [] ≡ error_symbol)
+  pub adds :
+      uses.reads || uses.writes ≡ true → (5 < length names) × (get_or names 5 [] ≡ add_symbol)
 
 -- How much the program's thread locals take.
 abbrev pub locals_in : Layout → ℕ
@@ -198,7 +204,12 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
     {names : List Name} {file : Bytes} {process : Process} (linked : IsLinked objects names file)
     (loaded : IsLoaded (file_of file) process)
     (small : HasSmallLocals linked.layout (definitions_of objects))
-    (covers : Covers linked.layout source.config) (has_names : HasNames suits.uses names) where
+    (covers : Covers linked.layout source.config) (has_names : HasNames suits.uses names)
+    (may_call : Name → (stack_pointer : ℕ) → Bool) where
+  -- Where the process has the two functions that show nothing, and with room below SP as for the others.
+  abbrev pub quiet : Quiet
+  quiet = quiet_of process.address_of may_call
+
   abbrev pub the_image : Image objects
   the_image = linked_image linked loaded small
 
@@ -273,27 +284,28 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
     pub no_space_is : IsSpace there no_space
     no_space_is = Placed.no_stack_is_space suits.can the_image floor fits suits.has_tables copies
 
-    abbrev pub compiled : IsCompiled source arm64_chip there [] (holes_of (definitions_of objects))
+    abbrev pub compiled :
+        IsCompiled source (darwin_chip quiet) there [] (holes_of (definitions_of objects))
     compiled =
         is_compiled source suits.choices there suits.fits suits.code suits.statics [] suits.fills
           (λ space is_space.
             growth_for source suits.choices there space is_space suits.fits suits.code refl)
           (λ space is_space.
             serves_tables source suits.choices there space is_space suits.fits suits.code refl)
-          (record { uses_avx512 = false })
+          (record { uses_avx512 = false; chip = darwin_chip quiet })
           (subst⁻¹ (λ foreign. HoldsForeign false foreign (definitions_of objects)) suits.no_foreign
             (holds_no_foreign (definitions_of objects)))
-          arm64_follows
+          (carried quiet arm64_follows)
 
     abbrev pub at_first : Processor
-    at_first = processor source there no_space no_space_is compiled
+    at_first = processor quiet source there no_space no_space_is compiled
 
     abbrev pub image : Seen
-    image = Hosted.image source there no_space no_space_is compiled
+    image = Hosted.image quiet source there no_space no_space_is compiled
 
     mod _ (kernel : Kernel at_first) where
       abbrev pub the_host : Host at_first
-      the_host = host source there no_space no_space_is compiled (as_told kernel)
+      the_host = host quiet source there no_space no_space_is compiled (as_told kernel)
 
       -- The stack's place, if there is one.
       abbrev pub Place : Type 0
@@ -313,11 +325,12 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
               place.1
 
         abbrev pub own_processor : Processor
-        own_processor = processor source there space is_space compiled
+        own_processor = processor quiet source there space is_space compiled
 
         abbrev pub own_cache : Cache own_processor.Tables
         own_cache =
-            own_processor.cache source.program (Hosted.image source there space is_space compiled)
+            own_processor.cache source.program
+              (Hosted.image quiet source there space is_space compiled)
 
         abbrev pub own_macos : Kernel own_processor
         own_macos = record {
@@ -326,12 +339,12 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
           Forks = kernel.Forks;
         }
 
-        -- And with every failure told as error 1.
+        -- And with every failure told by Linux's number.
         abbrev pub own_kernel : Kernel own_processor
         own_kernel = as_told own_macos
 
         abbrev pub own_build : Build own_processor
-        own_build = Hosted.build source there space is_space compiled own_kernel
+        own_build = Hosted.build quiet source there space is_space compiled own_kernel
 
       abbrev pub layouts : Layouts the_host (declaring source copies)
       layouts = record {
@@ -346,9 +359,11 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
             λ _. record { bytes = refl; may_run = λ _ _ may. may; step = λ _ _ _ is. is };
       }
 
-      mod _ (may_call : Name → (stack_pointer : ℕ) → Bool)
+      mod _
           (is_darwin : IsDarwin
-            (abi_of arm64_chip (Hosted.linking source there no_space no_space_is compiled))
+            (abi_of
+              (darwin_chip quiet)
+              (Hosted.linking quiet source there no_space no_space_is compiled))
             kernel image process.address_of may_call)
           (gives_room : (name : Name) (stack_pointer : ℕ)
             → on_stack process.stack name stack_pointer ≡ true
@@ -357,10 +372,11 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
         -- It doesn't look at where the tables or the stack are.
         pub darwin_at : (place : Place)
             → IsDarwin
-                (abi_of arm64_chip
-                  (Hosted.linking source there (space place) (is_space place) compiled))
+                (abi_of
+                  (darwin_chip quiet)
+                  (Hosted.linking quiet source there (space place) (is_space place) compiled))
                 (own_macos place)
-                (Hosted.image source there (space place) (is_space place) compiled)
+                (Hosted.image quiet source there (space place) (is_space place) compiled)
                 process.address_of may_call
         darwin_at _ = record {
           is_not_run = is_darwin.is_not_run;
@@ -370,6 +386,8 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
           resumes = is_darwin.resumes;
           keeps_stack = is_darwin.keeps_stack;
           new_stack_has_room = is_darwin.new_stack_has_room;
+          is_quiet = is_darwin.is_quiet;
+          finds_error = is_darwin.finds_error;
         }
 
         -- What each thread promises: SP has room for libSystem. No step breaks it.
@@ -393,8 +411,8 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
 
         links : (place : Place) → IsLinkedBut Good (layouts.build place)
         links place =
-            Hosted.is_linked source there (space place) (is_space place) compiled (own_kernel place)
-              Good (omega only (locals_are, covers))
+            Hosted.is_linked quiet source there (space place) (is_space place) compiled
+              (own_kernel place) Good (omega only (locals_are, covers))
               (omega only
                   (Placed.claims_none suits.can the_image floor fits suits.has_tables copies),
                 suits.has_stack, omega only locals_are_small)
@@ -415,6 +433,18 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
                 has_import 3 24 (symbol_for_call writes_file) refl (has_names.writes used);
             is_address = omega only (loaded.has_library (symbol_for_call writes_file));
           };
+          finds_error = λ used. record {
+            is_small = omega only;
+            is_constant = λ i few. grind_qf only (few, place);
+            has_address = has_import 4 32 error_symbol refl (has_names.finds_error used);
+            is_address = omega only (loaded.has_library error_symbol);
+          };
+          adds = λ used. record {
+            is_small = omega only;
+            is_constant = λ i few. grind_qf only (few, place);
+            has_address = has_import 5 40 add_symbol refl (has_names.adds used);
+            is_address = omega only (loaded.has_library add_symbol);
+          };
           leaves = λ used. record {
             is_small = omega only;
             is_constant = λ i few. grind_qf only (few, place);
@@ -427,7 +457,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
 
         stubs : (place : Place) → Stubs (kept_build Good (layouts.build place))
         stubs place =
-            has_stubs source there (space place) (is_space place) compiled (own_macos place)
+            has_stubs quiet source there (space place) (is_space place) compiled (own_macos place)
               process.address_of may_call (darwin_at place) suits.uses suits.routines
               (imports place) suits.overflow suits.panic suits.functions suits.has_all
               suits.no_foreign suits.keeps
@@ -453,8 +483,8 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
         pub begins_there : HasStart the_image image
         begins_there i few =
             code_is_seen there no_space
-              (Hosted.symbol_for source there no_space no_space_is compiled) (start_owns i few)
-              (ap is_code suits.is_start)
+              (Hosted.symbol_for quiet source there no_space no_space_is compiled)
+              (start_owns i few) (ap is_code suits.is_start)
 
         pub are_small : (suits.size < 2 ^ 31) × (4112 < 2 ^ 31)
         are_small = omega only suits.size_fits
@@ -513,8 +543,13 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
 
         -- `dyld` leaves the room, and SP at a multiple of 16.
         has_room_first : MayCall may_call sp
-        has_room_first function =
-            gives_room (symbol_for_call function) sp (grind_qf only stack_is_known)
+        has_room_first =
+            let gives = λ (name : Name). gives_room name sp (grind_qf only stack_is_known) in
+            record {
+              of_call = λ call. gives (symbol_for_call call);
+              to_find = gives error_symbol;
+              to_add = gives add_symbol;
+            }
 
         mod _ (given : Option Range) where
           abbrev readable : (address : ℕ) → Bool
@@ -563,8 +598,11 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
                 → ((last : Cpu Registers) → Middle last → Prepares the_host Then given last)
                 → Prepares the_host Then given now
             as_prepares (Runs.arrives there) rest = rest _ there
-            as_prepares (Runs.advances may next) rest =
-                prepares_more may λ after stepped. as_prepares (next after stepped) rest
+            as_prepares (Runs.advances may next) rest = prepares_more (inl may) λ after stepped.
+                as_prepares
+                  (next after
+                    (runs_code quiet image {rights = plain readable writable} may stepped))
+                  rest
 
             stops : (now : Cpu Registers)
                 → (now.registers.pc ≡ entry + 100 + 40 + 56)
@@ -634,7 +672,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
                         ≡ some (sets_up (reads action)) =
                       rw (knows.has.1.1.1.0, same_word, knows.has.1.0, ignores) refl in
                     let can : may_call (symbol_for_call sets_action) asked.registers.sp ≡ true =
-                      rw knows.has_sp (has_room_first sets_action) in
+                      rw knows.has_sp (has_room_first.of_call sets_action) in
                     let returns : (after : Registers)
                         → (as_told kernel).Resumes asked.registers (pos 0) after
                         → Returned (record { registers = after; bytes = asked.bytes }) =
@@ -671,7 +709,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
 
         first_memory :
             {Describes : Provenance → Type 0} {HasTables : Type 0}
-            (own : HasStatics source arm64_chip there Describes [] HasTables) (at : Space)
+            (own : HasStatics source (darwin_chip quiet) there Describes [] HasTables) (at : Space)
             (ram : ℕ → ℕ)
             → (statics : Memory) × (initial_memory
                   (as_loaded source.config (declaring source copies).program)
@@ -705,13 +743,14 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
           cache = own_cache place
 
           abbrev symbols : Routine → Option Symbol
-          symbols = Hosted.symbol_for source there here (is_space place) compiled
+          symbols = Hosted.symbol_for quiet source there here (is_space place) compiled
 
-          own_statics : HasStatics source arm64_chip there (cache.Describes cache.empty) [] Unit
+          own_statics :
+              HasStatics source (darwin_chip quiet) there (cache.Describes cache.empty) [] Unit
           own_statics =
               subst
                 (λ (holes : List Hole).
-                  HasStatics source arm64_chip there (cache.Describes cache.empty)
+                  HasStatics source (darwin_chip quiet) there (cache.Describes cache.empty)
                     (map (entry_for there (cache.bytes cache.empty)) holes) Unit)
                 suits.no_holes
                 (compiled.has_statics here (is_space place) cache.empty no_updates
@@ -750,18 +789,19 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
                 tables = cache.empty;
               } in
               let has_pages =
-                Hosted.loaded_too source there here (is_space place) compiled (own_kernel place) (
-                is_loaded_there there here symbols (own_kernel place) source (is_space place)
-                  (omega only suits.size_fits, omega only place) statics cache.empty
-                  (Placed.is_finished suits.can the_image floor fits suits.has_tables copies
-                    suits.size place.1)
-                  holds_cache tt is_first) in
+                Hosted.loaded_too quiet source there here (is_space place) compiled
+                  (own_kernel place)
+                  (is_loaded_there there here symbols (own_kernel place) source (is_space place)
+                    (omega only suits.size_fits, omega only place) statics cache.empty
+                    (Placed.is_finished suits.can the_image floor fits suits.has_tables copies
+                      suits.size place.1)
+                    holds_cache tt is_first) in
               let loaded_now =
                 subst⁻¹ (HasPages (own_build place) region statics cache.empty) returned.has_ram
                   has_pages in
               let first_local_is_low = the_image.program.has_bounds.last (Marker FirstLocal) refl in
               let begins =
-                main_begins (Hosted.linking source there here (is_space place) compiled)
+                main_begins quiet (Hosted.linking quiet source there here (is_space place) compiled)
                   (own_build place) region suits.main main_at floor suits.size sp leave back memory
                   refl refl (omega only (first_local_is_low, places)) suits.fits.is_for_x86
                   (omega only (place, stack_is_known)) (omega only (place, stack_is_known))
@@ -806,7 +846,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
 
         -- ## The process
 
-        typed : HasStatics source arm64_chip there (λ _. ⊥) [] ⊥
+        typed : HasStatics source (darwin_chip quiet) there (λ _. ⊥) [] ⊥
         typed = compiled.are_typed
 
         starts : (given : Option Range)
@@ -821,7 +861,7 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
                 (first_process at_first process.registers process.bytes given)
         starts given are_apart prepares =
             let (statics, is_initial, _) = first_memory typed no_space λ _. 0 in
-            let symbols = Hosted.symbol_for source there no_space no_space_is compiled in
+            let symbols = Hosted.symbol_for quiet source there no_space no_space_is compiled in
             record {
               registers = process.registers;
               is_good = has_room_first;
@@ -932,15 +972,14 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
         λ below. rw below λ never. absurd (grind_qf only never)
 
   -- The result, for a program that calls no more of macOS than `read`, `write` and `exit_group`. `kernel` is any
-  -- behaviour of the system that `IsDarwin` allows. MIR sees each of its failures as error 1.
+  -- behaviour of the system that `IsDarwin` allows. MIR sees each of its failures with Linux's number for the error.
   --
   -- `may_call` says where libSystem has the room that it needs. It has to say yes where `dyld` starts the process:
   -- 64 KiB, below an SP that is a multiple of 16.
   mod _ (kernel : Kernel (at_first stack_end stack_end_fits))
-      (may_call : Name → (stack_pointer : ℕ) → Bool)
       (is_darwin : IsDarwin
-        (abi_of arm64_chip (
-          Hosted.linking source
+        (abi_of (darwin_chip quiet) (
+          Hosted.linking quiet source
             (there stack_end stack_end_fits)
             (no_space stack_end stack_end_fits)
             (no_space_is stack_end stack_end_fits)
@@ -968,11 +1007,11 @@ mod _ (source : Behavior.Source) {objects : List Object} (suits : Suits source o
             let same : given_stack ≡ some (range (stack_end - suits.size) suits.size) =
               ap (λ test. only_if test (range (stack_end - suits.size) suits.size)) above in
             subst⁻¹ Follows same (
-              follows_above stack_end stack_end_fits kernel may_call is_darwin gives_room
-                never_writes (has_place above) safe))
+              follows_above stack_end stack_end_fits kernel is_darwin gives_room never_writes
+                (has_place above) safe))
           λ below.
             let same : given_stack ≡ none =
               ap (λ test. only_if test (range (stack_end - suits.size) suits.size)) below in
             subst⁻¹ Follows same (
-              follows_below stack_end stack_end_fits kernel may_call is_darwin gives_room
-                never_writes below safe)
+              follows_below stack_end stack_end_fits kernel is_darwin gives_room never_writes below
+                safe)

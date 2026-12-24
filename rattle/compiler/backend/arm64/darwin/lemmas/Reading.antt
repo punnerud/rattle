@@ -6,7 +6,7 @@
 -- `Returning.antt` has this for a program without statics. Here memory stays as it was at the start, and each
 -- read is shown beside the step that makes it.
 
-from Prim.Native.Nat use Fin, suc, zero, ℕ, ◌+◌, ◌<◌
+from Prim.Native.Nat use Fin, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from RattleBehavior.Behavior use Shows, Status, exited, has_aborted, has_returned
 from RattleDenotation.Operations use
     Call, Invocation, Op, Request, RequestAnswer, for_frame, on_world, plain, reserve
@@ -36,8 +36,8 @@ from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use Tree, node, pure, root
 from native.Bool use eqb
 from native.Bridge use le_prop
-from native.List use get_elem?
-from std.Bool use Bool, false, false≢true, not, true
+from native.List use get_elem?, length
+from std.Bool use Bool, false, false≢true, not, true, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, none-ne-some, some, some-injective
@@ -138,51 +138,69 @@ mod _ (enters : Invocation → Computation)
       subst (λ tree. Reads_in steps (at_node (root tree) (callers_of callers)))
         ((scripted invocation).denotes tt) (by_script steps (scripted invocation).script callers is)
 
--- ## Reads don't race
+-- ## A lone thread's accesses don't race
 
-abbrev pub only_reads : List Access → Bool
-only_reads = all λ (it : Access). not it.writes
+-- The thread has seen every access so far. They are all its own.
+abbrev pub SeesAll : History → Type 0
+SeesAll history = (n : ℕ) → n < length history.accesses → history.views 0 n ≡ true
 
-still_reads : (all : List Access) (new : Access)
-    → only_reads all ≡ true
-    → new.writes ≡ false
-    → only_reads (all ++ [ new ]) ≡ true
-still_reads [] new _ is = grind_qf only is
-still_reads (first ∷ rest) new so_far is =
-    grind_qf only (so_far, still_reads rest new (grind_qf only so_far) is)
+pub sees_none : (history : History) → history.accesses ≡ [] → SeesAll history
+sees_none history is n below = absurd (omega only (ap length is, below))
 
-sees_all : (view : View) (new : Access) (number : ℕ) (all : List Access)
-    → only_reads all ≡ true
-    → new.writes ≡ false
+one_more : (all : List Access) (new : Access) → length (all ++ [ new ]) ≡ suc (length all)
+one_more [] _ = refl
+one_more (_ ∷ rest) new = ap suc (one_more rest new)
+
+no_conflict : (view : View) (new : Access) (number : ℕ) (all : List Access)
+    → ((n : ℕ) → number ≤ n → n < number + length all → view n ≡ true)
     → sees_conflicts view new number all ≡ true
-sees_all _ _ _ [] _ _ = refl
-sees_all view new number (first ∷ rest) so_far is =
-    grind_qf only (so_far, is, sees_all view new (number + 1) rest (grind_qf only so_far) is)
+no_conflict _ _ _ [] _ = refl
+no_conflict view new number (_ ∷ rest) seen =
+    let first = seen number (omega only) (omega only) in
+    let later =
+      no_conflict view new (number + 1) rest
+        λ n from below. seen n (omega only from) (omega only below) in
+    grind_qf only (first, later)
 
 abbrev noted : Option Access → History → Result History
 noted new history = elim new [ some it ↦ record_access 0 it history | none ↦ done history ]
 
--- What a load of these bytes records. A pointer into no block records nothing.
-abbrev reading : Option BlockId → (address size : ℕ) → Option Access
-reading block address size = bind block λ id. some (record {
+-- What a load or a store of these bytes records. A pointer into no block records nothing.
+abbrev touching : Option BlockId → (address size : ℕ) (writes : Bool) → Option Access
+touching block address size writes = bind block λ id. some (record {
   location = record { block = id; addresses = range address size };
-  writes = false;
+  writes = writes;
   is_atomic = false;
 })
 
-records : (block : Option BlockId) (address size : ℕ) (history : History)
-    → only_reads history.accesses ≡ true
-    → (after : History) × (noted (reading block address size) history ≡ done after)
-      × (only_reads after.accesses ≡ true)
-records none _ _ history so_far = (history, refl, so_far)
-records (some id) address size history so_far =
+pub records : (block : Option BlockId) (address size : ℕ) (writes : Bool) (history : History)
+    → SeesAll history
+    → (after : History) × (noted (touching block address size writes) history ≡ done after)
+      × SeesAll after
+records none _ _ _ history so_far = (history, refl, so_far)
+records (some id) address size writes history so_far =
     let new : Access = record {
       location = record { block = id; addresses = range address size };
-      writes = false;
+      writes = writes;
       is_atomic = false;
     } in
-    let sees = sees_all (history.views 0) new 0 history.accesses so_far refl in
-    rw sees (_, refl, still_reads history.accesses new so_far refl)
+    let sees =
+      no_conflict (history.views 0) new 0 history.accesses
+        λ n _ below. so_far n (omega only below) in
+    rw sees (_, refl,
+      λ n below.
+        its_own (history.views 0) (length history.accesses) n (so_far n)
+          (omega only (below, one_more history.accesses new)))
+  where
+    its_own : (view : View) (count n : ℕ)
+        → (n < count → view n ≡ true)
+        → n < count + 1
+        → (eqb count n || view n) ≡ true
+    its_own view count n seen below = by_order (eqb count n) refl
+      where
+        by_order : (same : Bool) → eqb count n ≡ same → (same || view n) ≡ true
+        by_order true _ = refl
+        by_order false differ = seen (grind_qf only (differ, below))
 
 -- ## It is safe
 
@@ -198,7 +216,7 @@ mod _ (target : Target) (memory : Memory) where
   pub record IsStill (world : World) : Type 0 where
     pub has_memory : world.memory ≡ memory
     pub no_sleepers : world.sleepers ≡ []
-    pub has_read : only_reads world.history.accesses ≡ true
+    pub has_seen : SeesAll world.history
 
   pub finds : (id : StaticId) (answer : Pointer) (world : World)
       → perform_memory target (find_static id) tt memory ≡ done (answer, memory)
@@ -208,7 +226,7 @@ mod _ (target : Target) (memory : Memory) where
         × IsStill after
   finds id answer world found still =
       rw (still.has_memory, found) (record world { memory = memory }, refl,
-          record { has_memory = refl; no_sleepers = still.no_sleepers; has_read = still.has_read })
+          record { has_memory = refl; no_sleepers = still.no_sleepers; has_seen = still.has_seen })
 
   pub loads : (pointer : Pointer) (size align : ℕ) (bytes : Bytes) (world : World)
       → load_bytes memory pointer size align ≡ done bytes
@@ -217,10 +235,10 @@ mod _ (target : Target) (memory : Memory) where
           ≡ done (bytes, after))
         × IsStill after
   loads pointer size align bytes world found still =
-      let (history, noted_so, reads) =
-        records (block_id pointer) pointer.address size world.history still.has_read in
+      let (history, noted_so, seen) =
+        records (block_id pointer) pointer.address size false world.history still.has_seen in
       rw (still.has_memory, found, noted_so) (record world { memory = memory; history = history },
-          refl, record { has_memory = refl; no_sleepers = still.no_sleepers; has_read = reads })
+          refl, record { has_memory = refl; no_sleepers = still.no_sleepers; has_seen = seen })
 
 mod _ (program : Program) (memory : Memory) (code : ℕ)
     (is_shared : (id : ℕ) → bind (get_elem? memory id) (cleanup 0 id) ≡ none) where
@@ -358,5 +376,5 @@ mod _ (program : Program) (memory : Memory) (code : ℕ)
       → (status : Status) × (shown : List Event) × Shows (halted outcome trace) status shown
   ends_well steps main history outcome trace is_new reads taken = is_shown outcome trace (
       after_steps taken
-        (record { has_memory = refl; no_sleepers = refl; has_read = ap only_reads is_new }, steps,
-          reads))
+        (record { has_memory = refl; no_sleepers = refl; has_seen = sees_none history is_new },
+          steps, reads))

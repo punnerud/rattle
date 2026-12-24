@@ -86,16 +86,20 @@ table_type = Ty.array (int u8) 3
 abbrev pub entry : ℕ → Constant
 entry n = scalar_constant (int u8) n
 
-abbrev pub table : Static
-table = record {
+-- With `writable` it's a `static mut`.
+abbrev pub static_of : (writable : Bool) → Static
+static_of writable = record {
   id = 1;
   terms = [];
   type = table_type;
   initial =
       Mir.aggregate_constant table_type 0 (
         next_constant (entry 7) (next_constant (entry 14) (next_constant (entry 21) no_constants)));
-  writable = false;
+  writable = writable;
 }
+
+abbrev pub table : Static
+table = static_of false
 
 -- Local 0 is the sum, 1 is how many entries are left, 2 whether there are any, 3 the table and 4 an entry.
 abbrev pub loop_body : Body
@@ -321,18 +325,25 @@ table_bytes =
 abbrev read_byte : (number : ℕ) → Bytes
 read_byte number i = cond (eqb i 0) (byte number no_provenance) uninit
 
-mod _ (first : ℕ) where  -- the table's address
-  abbrev pub block : Block
-  block =
-      record (new_block (static 1) (range first 3)
-        (overwrite (range first 3) table_bytes λ _. uninit)) { writable = false }
+-- The one block that is there, with whatever it holds.
+abbrev pub memory_with : (writable : Bool) (first : ℕ) (contents : Bytes) → Memory
+memory_with writable first contents =
+    [ record (new_block (static 1) (range first 3) contents) { writable = writable } ]
 
+pub none_to_clean : (writable : Bool) (first : ℕ) (contents : Bytes) (id : ℕ)
+    → bind (get_elem? (memory_with writable first contents) id) (cleanup 0 id) ≡ none
+none_to_clean _ _ _ zero = refl
+none_to_clean _ _ _ (suc _) = refl
+
+abbrev pub at_start : (first : ℕ) → Bytes
+at_start first = overwrite (range first 3) table_bytes λ _. uninit
+
+mod _ (first : ℕ) where  -- the table's address
   abbrev pub memory : Memory
-  memory = [ block ]
+  memory = memory_with false first (at_start first)
 
   pub nothing_to_clean : (id : ℕ) → bind (get_elem? memory id) (cleanup 0 id) ≡ none
-  nothing_to_clean zero = refl
-  nothing_to_clean (suc _) = refl
+  nothing_to_clean = none_to_clean false first (at_start first)
 
   loads_entry : (index number : ℕ) {address : ℕ}
       → index < 3
@@ -348,7 +359,7 @@ mod _ (first : ℕ) where  -- the table's address
       is_there = grind_qf only inside
 
       same : (at : ℕ)
-          → overwrite (range 0 1) (from_offset (first + index) block.contents) (λ _. uninit) at
+          → overwrite (range 0 1) (from_offset (first + index) (at_start first)) (λ _. uninit) at
             ≡ read_byte number at
       same zero =
           let is_in : in_range (range first 3) (first + index + 0) ≡ true = grind_qf only inside in
@@ -358,20 +369,24 @@ mod _ (first : ℕ) where  -- the table's address
           let past : in_range (range 0 1) (suc at) ≡ false = grind_qf only tt in
           let later : eqb (suc at) 0 ≡ false = grind_qf only tt in rw (past, later) refl
 
-abbrev pub at_first : (first : ℕ) → State
-at_first first =
-    running [ new_thread (main_call 0) ]
-      (record { memory = memory first; history = empty_history; sleepers = []; trace = [] })
+abbrev pub at_first : (writable : Bool) (first : ℕ) → State
+at_first writable first = running [ new_thread (main_call 0) ] (record {
+  memory = memory_with writable first (at_start first);
+  history = empty_history;
+  sleepers = [];
+  trace = [];
+})
 
 by_test : {Goal : Type 0} (test : Bool) → (test ≡ true → Goal) → (test ≡ false → Goal) → Goal
 by_test true if_so _ = if_so refl
 by_test false _ if_not = if_not refl
 
 -- The linker may put the table anywhere that it fits, and the program starts with nothing else in memory.
-pub starts : (placement : Placement declarations.target) (state : State)
-    → start (main_call 0) (initial_memory table_program placement) ≡ some state
-    → (placement.of_static 1 + 3 < 2 ^ 64) × (at_first (placement.of_static 1) ≡ state)
-starts placement state =
+pub starts : (writable : Bool) (placement : Placement declarations.target) (state : State)
+    → start (main_call 0) (initial_memory (program_of main true [ static_of writable ]) placement)
+      ≡ some state
+    → (placement.of_static 1 + 3 < 2 ^ 64) × (at_first writable (placement.of_static 1) ≡ state)
+starts _ placement state =
     let first = placement.of_static 1 in
     by_test (ltb 0 first && eqb (first % 1) 0)
       (λ placed.
@@ -451,7 +466,7 @@ source = source_of table_program
 pub is_safe : Behavior.IsSafe source
 is_safe outcome trace (state, (placement, is_start), steps) =
     let first = placement.of_static 1 in
-    let (fits, same) = starts placement state is_start in
+    let (fits, same) = starts false placement state is_start in
     ∣ ends_well table_program (memory first) sum (nothing_to_clean first) 100 0 empty_history
       outcome trace refl (reads first fits)
       (subst⁻¹ (λ it. Steps table_program it (halted outcome trace)) same steps) ∣₁
@@ -463,8 +478,8 @@ table_written =
     write_number 2 1 (some 21)
       (write_number 1 1 (some 14) (write_number 0 1 (some 7) nothing_written))
 
-abbrev pub compiled_table : CompiledStatic
-compiled_table = record {
+abbrev pub compiled_static : CompiledStatic
+compiled_static = record {
   shapes = table_shapes;
   environment = [];
   shape = whole_id;
@@ -472,11 +487,13 @@ compiled_table = record {
   needs = no_needs;
 }
 
-abbrev pub table_contents : Contents
-table_contents = Kinds.Constant (record { bytes = [ 7, 14, 21 ]; align = 1; pointers = [] })
+abbrev pub contents_of : (writable : Bool) → Contents
+contents_of true = Kinds.Variable (record { bytes = [ 7, 14, 21 ]; align = 1; pointers = [] })
+contents_of false = Kinds.Constant (record { bytes = [ 7, 14, 21 ]; align = 1; pointers = [] })
 
-pub is_compiled : IsCompiledStatic declarations table compiled_table
-is_compiled = record {
+pub is_compiled :
+    (writable : Bool) → IsCompiledStatic declarations (static_of writable) compiled_static
+is_compiled _ = record {
   has_environment = refl;
   has_values = refl;
   HasShape = Describes;
@@ -490,19 +507,20 @@ is_compiled = record {
 }
 
 -- Whatever its `main` is.
-unfoldable pub holds_table :
-    (own_main : Function) (has_callee : Bool) (definitions : List Definition)
-    → Defines definitions (Symbol.Static 1) table_contents
-    → HoldsStatics (program_of own_main has_callee [ table ]) definitions
+unfoldable pub holds_static :
+    (writable : Bool) (own_main : Function) (has_callee : Bool) (definitions : List Definition)
+    → Defines definitions (Symbol.Static 1) (contents_of writable)
+    → HoldsStatics (program_of own_main has_callee [ static_of writable ]) definitions
 unfolding stored
-holds_table own_main has_callee definitions is_defined = record {
-  compiled = λ _. compiled_table;
+holds_static writable own_main has_callee definitions is_defined = record {
+  compiled = λ _. compiled_static;
   each = λ item inside. elim inside [
     | inl is ↦
         subst⁻¹
           (λ (item : Static).
-            HoldsStatic (program_of own_main has_callee [ table ]) definitions item compiled_table)
-          is holds
+            HoldsStatic (program_of own_main has_callee [ static_of writable ]) definitions item
+              compiled_static)
+          is (holds writable is_defined)
     | inr never ↦ absurd never
   ];
   ids_differ = differ;
@@ -514,12 +532,30 @@ holds_table own_main has_callee definitions is_defined = record {
     each_byte (suc (suc zero)) _ = refl
     each_byte (suc (suc (suc _))) never = absurd (omega only never)
 
-    holds : HoldsStatic (program_of own_main has_callee [ table ]) definitions table compiled_table
-    holds = record {
-      is_compiled = is_compiled;
+    holds : (writable : Bool)
+        → Defines definitions (Symbol.Static 1) (contents_of writable)
+        → HoldsStatic
+            (program_of own_main has_callee [ static_of writable ])
+            definitions
+            (static_of writable)
+            compiled_static
+    holds true is_defined = record {
+      is_compiled = is_compiled true;
       has_generics = refl;
       is_typed = λ _ _. (table_value, refl, refl);
-      contents = table_contents;
+      contents = contents_of true;
+      is_defined = is_defined;
+      has_shape = (refl, refl);
+      has_bytes = each_byte;
+      has_pointers = refl;
+      is_variable = λ _ never. absurd never;
+      has_functions = λ _ _ never. absurd never;
+    }
+    holds false is_defined = record {
+      is_compiled = is_compiled false;
+      has_generics = refl;
+      is_typed = λ _ _. (table_value, refl, refl);
+      contents = contents_of false;
       is_defined = is_defined;
       has_shape = (refl, refl);
       has_bytes = (refl, each_byte);
@@ -529,16 +565,16 @@ holds_table own_main has_callee definitions is_defined = record {
     }
 
     differ : (i j : ℕ) (a b : Static)
-        → get_elem? [ table ] i ≡ some a
-        → get_elem? [ table ] j ≡ some b
+        → get_elem? [ static_of writable ] i ≡ some a
+        → get_elem? [ static_of writable ] j ≡ some b
         → a.id ≡ b.id
         → i ≡ j
     differ zero zero _ _ _ _ _ = refl
     differ (suc _) _ a _ never _ _ = absurd (none-ne-some a never)
     differ zero (suc _) _ b _ never _ = absurd (none-ne-some b never)
 
-pub table_names_nothing : NamesNothing [ table ]
-table_names_nothing _ id (inl is) =
+pub static_names_nothing : (writable : Bool) → NamesNothing [ static_of writable ]
+static_names_nothing _ _ id (inl is) =
     subst⁻¹ (λ (item : Static). ¬ IsIn (id, []) (function_constants item.initial)) is
       λ never. absurd never
-table_names_nothing _ _ (inr never) = absurd never
+static_names_nothing _ _ _ (inr never) = absurd never

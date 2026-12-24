@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+#![dialect(Rust)]
+
+//! Receives and reads with no room, from datagram sockets and from a stream.
+
+use std::fs::File;
+use std::io::{self, IoSliceMut, Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::os::fd::OwnedFd;
+use std::thread;
+use std::time::Duration;
+
+fn show(name: &str, result: io::Result<usize>) {
+    match result {
+        Ok(count) => println!("{name}: {count}"),
+        Err(error) => println!("{name}: {:?}", error.kind()),
+    }
+}
+
+fn main() -> io::Result<()> {
+    let (receiver, sender) = (UdpSocket::bind("127.0.0.1:0")?, UdpSocket::bind("127.0.0.1:0")?);
+    receiver.connect(sender.local_addr()?)?;
+    sender.connect(receiver.local_addr()?)?;
+    let mut room = [0; 8];
+
+    receiver.set_nonblocking(true)?;
+    show("recv, none there", receiver.recv(&mut []));
+    show("peek, none there", receiver.peek(&mut []));
+    show("recv_from, none there", receiver.recv_from(&mut []).map(|(count, _)| count));
+    receiver.set_nonblocking(false)?;
+
+    sender.send(b"one")?;
+    show("peek", receiver.peek(&mut []));
+    let (count, address) = receiver.recv_from(&mut [])?;
+    println!("recv_from: {count} {}", address == sender.local_addr()?);
+    sender.send(b"three")?;
+    show("then", receiver.recv(&mut room));
+
+    // The receive has to wait for the first of these, and to take it.
+    let late = sender.try_clone()?;
+    let thread = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        late.send(b"one").unwrap();
+        late.send(b"three").unwrap();
+    });
+    show("recv, waiting", receiver.recv(&mut []));
+    show("then", receiver.recv(&mut room));
+    thread.join().unwrap();
+
+    // Linux's `read` takes nothing if there is no room.
+    let mut file = File::from(OwnedFd::from(receiver.try_clone()?));
+    sender.send(b"four")?;
+    show("read", file.read(&mut []));
+    show("read_vectored", file.read_vectored(&mut [IoSliceMut::new(&mut []), IoSliceMut::new(&mut [])]));
+    show("then", receiver.recv(&mut room));
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut writer = TcpStream::connect(listener.local_addr()?)?;
+    let (mut reader, _) = listener.accept()?;
+    show("stream, none there", reader.read(&mut []));
+    writer.write_all(b"stream")?;
+    drop(writer);
+    show("stream", reader.read(&mut []));
+    let mut text = String::new();
+    reader.read_to_string(&mut text)?;
+    println!("{text}");
+    Ok(())
+}
