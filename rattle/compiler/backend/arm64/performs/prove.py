@@ -150,7 +150,7 @@ PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
-LANES = A + "performs/specs/Forms/Lanes.antt"
+LANES, LANE_LEMMAS = A + "performs/specs/Forms/Lanes.antt", A + "performs/lemmas/Lanes.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
 SCALARS, SCALAR_CODE = A + "performs/specs/Forms/Scalars.antt", A + "performs/src/scalars.rt"
 KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
@@ -313,12 +313,34 @@ WRONG = [
     ], None, "arm64_performs contracts"),
     ("128 bits move from the wrong register", VECTORS, "d.n n.n n.n ]) none\n\n-- `LDUR", "d.n n.n d.n ]) none\n\n-- `LDUR", "arm64_performs contracts"),
     ("a load of 128 bits is a store", VECTORS, "load_quad = 0x3CC00000", "load_quad = 0x3C800000", "arm64_performs contracts"),
-    ("the exclusive or of two registers is an OR", LANES, "= some 0x6E201C00", "= some 0x4EA01C00", "arm64_performs contracts"),
-    ("ANDNPS clears in the other operand", LANES, "(some 0x4E601C00) d second first", "(some 0x4E601C00) d first second", "arm64_performs contracts"),
-    ("lanes of 16 bits are added as lanes of 8", LANES, "lane_size Width.W16 = 0x400000", "lane_size Width.W16 = 0", "arm64_performs contracts"),
-    ("a difference of lanes is a sum", LANES, "some (0x6E208400", "some (0x4E208400", "arm64_performs contracts"),
-    ("the lesser lane is the greater", LANES, "up_to_32 w 0x6E206C00", "up_to_32 w 0x6E206400", "arm64_performs contracts"),
-    ("lanes are compared by order, not for equality", LANES, "up_to_32 w 0x6E208C00", "up_to_32 w 0x6E203400", "arm64_performs contracts"),
+    ("the exclusive or of two registers is an OR", LANES, [
+        (LANES, "= some 0x6E201C00", "= some 0x4EA01C00"),
+        (LANE_LEMMAS, "xors : Bitwise (Whole.Packed PackedOp.Xorps) 0x6E201C00", "xors : Bitwise (Whole.Packed PackedOp.Xorps) 0x4EA01C00"),
+        (LANE_LEMMAS, "0x6E201C00 Richer.Whole.eor first second omega is_eor", "0x4EA01C00 Richer.Whole.orr first second omega is_orr"),
+    ], None, "arm64_performs contracts"),
+    ("ANDNPS clears in the other operand", LANES, [
+        (LANES, "(some 0x4E601C00) d second first", "(some 0x4E601C00) d first second"),
+        (LANE_LEMMAS, "0x4E601C00 d second first", "0x4E601C00 d first second"),
+        (LANE_LEMMAS, "Richer.Whole.bic second first", "Richer.Whole.bic first second"),
+        (LANE_LEMMAS, "stands.vec first.n small.2, stands.vec second.n small.1", "stands.vec first.n small.1, stands.vec second.n small.2"),
+    ], None, "arm64_performs contracts"),
+    ("lanes of 16 bits are added as lanes of 8", LANES, [
+        (LANES, "some (0x4E208400 + lane_size w)", "some (0x4E208400 + lane_size Width.W8)"),
+        (LANE_LEMMAS, "0x4E608400 omega Lanewise.add Width.W16 is_add_16", "0x4E208400 omega Lanewise.add Width.W16 is_add_8"),
+    ], None, "arm64_performs contracts"),
+    ("a difference of lanes is a sum", LANES, [
+        (LANES, "some (0x6E208400", "some (0x4E208400"),
+        (LANE_LEMMAS, "0x6E208400 omega Lanewise.sub Width.W8 is_sub_8", "0x4E208400 omega Lanewise.add Width.W8 is_add_8"),
+    ], None, "arm64_performs contracts"),
+    ("the lesser lane is the greater", LANES, [
+        (LANES, "up_to_32 w 0x6E206C00", "up_to_32 w 0x6E206400"),
+        (LANE_LEMMAS, "0x6E206C00 omega Lanewise.umin Width.W8 is_umin_8", "0x6E206400 omega Lanewise.umax Width.W8 is_umax_8"),
+    ], None, "arm64_performs contracts"),
+    ("lanes are compared by order, not for equality", LANES, [
+        (LANES, "up_to_32 w 0x6E208C00", "up_to_32 w 0x4E203400"),
+        (LANE_LEMMAS, "is_and, is_bic,", "is_and, is_bic, is_cmgt_8,"),
+        (LANE_LEMMAS, "0x6E208C00 omega Lanewise.cmeq Width.W8 is_cmeq_8", "0x4E203400 omega Lanewise.cmgt Width.W8 is_cmgt_8"),
+    ], None, "arm64_performs contracts"),
     ("the encoder's ANDNPS clears in the other operand", A + "performs/src/lanes.rt", "of_three(0x4E601C00, d, second, first)", "of_three(0x4E601C00, d, first, second)", "arm64_performs theorem"),
     ("the encoder adds lanes of another width", A + "performs/src/lanes.rt", "Width::W16 => 0x400000,", "Width::W16 => 0x800000,", "arm64_performs theorem"),
     ("the encoder stores 128 bits of another register", VECTOR_CODE, "0x3C800000, 0, src.n", "0x3C800000, 0, 0", "arm64_performs theorem"),
