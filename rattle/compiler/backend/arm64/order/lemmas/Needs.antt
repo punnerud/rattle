@@ -6,11 +6,12 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Arm64.Decode use decode, decode_more
-from Arm64.Execute use Bytes, execute
+from Arm64.Execute use Bytes
 use Arm64.Richer
 use Arm64.RicherRuns
 from Arm64.State use Registers
-from Rattle.arm64_order.specs.Lemmas.Feels use Agree, Feels, address_in, agrees, blank, by_register, place_of_q, place_of_x, stores_at
+from Rattle.arm64_order.specs.Lemmas.Calls use carries_out, op_of
+from Rattle.arm64_order.specs.Lemmas.Feels use Agree, Feels, address_in, agrees, blank, by_register, place_of_q, place_of_x, size_in, stores_at
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use does
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, not_both, touches
 from native.Bool use eqb, ltb
@@ -70,14 +71,14 @@ zeros _ = 0
 
 -- What a word leaves there.
 abbrev pub leaves : (word : ℕ) → Bytes → Spot → Registers → ℕ
-leaves word bytes spot s = elim (decode word) [
+leaves word bytes spot s = elim (op_of word) [
   | none ↦ 0
-  | some i ↦ in_spot spot (execute i (record { registers = s; bytes = bytes })).registers
+  | some i ↦ in_spot spot (carries_out i (record { registers = s; bytes = bytes })).registers
 ]
 
 -- Where one access of a word lies in all that the word touches. LDP and STP have two.
 abbrev pub in_part : (word limit offset part : ℕ) → Registers → (a : ℕ) → Bool
-in_part word limit offset part s a = touches limit (does (decode word) s) offset part a
+in_part word limit offset part s a = touches limit (does (op_of word) s) offset part a
 
 -- Something of what this access loads goes there. The other half of an LDP goes to its own register, and Arm says of the first half
 -- only that what needs the first register needs it.
@@ -137,6 +138,12 @@ mod _ (parts : Parts) (t : ℕ) (word : ℕ → ℕ) (keeps : (store load : ℕ)
         → step ≤ step_of store
         → Reaches load step from
         → Feels (address_in (word step) bytes) (place_of from)
+        → Needs load store
+    -- How much an access before it touches, which only a call of the system takes from a register.
+    by_size : {step : ℕ} {from : Spot} (bytes : Bytes)
+        → step ≤ step_of store
+        → Reaches load step from
+        → Feels (size_in (word step) bytes) (place_of from)
         → Needs load store
     -- `ctrl; [Exp & W]`: the way to it.
     by_branch : {step : ℕ} → step ≤ step_of store → Reaches load step counter → Needs load store
@@ -309,7 +316,8 @@ mod _ (parts : Parts) (t : ℕ) (word : ℕ → ℕ) (keeps : (store load : ℕ)
             → stored_at (word (step_of store)) bytes far (one.state (step_of store))
               ≡ stored_at (word (step_of store)) bytes far (other.state (step_of store)))
           × ((step : ℕ) → step ≤ step_of store → (bytes : Bytes)
-            → address_in (word step) bytes (one.state step) ≡ address_in (word step) bytes (other.state step))
+            → (address_in (word step) bytes (one.state step) ≡ address_in (word step) bytes (other.state step))
+              × (size_in (word step) bytes (one.state step) ≡ size_in (word step) bytes (other.state step)))
           × ((step : ℕ) → step ≤ step_of store → (one.state step).pc ≡ (other.state step).pc)
     acts_alike store apart right =
         ((λ bytes far low high.
@@ -317,10 +325,13 @@ mod _ (parts : Parts) (t : ℕ) (word : ℕ → ℕ) (keeps : (store load : ℕ)
               λ load from before reaches feels.
                 right load before
                   (by_value reaches (record { bytes = bytes; far = far; not_before = low; not_after = high; feels = feels }))),
-          (λ step before_store bytes.
+          (λ step before_store bytes. (
             same_result step before_store (address_in (word step) bytes)
               λ load from before reaches feels.
-                right load (omega only (before, before_store)) (by_address bytes before_store reaches feels)),
+                right load (omega only (before, before_store)) (by_address bytes before_store reaches feels),
+            same_result step before_store (size_in (word step) bytes)
+              λ load from before reaches feels.
+                right load (omega only (before, before_store)) (by_size bytes before_store reaches feels))),
           (λ step before_store.
             same_in step counter (λ before low. apart before (omega only (low, before_store))) λ load before reaches.
               right load (omega only (before, before_store)) (by_branch before_store reaches)))
@@ -505,6 +516,13 @@ mod _ where
       go (suc zero) _ _ felt_it = felt_it.differs refl
       go (suc (suc zero)) _ it _ = gone 2 from refl it
       go (suc (suc (suc _))) high _ _ = absurd (omega only high)
+  overwritten_isn't_needed (by_size {step = slot} bytes low _ feels) = go slot low feels
+    where
+      go : (at : ℕ) → at ≤ 2 → {place : ℕ} → Feels (size_in (overwriting at) bytes) place → ⊥
+      go zero _ it = it.differs refl
+      go (suc zero) _ it = it.differs refl
+      go (suc (suc zero)) _ it = it.differs refl
+      go (suc (suc (suc _))) high _ = absurd (omega only high)
   overwritten_isn't_needed (by_branch {step = slot} low reaches) = go slot low reaches
     where
       is_no_register : counter ≡ x 1 → ⊥

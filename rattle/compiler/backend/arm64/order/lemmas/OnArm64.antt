@@ -5,10 +5,11 @@
 
 from Prim.Native.Nat use ℕ
 from Arm64.Decode use Instr, decode, decode_more, richer
-from Arm64.Execute use Access, Machine, access_of, execute, reads, updates, writes
+from Arm64.Execute use Access, Machine, access_of, reads, updates, writes
 use Arm64.Richer
 from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Calls use Op, accesses_of, carries_out, chip, op_of
 from Rattle.arm64_order.specs.Graph use Kind, acquire_load, fence, load_fence, plain_load, plain_store, release_store, swap_load, swap_store
 from Rattle.arm64_order.specs.Lemmas.Feels use blank
 from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Steps, loads, quiet, stores, updates as updates_it
@@ -21,28 +22,28 @@ use std.Option
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst⁻¹, ◌≡◌
 
-abbrev pub is_ldar : Instr → Bool
-is_ldar (richer (load_acquire _ _ _)) = true
+abbrev pub is_ldar : Op → Bool
+is_ldar (chip (richer (load_acquire _ _ _))) = true
 is_ldar _ = false
 
-abbrev pub is_stlr : Instr → Bool
-is_stlr (richer (store_release _ _ _)) = true
+abbrev pub is_stlr : Op → Bool
+is_stlr (chip (richer (store_release _ _ _))) = true
 is_stlr _ = false
 
-abbrev pub in_kind : Instr → Option Access → Does
+abbrev pub in_kind : Op → Option Access → Does
 in_kind _ none = quiet
 in_kind i (some (reads address size)) = loads (is_ldar i) address size
 in_kind i (some (writes address size)) = stores (is_stlr i) address size
 in_kind i (some (updates address size)) = updates_it address size
 
-abbrev pub does : Option Instr → Registers → Does
+abbrev pub does : Option Op → Registers → Does
 does none _ = quiet
-does (some i) s = in_kind i (access_of i s)
+does (some i) s = in_kind i (accesses_of i s)
 
 -- A word that isn't in the model leaves nothing in the registers, as in `Needs`. A run of the model has none.
-abbrev pub after : Option Instr → Registers → (bytes : ℕ → ℕ) → Machine
+abbrev pub after : Option Op → Registers → (bytes : ℕ → ℕ) → Machine
 after none _ bytes = record { registers = blank; bytes = bytes }
-after (some i) s bytes = execute i (record { registers = s; bytes = bytes })
+after (some i) s bytes = carries_out i (record { registers = s; bytes = bytes })
 
 -- `DMB ISH` and `DMB ISHLD`, by their words. To one thread they are the same, so the model has one instruction for both and ISB.
 abbrev pub barrier_of : (word : ℕ) → Option Kind
@@ -51,9 +52,9 @@ barrier_of word = cond (eqb word 0xD5033BBF) (some fence) (cond (eqb word 0xD503
 -- No thread writes the program's words, so they are the same to all and all the time.
 abbrev pub arm64 : (word_at : (address : ℕ) → ℕ) → Steps Registers
 arm64 word_at = record {
-  does = λ s. does (decode (word_at s.pc)) s;
-  next = λ s bytes. (after (decode (word_at s.pc)) s bytes).registers;
-  leaves = λ s bytes. (after (decode (word_at s.pc)) s bytes).bytes;
+  does = λ s. does (op_of (word_at s.pc)) s;
+  next = λ s bytes. (after (op_of (word_at s.pc)) s bytes).registers;
+  leaves = λ s bytes. (after (op_of (word_at s.pc)) s bytes).bytes;
   orders = λ s. barrier_of (word_at s.pc);
 }
 
@@ -72,16 +73,16 @@ as_events (updates_it address size) updates_too drops =
           ∷ cond updates_too [ record { kind = swap_store; address = address; size = size } ] []))
 
 mod _ where
-  load_kind : (i : Instr) → loads_as i ≡ cond (is_ldar i) acquire_load plain_load
+  load_kind : (i : Instr) → loads_as i ≡ cond (is_ldar (chip i)) acquire_load plain_load
   load_kind (richer (load_acquire _ _ _)) = refl
   load_kind _ = refl
 
-  store_kind : (i : Instr) → stores_as i ≡ cond (is_stlr i) release_store plain_store
+  store_kind : (i : Instr) → stores_as i ≡ cond (is_stlr (chip i)) release_store plain_store
   store_kind (richer (store_release _ _ _)) = refl
   store_kind _ = refl
 
 pub is_as_said : (i : Instr) (now : Machine)
-    → events_of i now ≡ as_events (does (some i) now.registers) (stores_too i now) (drops_result i)
+    → events_of i now ≡ as_events (does (some (chip i)) now.registers) (stores_too i now) (drops_result i)
 is_as_said i now = go (access_of i now.registers)
   where
     go : (access : Option Access)
@@ -94,7 +95,7 @@ is_as_said i now = go (access_of i now.registers)
                 (some (
                     record { kind = swap_load; address = a; size = n }
                     ∷ cond (stores_too i now) [ record { kind = swap_store; address = a; size = n } ] []))
-        ] ≡ as_events (in_kind i access) (stores_too i now) (drops_result i)
+        ] ≡ as_events (in_kind (chip i) access) (stores_too i now) (drops_result i)
     go none = refl
     go (some (reads _ _)) = rw (load_kind i) refl
     go (some (writes _ _)) = rw (store_kind i) refl
@@ -113,11 +114,11 @@ barrier_is word now kind = go (eqb word 0xD5033BBF) (eqb word 0xD50339BF)
     go false true it = ap (λ k. some [ record { kind = Option.get_or k fence; address = 0; size = 0 } ]) it
     go false false wrong = grind only wrong
 
-pub barrier_is_quiet : (word : ℕ) (s : Registers) (kind : Kind) → barrier_of word ≡ some kind → does (decode word) s ≡ quiet
+pub barrier_is_quiet : (word : ℕ) (s : Registers) (kind : Kind) → barrier_of word ≡ some kind → does (op_of word) s ≡ quiet
 unfolding decode decode_more Richer.decode_richer
 barrier_is_quiet word s kind it = go (ℕ_discrete word 0xD5033BBF) (ℕ_discrete word 0xD50339BF)
   where
-    go : Dec (word ≡ 0xD5033BBF) → Dec (word ≡ 0xD50339BF) → does (decode word) s ≡ quiet
-    go (yes full) _ = subst⁻¹ (λ w. does (decode w) s ≡ quiet) full refl
-    go _ (yes partly) = subst⁻¹ (λ w. does (decode w) s ≡ quiet) partly refl
+    go : Dec (word ≡ 0xD5033BBF) → Dec (word ≡ 0xD50339BF) → does (op_of word) s ≡ quiet
+    go (yes full) _ = subst⁻¹ (λ w. does (op_of w) s ≡ quiet) full refl
+    go _ (yes partly) = subst⁻¹ (λ w. does (op_of w) s ≡ quiet) partly refl
     go (no one) (no other) = absurd (grind_qf only (it, one, other))
