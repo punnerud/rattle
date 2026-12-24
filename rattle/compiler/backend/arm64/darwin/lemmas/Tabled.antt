@@ -18,9 +18,13 @@ from Rattle.arm64_darwin.specs.Lemmas.Entering use main_symbol, room_symbol
 from Rattle.arm64_darwin.specs.Lemmas.Example use are_distinct
 use Rattle.arm64_darwin.specs.Lemmas.Hosted
 from Rattle.arm64_darwin.specs.Lemmas.Image use HasSmallLocals
+from Rattle.arm64_darwin.specs.Lemmas.Joined use
+    all_joined, has_thread_routines, is_for_threads, is_small_joined, joined, number_joined,
+    they_are_loose, they_have_no_locals, they_have_no_pointers, thread_object
 from Rattle.arm64_darwin.specs.Lemmas.Linked use
     library_is_apart, library_is_past, linked_at, no_byte_outside
-from Rattle.arm64_darwin.specs.Lemmas.Loose use IsLoose, code_is_loose, loose_code_leaves_sp
+from Rattle.arm64_darwin.specs.Lemmas.Loose use
+    IsLoose, StaysLoose, code_is_loose, loose_code_leaves_sp
 from Rattle.arm64_darwin.specs.Lemmas.Opening use opening_code
 from Rattle.arm64_darwin.specs.Lemmas.Placed use Fits
 from Rattle.arm64_darwin.specs.Lemmas.Program use
@@ -30,25 +34,30 @@ from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, Uses, allowed, keeps_to
 from Rattle.arm64_darwin.specs.Lemmas.Routed use
     leaving_code, loads_exit, loads_read, loads_write, moving_code
 from Rattle.arm64_darwin.specs.Lemmas.Routines use slot_is_loose
-from Rattle.arm64_darwin.specs.Lemmas.Sample use IsFine, can_link, footprints_are_few, sample
+from Rattle.arm64_darwin.specs.Lemmas.Sample use IsFine, IsSmall, can_link, footprints_are_few, sample
 from Rattle.arm64_darwin.specs.Lemmas.Scanned use never_writes
 from Rattle.arm64_darwin.specs.Lemmas.Slots use
-    Extra, bounds_item, code_is_fine, each_item, has_no_locals, is_small, item_of, leave_item,
-    name_is_short, number_of_items, pick, program as linked_with, read_item, slot_has_no_pointers,
-    start_item, tested, unnamed, write_item
-from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct, AreOutside, darwin_kernel, is_darwin
+    Extra, are_all_closed, bounds_item, callee_item, code_is_fine, each_item, has_no_locals,
+    is_small, item_of, leave_item, name_is_short, number_of_items, pick, read_item,
+    slot_has_no_pointers, slot_is_defined, start_item, tested, the_object, unnamed, write_item
+from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct, AreOutside
 from Rattle.arm64_darwin.specs.Lemmas.Table use
     compiled_static, contents_of, holds_static, static_of
 from Rattle.arm64_darwin.specs.Lemmas.Witness use is_in_longer
+from Rattle.arm64_darwin.specs.Lemmas.ThreadExample use threads_are_distinct
+from Rattle.arm64_darwin.specs.Lemmas.ThreadSystem use
+    ThreadCall, ThreadsAreDistinct, both_darwin, both_threads, thread_kernel, thread_symbol
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use IsDarwin, on_stack, symbol_of as symbol_for_call
+from Rattle.arm64_darwin.specs.Threads use HasThreads
 from Rattle.arm64_darwin.specs.Writing use file_of, is_name, name_bytes
 from Rattle.arm64_loading.specs.Image use Image, address_in
 from Rattle.arm64_loading.specs.Started use CanStart
 from Rattle.arm64_witness.specs.Lemmas.Function use
     add_checked, add_checked_code, is_what_the_compiler_wrote
 from Rattle.arm64_witness.specs.Lemmas.Layout use
-    definition_in, is_listed, items, settings_slot, space, trap_code, trap_slot
+    definition_in, is_listed, function_slot, items, settings_slot, space, symbol_in,
+    trap_code, trap_slot
 from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.base.specs.Text use Bytes
@@ -62,7 +71,7 @@ from Rattle.object.specs.Contents use pointers_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    LoadAddress, LocalsEnd, LocalsStart, Marker, Panic, PointersEnd, Runtime,
+    LoadAddress, LocalsEnd, LocalsStart, Marker, Panic, PointersEnd, Runtime, Settings,
     contents-Contents as Kinds, contents-Pointer as Pointer, symbol-Symbol as Symbol
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use Mapped, items as items_of
 from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn
@@ -78,7 +87,7 @@ from RattleFunction.Processor use Image as Seen, Processor
 from RattleInstances.Declaring use declaring
 from RattleInstances.Program use no_instances
 from RattleInstances.Proofs.ToMir use was_safe
-from RattleLanguage.Bytes use range
+from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use all
 from RattleLanguage.Proofs.Options use only_if_found
 from RattleLanguage.Syntax use Function
@@ -246,7 +255,6 @@ pub record Case : Type 1 where
   -- It asks the system for no more than this.
   pub uses : Uses
   pub keeps : keeps_to (allowed uses) [ main, add_checked ] ≡ true
-  pub starts_none : uses.threads ≡ false
   -- What the driver asks `dyld` for.
   pub names : List Name
   pub has_names : HasNames uses names
@@ -301,30 +309,84 @@ mod _ (case : Case) where
 
   -- ## The program, linked
 
-  abbrev pub objects : List Object
-  objects =
-      linked_with the_table the_panic are_apart case.compiled.code case.compiled.fits
+  -- All but the six routines for threads and pages.
+  abbrev the_first : Object
+  the_first =
+      the_object the_table the_panic are_apart case.compiled.code case.compiled.fits
         case.compiled.is_closed the_start start_fits refl
+
+  abbrev first_items : List Definition
+  first_items = definitions_of [ the_first ]
+
+  abbrev pub objects : List Object
+  objects = joined case.uses.threads the_first
+
+  each_first : (P : Definition → Type 0)
+      → P (start_item the_table the_panic are_apart case.compiled.code case.compiled.fits
+            case.compiled.is_closed the_start start_fits refl)
+      → P (item_of the_table)
+      → P callee_item
+      → P (item_of the_panic)
+      → P bounds_item
+      → P write_item
+      → P leave_item
+      → P read_item
+      → ((slot : ℕ)
+          → (0 < slot) × (slot ≤ settings_slot)
+          → P (definition_in case.compiled.code case.compiled.fits slot))
+      → All P first_items
+  each_first =
+      each_item the_table the_panic are_apart case.compiled.code case.compiled.fits
+        case.compiled.is_closed the_start start_fits refl
+
+  their_number : length first_items ≡ 271
+  their_number =
+      number_of_items the_table the_panic are_apart case.compiled.code case.compiled.fits
+        case.compiled.is_closed the_start start_fits refl
+
+  not_for_threads : (slot : ℕ) → is_for_threads (symbol_in slot) ≡ false
+  not_for_threads slot =
+      let Other : Symbol → Type 0 = λ symbol. is_for_threads symbol ≡ false in
+      pick Other (eqb slot 1) _ _ refl (
+        pick Other (eqb slot 2) _ _ refl (
+          pick Other (eqb slot 3) _ _ refl (
+            pick Other (eqb slot 4) _ _ refl (
+              pick Other (eqb slot function_slot) _ _ refl (
+                pick Other (eqb slot trap_slot) _ _ refl
+                  (pick Other (eqb slot settings_slot) _ _ refl refl))))))
+
+  pub small_together : IsSmall objects
+  small_together =
+      is_small_joined the_first
+        (slot_is_defined the_table the_panic are_apart case.compiled.code case.compiled.fits
+          case.compiled.is_closed the_start start_fits refl settings_slot (Runtime Settings)
+          (omega only) refl)
+        case.uses.threads
+        (is_small the_table the_panic are_apart case.compiled.code case.compiled.fits
+          case.compiled.is_closed the_start start_fits refl)
+        (omega only their_number)
+        (each_first (λ it. is_for_threads (symbol_of it) ≡ false) refl refl refl refl refl refl refl
+          refl
+          λ slot _. not_for_threads slot)
+        (are_all_closed the_table the_panic are_apart case.compiled.code case.compiled.fits
+          case.compiled.is_closed the_start start_fits refl)
 
   abbrev pub all_items : List Definition
   all_items = definitions_of objects
 
   abbrev pub the_sample : IsSample objects
-  the_sample = sample objects (
-      is_small the_table the_panic are_apart case.compiled.code case.compiled.fits
-        case.compiled.is_closed the_start start_fits refl)
+  the_sample = sample objects small_together
 
   is_among : (one : Definition)
       → Table.IsIn one (items case.compiled.code case.compiled.fits)
       → Table.IsIn one all_items
   is_among one is = inr (inr (inr (inr (inr (inr (inr (inr
-        (is_in_longer one (items case.compiled.code case.compiled.fits) [] is))))))))
+        (is_in_longer one (items case.compiled.code case.compiled.fits)
+          (definitions_of (cond case.uses.threads [ thread_object ] [])) is))))))))
 
   pub can_start : CanStart objects
   can_start = record {
-    can_link = can_link objects (
-        is_small the_table the_panic are_apart case.compiled.code case.compiled.fits
-          case.compiled.is_closed the_start start_fits refl);
+    can_link = can_link objects small_together;
     tables = space;
     has_room = omega only;
     settings = definition_in case.compiled.code case.compiled.fits settings_slot;
@@ -339,37 +401,36 @@ mod _ (case : Case) where
 
   pub no_locals : All (λ it. is_thread_local it.contents ≡ false) all_items
   no_locals =
-      has_no_locals the_table the_panic are_apart case.compiled.code case.compiled.fits
-        case.compiled.is_closed the_start start_fits refl
+      all_joined (λ it. is_thread_local it.contents ≡ false) case.uses.threads the_first
+        (has_no_locals the_table the_panic are_apart case.compiled.code case.compiled.fits
+          case.compiled.is_closed the_start start_fits refl)
+        they_have_no_locals
 
   -- No word of its code writes SP, before it's linked.
-  pub are_loose : All IsLoose all_items
+  pub are_loose : All StaysLoose all_items
   unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
   are_loose =
-      each_item the_table the_panic are_apart case.compiled.code case.compiled.fits
-        case.compiled.is_closed the_start start_fits refl IsLoose start_is_loose
-        (static_is_loose case.is_writable) callee_is_loose refl refl write_is_loose leave_is_loose
-        read_is_loose
-        λ slot _. slot_is_loose case.compiled.code case.compiled.fits case.is_loose slot
+      all_joined StaysLoose case.uses.threads the_first
+        (each_first StaysLoose (inl start_is_loose) (inl (static_is_loose case.is_writable))
+          (inl callee_is_loose) (inl refl) (inl refl) (inl write_is_loose) (inl leave_is_loose)
+          (inl read_is_loose)
+          λ slot _. inl (slot_is_loose case.compiled.code case.compiled.fits case.is_loose slot))
+        they_are_loose
 
-  items_are_few : sum_by (λ it. footprint it.contents) all_items ≤ 98304 * 271
+  items_are_few : sum_by (λ it. footprint it.contents) all_items ≤ 98304 * 277
   items_are_few =
-      let few = footprints_are_few objects (
-        is_small the_table the_panic are_apart case.compiled.code case.compiled.fits
-          case.compiled.is_closed the_start start_fits refl) in
-      omega only (few,
-        number_of_items the_table the_panic are_apart case.compiled.code case.compiled.fits
-          case.compiled.is_closed the_start start_fits refl)
+      omega only (footprints_are_few objects small_together,
+        number_joined case.uses.threads the_first, their_number)
 
   pub no_pointers : All (λ it. length (pointers_of it.contents) ≡ 0) all_items
   no_pointers =
-      each_item the_table the_panic are_apart case.compiled.code case.compiled.fits
-        case.compiled.is_closed the_start start_fits refl
-        (λ it. length (pointers_of it.contents) ≡ 0) refl (static_has_no_pointers case.is_writable)
-        refl refl refl refl refl refl
-        λ slot _.
-          slot_has_no_pointers the_table the_panic are_apart case.compiled.code case.compiled.fits
-            case.compiled.is_closed the_start start_fits refl slot
+      all_joined (λ it. length (pointers_of it.contents) ≡ 0) case.uses.threads the_first
+        (each_first (λ it. length (pointers_of it.contents) ≡ 0) refl
+          (static_has_no_pointers case.is_writable) refl refl refl refl refl refl
+          λ slot _.
+            slot_has_no_pointers the_table the_panic are_apart case.compiled.code case.compiled.fits
+              case.compiled.is_closed the_start start_fits refl slot)
+        they_have_no_pointers
 
   pub no_holes : holes_of all_items ≡ []
   no_holes = without_pointers all_items no_pointers
@@ -456,7 +517,7 @@ mod _ (case : Case) where
           (write_item, as_indexed _ all_items (inr (inr (inr (inr (inr (inl refl)))))), refl, refl);
       leaves = λ _. (leave_item,
           as_indexed _ all_items (inr (inr (inr (inr (inr (inr (inl refl))))))), refl, refl);
-      threads = λ used. absurd (cc only (used, case.starts_none));
+      threads = has_thread_routines case.uses.threads the_first;
     };
     has_stack = omega only;
   }
@@ -481,7 +542,9 @@ mod _ (case : Case) where
     covers =
         let none_there = no_room all_items no_locals in
         let its = linked.is_layout.sizes_of.each ThreadLocals in
-        rw case.starts_none (omega only (none_there, its, linked.has_pages))
+        pick (λ size. size ≤ 2 ^ 16) case.uses.threads _ _
+          (omega only (none_there, its, linked.has_pages))
+          (omega only (none_there, its, linked.has_pages))
 
     abbrev pub the_image : Image objects
     the_image =
@@ -562,23 +625,28 @@ mod _ (case : Case) where
         → IsDarwin
             (abi_of (darwin_chip quiet) the_linking)
             kernel its_code process.address_of may_call
+        → (case.uses.threads ≡ true
+          → HasThreads
+              (abi_of (darwin_chip quiet) the_linking)
+              kernel process.address_of may_call)
         → ((name : Name) (stack_pointer : ℕ)
             → on_stack process.stack name stack_pointer ≡ true
             → may_call name stack_pointer ≡ true)
         → Follows kernel
     unfolding suits_there
-    program_follows_there kernel is_as_said gives_room = record {
+    program_follows_there kernel is_as_said has_threads gives_room = record {
       follows =
           Correct.program_follows the_source suits_there linked loaded small covers are_names_there
-            may_call kernel is_as_said (λ used. absurd (cc only (used, case.starts_none))) gives_room
+            may_call kernel is_as_said has_threads gives_room
             leaves_sp_alone
             (was_safe the_source case.is_safe);
     }
 
-    -- And there is such a kernel, if `dyld` gives each function an address of its own.
+    -- And there is such a kernel, if `dyld` gives each function an address of its own. It has what only threads ask for too,
+    -- whether the program has threads or not.
     abbrev pub a_kernel : Kernel the_processor
     a_kernel =
-        darwin_kernel process.address_of may_call its_code (abi_of (darwin_chip quiet) the_linking)
+        thread_kernel process.address_of may_call its_code (abi_of (darwin_chip quiet) the_linking)
 
     pub is_outside : AreOutside process.address_of its_code
     is_outside =
@@ -604,16 +672,28 @@ mod _ (case : Case) where
           silent = λ which. no_byte (silent_symbol which);
         }
 
+    pub is_outside_too : (one : ThreadCall)
+        → in_range its_code.code (process.address_of (thread_symbol one)) ≡ false
+    is_outside_too one =
+        let text = the_image.program.has_text in
+        let bounds = the_image.program.has_bounds in
+        grind_qf only (library_is_apart linked loaded small (thread_symbol one), text.is_in_range,
+          bounds.last (Marker LocalsStart) refl)
+
     pub follows_there :
         AreDistinct process.address_of
+        → ThreadsAreDistinct process.address_of its_code
         → ((name : Name) (stack_pointer : ℕ)
             → on_stack process.stack name stack_pointer ≡ true
             → may_call name stack_pointer ≡ true)
         → Follows a_kernel
-    follows_there distinct gives_room =
+    follows_there distinct apart gives_room =
         program_follows_there a_kernel
-          (is_darwin process.address_of may_call its_code (abi_of (darwin_chip quiet) the_linking)
-            distinct is_outside)
+          (both_darwin process.address_of may_call its_code (abi_of (darwin_chip quiet) the_linking)
+            distinct is_outside apart)
+          (λ _.
+            both_threads process.address_of may_call its_code
+              (abi_of (darwin_chip quiet) the_linking) distinct is_outside apart)
           gives_room
 
   -- ## A file and a process
@@ -666,10 +746,21 @@ mod _ (case : Case) where
     silent = λ a b same. are_distinct.silent a b (omega only same);
   }
 
+  threads_distinct_there :
+      ThreadsAreDistinct a_process.address_of
+        (its_code is_linked is_loaded (on_stack a_process.stack))
+  threads_distinct_there = record {
+    among = λ a b same. threads_are_distinct.among a b (omega only same);
+    no_call = λ one call same. threads_are_distinct.no_call one call (omega only same);
+    no_silent = λ one which same. threads_are_distinct.no_silent one which (omega only same);
+    outside = is_outside_too is_linked is_loaded (on_stack a_process.stack);
+  }
+
   -- Every premise holds of these.
   pub it_runs :
       Follows is_linked is_loaded
         (on_stack a_process.stack)
         (a_kernel is_linked is_loaded (on_stack a_process.stack))
   it_runs =
-      follows_there is_linked is_loaded (on_stack a_process.stack) are_distinct_there λ _ _ is. is
+      follows_there is_linked is_loaded (on_stack a_process.stack) are_distinct_there
+        threads_distinct_there λ _ _ is. is

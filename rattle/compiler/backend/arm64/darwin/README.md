@@ -58,6 +58,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Reading.antt` | Safety, step by step, of a `main` that loops, calls and loads from a static | proved |
 | `lemmas/Table.antt`, `TableCode.antt` | A `main` with a loop over a static table and a call, that it's safe, and its code | proved |
 | `lemmas/Tabled.antt` | What is common to the linked programs of the next two rows, for any such `main` | proved |
+| `lemmas/Joined.antt`, `ThreadedWhole.antt` | The six routines linked beside any such program, and `threaded_program_follows` and `threaded_program_runs` | proved |
 | `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `program_follows`. `table_program_runs`: it has a file and a process | proved |
 | `lemmas/Speaking.antt` | Safety, step by step, of a `main` that makes system calls, whatever they answer | proved |
 | `lemmas/Saying.antt`, `SayingCode.antt` | A `main` that writes a static and exits, that it's safe, and its code | proved |
@@ -117,8 +118,8 @@ stack. A refused spawn is one that was refused a thread or memory, and here "a t
 
 **For a program with threads this isn't yet a claim about a Mac.** `program_follows` takes one now (`Uses.threads`), but
 its machine has the memory order of x86, and an ARM64 processor allows more (see [What is assumed](#what-is-assumed)).
-There is also no such program here that meets every premise, as `SayingWhole.antt` has for one without threads.
 Such a program needs one premise more, `HasThreads`: what macOS promises of the functions that the six routines call.
+`ThreadedWhole.antt` has a program with the six routines that meets every premise, but its `main` starts no thread.
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
@@ -161,6 +162,12 @@ table in a loop that calls `add`, and returns 42. It makes no system call.
   `leaves_sp_alone` gives `NeverWrites`.
 - `table_program_runs` names a file, a process and a kernel, and has no premise.
 - The status 42 isn't stated of the process. `tests/programs.py` runs the file and sees it.
+
+`ThreadedWhole.antt` is the third program linked with the six routines for threads and pages (`Joined.antt`).
+
+- `threaded_program_follows` takes any kernel with both `IsDarwin` and `HasThreads`.
+- `threaded_program_runs` names a file, a process and a kernel (`ThreadSystem.antt`), and has no premise. So the premises
+  don't contradict each other. Its `main` calls none of the six, so it says nothing of a thread that starts.
 
 `Saying.antt` has a fourth, which does make them: `write(1, &TABLE, 3)`, then `exit_group(42)`. `saying_program_follows` and
 `saying_program_runs` (`SayingWhole.antt`) say the same of it as the two above, and the second has no premise either. Its
@@ -238,7 +245,8 @@ for a program that has them. What that takes for granted:
   routine is no longer taken for granted: threads keep it (`Promise.antt`), and the theorem about
   threads that do is carried over to the plain process (`Lifting.antt`).
 - **No word of the code writes SP** (`NeverWrites`), which a check of the linked program shows (`Scanned.antt`). It is
-  for programs without C. Today's start code and `spawn` write SP, so no whole program passes the check yet.
+  for programs without C. `spawn_leaves_sp` (`SpawnCode.antt`) shows it of `spawn` as linked, whose addresses the check of an
+  unlinked item doesn't take.
 - **Where libSystem's stacks are** (`KeepsStacks`): `pthread_create` gives a new thread a stack where the program has
   nothing mapped, and `mmap` gives none of it away while the thread lives. This is asked of each step of the run that macOS
   makes. Of every step that the model allows it would be false, since the model's `mmap` may give any free pages

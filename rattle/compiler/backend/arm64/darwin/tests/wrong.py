@@ -248,7 +248,10 @@ wrong |= {
     "a thread that takes less than its guard and its page": (CO, "cond uses.threads (locals_in layout + 36919)", "cond uses.threads (locals_in layout + 20535)", "covers_too"),
     "a new thread's room that nothing promises": (CO, "λ used. (has_threads used).new_stack_has_room parent child forks", "λ used _ _. (is_darwin.new_stack_has_room parent child forks).to_add", "keeps_good"),
     "transfers among the services with no number": (TH, "is_transfer (finds_transfer _) = true", "is_transfer (finds_transfer _) = false", "tells_nothing"),
-    "a program that says it has threads, and has none of their code": (HW, "threads = false }", "threads = true }", "the_case"),
+    "a program that says it has threads, and imports nothing for them": (HW, "threads = false }", "threads = true }", "the_case"),
+    "a program linked without the object of the six routines": ("lemmas/Joined.antt", "first ∷ cond threads [ thread_object ] []", "first ∷ cond threads [] []", "own"),
+    "a spawn that moves SP": ("lemmas/SpawnCode.antt", "    fixed (move 19 4), fixed (move 20 3)", "    fixed 0x910043FF, fixed (move 20 3)", "they_may"),
+    "an address that is put in SP": ("lemmas/SpawnCode.antt", "  may_stay (within d _) = ltb d 31", "  may_stay (within d _) = ltb d 32", "piece_stays"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]
