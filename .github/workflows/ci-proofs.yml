@@ -119,9 +119,9 @@ jobs:
         run: |
           set -euo pipefail
           tools() { python3 -B rattle/tools/ci-proofs/tools.py "$@"; }
-          key=$(tools key tools)
+          key=$(tools key tools) || echo "::warning::the tools have no key, so they are built and not kept"
           echo "key=$key" | tee -a "$GITHUB_OUTPUT"
-          if [ "$FROM_NOTHING" = no ] && run=$(tools fetch "tools-$key" "$RUNNER_TEMP/tools"); then
+          if [ "$FROM_NOTHING" = no ] && [ "$key" ] && run=$(tools fetch "tools-$key" "$RUNNER_TEMP/tools"); then
             echo "from=$run" >> "$GITHUB_OUTPUT"
             echo "build reused from run $run, same input" | tee -a "$GITHUB_STEP_SUMMARY"
           else
@@ -153,8 +153,13 @@ jobs:
           [ "$FROM_NOTHING" = yes ] || export TAKE=yes
           NAME=tools-${{ steps.kept.outputs.key }}
           "$RUNNER_TEMP/tree/rattle/tools/ci-proofs/build.sh" "$RUNNER_TEMP/$SEED" "$RUNNER_TEMP/tools"
-          python3 -B rattle/tools/ci-proofs/tools.py keep "$NAME" "$RUNNER_TEMP/tools" "$KEEP/tools.tar.zst"
-          rm "$RUNNER_TEMP/tools/from.json"
+          mkdir -p "$KEEP"
+          if [ "$NAME" != tools- ] && python3 -B rattle/tools/ci-proofs/tools.py keep "$NAME" "$RUNNER_TEMP/tools" "$KEEP/tools.tar.zst"; then
+            echo "tools=$NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the tools couldn't be packed for later runs"
+          fi
+          rm -f "$RUNNER_TEMP/tools/from.json"
       - name: The same input gives the same bytes as the kept tools have
         if: env.FROM_NOTHING == 'yes'
         env:
@@ -163,7 +168,7 @@ jobs:
           set -euo pipefail
           tools() { python3 -B rattle/tools/ci-proofs/tools.py "$@"; }
           NAME=tools-${{ steps.kept.outputs.key }}
-          if run=$(tools fetch "$NAME" "$RUNNER_TEMP/kept"); then
+          if [ "$NAME" != tools- ] && run=$(tools fetch "$NAME" "$RUNNER_TEMP/kept"); then
             echo "compared with run $run" | tee -a "$GITHUB_STEP_SUMMARY"
             tools compare "$RUNNER_TEMP/kept" "$RUNNER_TEMP/tools"
           else
@@ -179,15 +184,19 @@ jobs:
           for tool in rattle antt antt-core; do echo "$tool=$(sum $tool)" >> "$GITHUB_OUTPUT"; done
           echo "tools-sum=$(sum ../tools.tar.zst)" >> "$GITHUB_OUTPUT"
       # Kept for later runs, under the key of the input. When they have expired, the next run builds them again.
+      # If one can't be kept, this run goes on. AnTT and the image are kept also if a later step of the build failed.
       - uses: actions/upload-artifact@v4
-        if: steps.built.outputs.antt != ''
+        if: ${{ !cancelled() && steps.built.outputs.antt != '' }}
+        continue-on-error: true
         with: { name: "${{ steps.built.outputs.antt }}", path: "${{ runner.temp }}/keep/antt.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
       - uses: actions/upload-artifact@v4
-        if: steps.built.outputs.image != ''
+        if: ${{ !cancelled() && steps.built.outputs.image != '' }}
+        continue-on-error: true
         with: { name: "${{ steps.built.outputs.image }}", path: "${{ runner.temp }}/keep/image.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
       - uses: actions/upload-artifact@v4
-        if: steps.kept.outputs.from == ''
-        with: { name: "tools-${{ steps.kept.outputs.key }}", path: "${{ runner.temp }}/keep/tools.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
+        if: steps.built.outputs.tools != ''
+        continue-on-error: true
+        with: { name: "${{ steps.built.outputs.tools }}", path: "${{ runner.temp }}/keep/tools.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
       - uses: actions/upload-artifact@v4
         with:
           name: tools

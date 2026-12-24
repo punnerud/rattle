@@ -276,7 +276,7 @@ class Steps(unittest.TestCase):
             put(at + "/a/arm64-theorems-1.json", '{"finished": false, "made": {}, "kept": {"x theorem": {"files": {"x.theorem": "s"}}}}')
             said = io.StringIO()
             with contextlib.redirect_stdout(said): ci_proofs.pack("arm64-theorems-1", at + "/a", at + "/t.tar.zst")
-            self.assertNotIn("sum=", said.getvalue())
+            self.assertEqual(said.getvalue(), "")  # GitHub takes it as outputs, and refuses any other line
             ci_proofs.unpack(at + "/t.tar.zst", at + "/c")
             self.assertEqual(os.listdir(at + "/c/proved"), ["x.theorem"])
 
@@ -310,6 +310,19 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             third, count = go(at + "/third", "3", EARLIER=at + "/out")
             self.assertEqual(set(first["kept"]) - set(third["reused"]), {"core interface", "os interface"})
             self.assertEqual(count, 2)
+            # What was half placed when the disk had a fault is gone, and a step that can't be noted is still accepted.
+            os.makedirs(at + "/fifth/proved")
+            result = ci_proofs.Result("arm64-ground", at + "/fifth")
+            result.has["used"] = first["used"]
+            put(at + "/out/result.json", json.dumps(first)); put(at + "/out/proved/os.interface", text_of(at + "/again/proved/os.interface"))
+            keeps = ci_proofs.Kept(result, at + "/out")
+            def fault(source, to): put(to, "half"); raise OSError("no space")
+            keeps.store.clone = fault
+            to, old = at + "/fifth/proved/os.interface", first["kept"]["os interface"]
+            with contextlib.redirect_stdout(io.StringIO()) as said: self.assertIsNone(keeps.take("os interface", (old["key"], old["exact"], {"--output": to})))
+            self.assertIn("no space", said.getvalue()); self.assertFalse(os.path.exists(to))
+            with contextlib.redirect_stdout(io.StringIO()) as said: keeps.keep("os interface", [], "/none", ("k",) * 4, "")
+            self.assertIn("isn't kept", said.getvalue())
             put(at + "/antt-core", "another"); put(at + "/rattle", text_of(at + "/rattle") + "# another\n")
             r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", "arm64-ground", at + "/fourth"], env={**os.environ, **own, "EARLIER": at + "/out"}, capture_output=True, text=True)
             self.assertIn("another compiler", r.stderr)
@@ -379,6 +392,12 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                         with contextlib.redirect_stdout(io.StringIO()): tools.compare(at + "/t", at + "/f")
                         put(at + "/f/rattle", "x")
                         with self.assertRaisesRegex(SystemExit, "other bytes than the kept ones: rattle"): tools.compare(at + "/t", at + "/f")
+                # An answer that isn't what it should be, such as a run whose repository is gone, is no more than "there is none".
+                tools.runs_with = runs
+                tools.gh = lambda *w: json.dumps({"artifacts": [{"name": "tools-k", "expired": False, "created_at": "1", "workflow_run": {"id": 7}}]} if "?" in w[1] else
+                                                 {"path": tools.WORKFLOW, "event": "schedule", "head_repository": None, "repository": {"full_name": "a/b"}})
+                with contextlib.redirect_stderr(io.StringIO()) as said: self.assertFalse(tools.fetch("tools-k", at + "/f"))
+                self.assertIn("couldn't be fetched", said.getvalue())
             finally: tools.gh, tools.runs_with, tools.download = gh, runs, download
 
     def test_a_list_with_an_unproved_crate(self):
@@ -415,6 +434,20 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         said = " ".join(ci_proofs.not_here(["x86-all"]))
         for words in ("macho has no theorem", "std has unproved modules", "theorem_tests in folders of tests"): self.assertIn(words, said)
 
+
+class Build(unittest.TestCase):
+    def test_env_gets_its_options_before_its_variables(self):
+        # After the first NAME=value, env takes an option for the program to run.
+        text = text_of(f"{ci_proofs.HERE}/build.sh").replace("\\\n", " ")
+        calls = [line.split() for line in text.splitlines() if line.split()[:1] == ["env"]]
+        self.assertTrue(calls)
+        for words in calls:
+            given = False
+            for word in words[1:]:
+                if word == "cargo":
+                    break
+                given = given or "=" in word
+                self.assertFalse(given and word.startswith("-"), " ".join(words))
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["play"]: play(*sys.argv[2:])
