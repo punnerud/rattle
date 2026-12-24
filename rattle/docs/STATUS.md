@@ -168,7 +168,57 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - That folding reads of constant statics keeps what a program does, and that the finished program joins the right functions (M7.8).
       - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread. The processor's model is
         trusted, as for the baseline.
-    - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
+    - [x] **O3.** The original's O3 passes choose the instructions, and each ARM64 word that comes out of them is from a proved encoder: the
+      words of an instruction do what the passes' own proofs take it to do. The pass that puts the function together is proved too: each
+      branch, table entry and address reaches its place, and no flag that is read later is lost. This holds for native O3 (`object -O3` and
+      `build -O3`) in a compiler built with `--proved-quick`. In `build.sh --o3` LLVM writes the code, and no proof here covers it.
+      An instruction without proved words refuses its whole function, which then gets Quick's code, or the baseline's if Quick refuses it too.
+      - **How much gets O3's code.** The library and zlib have about 35,650 functions. O3 writes about 33,000 of them, Quick 539 and the
+        baseline 2,096. That says little of a finished program, as most of those functions aren't in it. zlib's `compress` has 658:
+        16 are the baseline's and 25 Quick's. But the 16 are the large ones that do the compressing. They are **57 % of its code**, and at
+        level 6 they take 98.6 % of its time (one profile, on an M3 Pro).
+      - **Size: programs are much larger than with the released Quick.** `compress` has 752,176 bytes of code, against 204,576 from the
+        released Quick, 760,896 from the proved one and 1,567,792 from the proved baseline.
+      - **Speed: in most programs O3's are still much slower than the released Quick's**, which isn't proved. In `numbers` they are slower than the
+        proved Quick's too. Millions of cycles on an Apple M1, the median of 15 rounds, with two or three other jobs
+        beside ([measured](../compiler/backend/arm64/performs/o3-times.measured.json)):
+
+        | Program | O3 | Proved Quick | Released Quick | O3 against the proved Quick | O3 against the released Quick |
+        | --- | --- | --- | --- | --- | --- |
+        | `numbers` | 2,642 | 1,069 | 545 | **2.47** | **4.8** |
+        | `compress`, level 6 | 2,861 | 3,275 | 202 | 0.87 | **14.2** |
+        | `decompress` | 251 | 312 | 37 | 0.80 | **6.8** |
+        | `trees` | 341 | 474 | 148 | 0.72 | **2.3** |
+        | `compress`, level 1 | 75.5 | 630 | 72.4 | 0.12 | 1.04 |
+        | `atomics` | 1,772 | 1,773 | 1,774 | 1.00 | 1.00 |
+
+        `atomics` takes the same time with each, so it says little. The cause: one instruction without proved words sends the whole function,
+        with all that is inlined in it, to Quick or the baseline. In `numbers` that is all of `main`. The next release waits until this is better.
+      - **Checked from nothing on GitHub**, commit `5f1f21c37`: [run 51574876837, steps, jobs, result]. Before that, O3's 15 crates were
+        accepted on an Apple M1, on 24 December, in several runs that shared one store which started empty. That was for the code before it
+        was joined with Quick's last changes, which changed what is known of the flags after a count of zeros.
+      - **239 wrong variants** were refused, each refusal read by hand, and two controls accepted, on the code before it was joined.
+        [Those that the joining touched ran again: which, where.]
+      - **AnTT's second checker** read the M1's terms with two kernels: 23 theorems, none of them on an axiom. [The same for GitHub's terms.]
+      - **Tests.** Of 921 of the original's tests with native O3, 900 pass and 21 fail. 19 of these fail with the baseline too. The other two,
+        `ffi/reserve` and `ffi/chosen_reserve`, differ from the baseline: they recurse without end and have to run out of stack, and O3 makes
+        that recursion a loop, so they never end. The pass that does it is the original's, for x86-64 too. The original doesn't run these
+        two at O3, and we haven't on x86-64.
+
+      Not in this box:
+      - 13 modules of the original's proofs, all about x86's bytes, processor and linker stubs. No word that O3 writes rests on one, and
+        [each is named, with what stands in for it](../compiler/backend/arm64/README.md#what-o3-leaves-out).
+      - What the program means as a whole: that the passes on MIR keep it, and that the finished program joins the right functions (M7.7, M7.8).
+        27 crates of the compiler have code, rest on a file of ours, and have a theorem that is checked for x86-64 only. They are
+        [named here](../tools/arm64-port/M7/UNCHECKED.md), and the step that sends a refused function to Quick is in one of them.
+      - The order that other threads see (M7.4). Of an atomic access it's shown what it does for one thread.
+      - Loads, stores and arithmetic with memory haven't been compared with C on as many inputs as the rest.
+      - O3 uses no vectors of 256 bits, as on an x86-64 processor without AVX2. A constant takes four words, for now.
+
+      **The proof found a fault.** The wrapper of a shared generic function read the first slot of a table that another thread may be filling, with a
+      plain load. On ARM64 a later slot could then be read as empty. It is `LDAR` now. A C program with those instructions saw it 36,234
+      times in 1,018,310,656 reads with the plain load, and not once in 911,753,260 with the new one. No test had shown it. The original
+      is right on x86-64, which keeps loads in order.
 
     [Encoder inventory](../tools/arm64-port/M7-inventory/) and [instruction proofs](../tools/arm64-port/M7-steps/README.md)
   - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
