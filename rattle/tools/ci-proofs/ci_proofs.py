@@ -31,15 +31,15 @@ MORE = ("x86-all", "o3", "quick")
 SCRIPTS = {"o3": ("performs/prove.py", "the optimizer", ("left_out", "crates_needed", "theorems_needed", "one_wrong")),
            "quick": ("quick/prove.py", "Quick", ("left_out", "crates_needed", "theorems_needed", "refused_by", "one_wrong", "lay_out_all"))}
 # full7: the crates whose x86-64 theorems we run before a release, beside check.sh.
-X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_image link resolve cli rattle".split()
-# Crates below those that have no theorem, by their own README.md, and the ones in X86 whose theorems rest on what they claim.
-UNPROVED = {"macho": ["cli", "rattle"]}
+X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_image macho link resolve cli rattle".split()
+# Crates below those that have no theorem, by their own README.md, and the ones in X86 whose theorems rest on what they claim. There are none now.
+UNPROVED = {}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
 GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "o3-wrong": 10, "quick-theorems": 4, "quick-wrong": 10}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
-           "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "codegen": 210}
+           "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
 # The crates whose theorem isn't checked on ARM64, with what isn't known because of it.
 UNCHECKED = REPO + "/rattle/tools/arm64-port/M7/UNCHECKED.md"
 # The changes that prove.py tries one at a time, each in a function of its own.
