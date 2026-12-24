@@ -110,7 +110,7 @@ all proof failures are fatal. The kernel checks the three blocks again.
 
 [HelperLaunch](HelperLaunch.antt) requires an aligned C SP, bounded
 registers, a valid byte store, a valid loaded DATA segment and a
-disjoint, page-aligned stack allocation. Both the 96-byte C save area
+disjoint, page-aligned stack allocation. Both the 224-byte C save area
 and the complete allocation including its guard must lie above DATA.
 Either order of the two areas is allowed. The allocation must end below
 2^63. The stack theorem derives the SP alignment, nonzero top, required
