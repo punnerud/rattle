@@ -7,7 +7,7 @@ and has to be refused in the declaration that is named beside it."""
 import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
-ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords"
+ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -213,6 +213,18 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a load may read the store itself where another update is said to be between", FOLLOWED, "× ¬ (its_drawing.store t k a ≡ g.source", "× (its_drawing.store t k a ≡ g.source", "goes"),
     ("only stores that order have dependencies", FOLLOWED, "≡ false\n        → NeedsIt", "≡ true\n        → NeedsIt", "goes"),
     ("the example's other threads run the same words", MEETS, "start (suc _) = still", "start (suc _) = blank", "stands_still"),
+    ("munmap frees pages when it fails", CALLS, "(s.x 1 % 2 ^ 64) 0\n", "(s.x 1 % 2 ^ 64) (s.x 1 % 2 ^ 64)\n", "failed_frees_nothing"),
+    ("munmap doesn't keep X19", CALLS, "ltb 18 n && ltb n 30", "ltb 19 n && ltb n 30", "left_b5"),
+    ("munmap touches nothing", CALLS, "some (writes (s.x 0 % 2 ^ 64) (freed_size s))", "none", "b3"),
+    ("how much a call frees needn't be the same", NEEDS, "→ Feels (size_in (word step) bytes) (place_of from)", "→ Feels (address_in (word step) bytes) (place_of from)", "acts_alike"),
+    ("the barrier before a call may come too early", OF_RUN, "× (n < m) × (m < call) ×", "× (n ≤ m) × (m < call) ×", "goes"),
+    ("the barrier after a call may come too late", OF_RUN, "× (call < m) × (m < n) ×", "× (call < m) × (m ≤ n) ×", "goes"),
+    ("DMB ISHLD around a call is enough", OF_RUN, "× (call < m) × (m < n) × (steps.orders (r.before t m) ≡ some fence)", "× (call < m) × (m < n) × (steps.orders (r.before t m) ≡ some load_fence)", "goes"),
+    ("a store may depend on a load across a call", FOLLOWED, "from < n → n ≤ to → (arm64", "from < n → n < to → (arm64", "some_call"),
+    ("the second example has no barrier after its call", BOTH, "(cond (eqb pc 32) 0xD5033BBF", "(cond (eqb pc 32) 0xD50339BF", "barrier_b4"),
+    ("the second example's CASALB stores another value", BOTH, "(cond (eqb n 2) 7", "(cond (eqb n 2) 8", "swap_here"),
+    ("the second example's last store needs no load", BOTH, "(cond (eqb pc 8) 0x38400003", "(cond (eqb pc 8) 0x38400001", "needs_it"),
+    ("the second example's store isn't STLRB", BOTH, "0x089FFC01", "0x38000001", "a1"),
 ]
 
 

@@ -133,12 +133,14 @@ only, `M7-arm-events`.
 |---|---|
 | `Stepped` | Makes the threads' `Code` from any machine that takes steps. An access is a piece of a step, as LDP has two |
 | `OnArm64` | The ARM64 model as such a machine, by `access_of` and `execute`. Its kinds are shown to be those of `Words` |
+| `Calls` | `munmap`, which a thread runs where a word would be |
 | `Settled`, `Needed` | A write depends only on the loads it needs, from `acts_alike` of `Needs`, and in what ways it does |
 | `OfRun` | What a run on several processors is: steps of the model, with an event for each byte that they load or store |
 | `Machine` | Such a run gives what `Drawn` asks of accesses (`is_drawn`) |
 | `Followed` | Each way in which a write needs a load is an order that Arm promises, so the theorem of `Whole` holds for the model's run (`model_in_turns`) |
 | `ByWords` | The same where the graph has the words' own dependencies and no others, so nothing is asked of them (`words_in_turns`) |
 | `Meets` | A run that meets all of it (`meets_all`, `meets_by_words`): a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
+| `Both` | A run where two threads do something and the theorem holds (`both_in_turns`). One finds its own store by way of the other's CASALB, and the other calls `munmap` |
 
 A store needs an access and not a whole step. The second half of an LDP gives the second register only, and the second half
 of an STP stores the second register only, so Arm promises no dependency by way of the other half. `Needs` first went by the
@@ -160,8 +162,21 @@ the program. AnTT has no rule that each question has an answer, so it has to be 
 A barrier is a step of the model, by its word: `barrier_of` knows `DMB ISH` and `DMB ISHLD`. A graph has a fence for each such step and no
 others (`fences_it`, `fenced_by`), so none can be made up.
 
-`OfRun` is trusted in the same way as `Graph`: it says what we take a run to be. Two of its conditions are about the code
-and not about the processor. A failed CASAL has the word `DMB ISHLD` after it, before the thread's next access, and LDAR, STLR and the updates are of aligned words.
+**`munmap` is a plain store of 0 to each byte that it frees**, between two `DMB ISH`. The original has the same for races: `plain_access` in
+`logic/semantics/machine/src/World.antt` says that `unmap_pages` writes the whole range. So a program where one thread touches a page while
+another unmaps it has a race, here and on x86. This is our own assumption about macOS (`Calls`), and Apple promises none of it:
+- the call is taken from where the thread branches to it until it is back, so the import's own load of the function's address is part of it. No
+  thread writes that word once the program has started,
+- what it frees is X0 and X1 as they are at the call. `unmap_pages` rounds them to whole pages of 16 KiB before that,
+- it may answer anything, and leave anything in the registers that a call may change. If it fails, it frees nothing,
+- a load from a freed page gives 0 here, where a processor faults. A safe program has no such load,
+- where a store needs a load across the call, the two barriers order them (`by_fence`), and no dependency through the system is claimed.
+
+Mapping pages isn't here, nor are waits, wakes, thread starts and values through other calls.
+
+`OfRun` is trusted in the same way as `Graph`: it says what we take a run to be. Three of its conditions are about the code
+and not about the processor. A failed CASAL has the word `DMB ISHLD` after it, before the thread's next access, a call lies between two `DMB ISH`, and LDAR, STLR and the updates
+are of aligned words.
 
 ## What is still open
 
@@ -179,14 +194,13 @@ and not about the processor. A failed CASAL has the word `DMB ISHLD` after it, b
   Arm's but a promise by the system, and it asks for nothing unless a run says that a thread was started.
 - **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see
   [below](#from-a-run-of-the-model). What is left is:
-  - a run of several threads that meets it all. In `Meets` the others stand still, and no load finds a
-    store by way of an update.
-  - system calls, as updates of words of the system, which macOS doesn't promise.
+  - that the compiler's own words meet the conditions about the code, each for all programs. The examples show that they can be met,
+  - the other calls of the system: `mmap`, `__ulock_wait` and `__ulock_wake`, and thread starts.
 - The model has no LDXR or STXR, no DMB of other kinds, and no LDADDAL or SWPAL whose result goes to XZR, which isn't an acquire. Neither encoder writes those.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 125 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 137 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with
