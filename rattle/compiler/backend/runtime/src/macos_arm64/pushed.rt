@@ -134,8 +134,8 @@ pub fn calling_target(target: Target) -> Words
 }
 
 /// Moves what every call must keep, and C may change, to registers that C keeps and the encoder never uses. So
-/// the routines below that call libSystem themselves store little or nothing. x21, x22 and x28 aren't for this: `head`, `enter_code` and
-/// `write_enter` have C's sp in the first two while our code runs, and the encoder's system calls go through x28.
+/// the routines below that call libSystem themselves store little or nothing. x21, x22 and x28 aren't for this: the
+/// calls between C and Rattle work in the first two, and the encoder's system calls go through x28.
 fn keep(w: &mut Words)
     ensures { view w.new ≡ parts.keep (view w.old) }
 {
@@ -400,12 +400,13 @@ pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -
     w
 }
 
-/// After `main`, whose `u8` is in x0.
+/// After `main`, whose `u8` is in x0. sp is where `head` left it.
 pub fn tail() -> Words
     ensures { IsWhole result }
 {
     let mut w = Words::new();
     w.put(runtime_words::and_low_byte(0, 0));
+    w.put(runtime_words::mov_sp(22, SP));
     start::close_c_frame(&mut w);
     w.finish();
     w
@@ -668,17 +669,18 @@ fn take_asked(w: &mut Words)
     w.put(runtime_words::add_reg(7, 7, 9));
 }
 
-/// `enter(top, limit, entry, argument)`, as in spawn.rt, but sp stays where it is.
+/// `enter(top, limit, entry, argument)`, as in spawn.rt, but sp stays where it is, so it tells where C's frame is
+/// when the function is back. Nothing here counts on what the function does with x21 and x22.
 fn enter_code(w: &mut Words, through: Option<Target>)
     ensures { view w.new ≡ parts.enter_pushed through (view w.old) }
 {
     start::open_c_frame(w);
     let back = w.label();
-    w.put(runtime_words::mov_sp(22, SP));
     w.put(runtime_words::mov_reg(LIMIT, 1));
     w.put(runtime_words::mov_reg(10, 2));
     w.put(runtime_words::mov_reg(7, 3));
     run_on_region(w, back, through);
+    w.put(runtime_words::mov_sp(22, SP));
     start::close_c_frame(w);
 }
 
@@ -880,11 +882,14 @@ const GOES_ON: u32 = LENT + 40;
 const ENTER_BYTES: u32 = LENT + 48;
 
 /// The room in C's frame for hosted's code, which runs there before it has a stack of ours. It is below the
-/// address in x21 or x22.
+/// address in x21 or x22. sp stays below it, so what runs there needn't keep either.
 const SCRATCH_BYTES: u32 = 4080;
 
 /// `_enter`: C has called an entry, which left x16 at what follows and everything else as it was. This calls
 /// that on a stack from `_lend`, as code of ours whose block is at x10, and returns to C.
+///
+/// Where its frame is, is a word at sp while that code runs, since `_lend` may have moved sp to another place. So the
+/// code may do what it likes with x21 and x22, but it has to leave that word and the frame alone.
 pub fn enter() -> Words
     ensures { IsWhole result }
 {
@@ -908,6 +913,7 @@ fn write_enter(w: &mut Words, lend: Target, take_back: Target)
     open_scratch(w, 21);
     w.put(runtime_words::add_imm(7, 21, LENT));
     call_pushed(w, lend, lent);
+    w.put(runtime_words::add_imm(21, SP, SCRATCH_BYTES));
 
     // `_lend` gives the note, which needn't be a multiple of 16.
     w.put(runtime_words::ldr_x(9, 21, LENT));
@@ -918,20 +924,24 @@ fn write_enter(w: &mut Words, lend: Target, take_back: Target)
     w.put(runtime_words::ldr_x(9, 21, LENT + 24));
     w.put(runtime_words::mov_reg(10, 21));
     w.put(runtime_words::mov_sp(SP, 9));
+    w.put(runtime_words::str_pre(21, SP, -16));
     w.put(runtime_words::ldr_x(17, 21, GOES_ON));
     w.jump(Jump::Adr(16), back);
     w.put(runtime_words::str_pre(16, STACK, -8));
     w.put(runtime_words::blr(17));
     w.bind(back);
 
+    w.put(runtime_words::ldr_x(21, SP, 0));
     w.put(runtime_words::mov_sp(SP, 21));
     open_scratch(w, 21);
     w.put(runtime_words::add_imm(7, 21, LENT));
     call_pushed(w, take_back, returned);
+    w.put(runtime_words::add_imm(21, SP, SCRATCH_BYTES));
     let floats = i64::from(block::FLOATS);
     w.put(runtime_words::ldp(0, 1, 21, 0));
     w.put(runtime_words::ldp_q(0, 1, 21, floats));
     w.put(runtime_words::ldp_q(2, 3, 21, floats + 32));
+    w.put(runtime_words::add_imm(22, 21, ENTER_BYTES));
     start::close_c_frame(w);
 }
 
@@ -967,13 +977,13 @@ pub fn from_c(target: Target) -> Words
     w.put(runtime_words::movz(5, 0, 0));
     w.put(runtime_words::mov_reg(7, 0));
     call_pushed(&mut w, target, back);
+    w.put(runtime_words::add_imm(22, SP, SCRATCH_BYTES));
     start::close_c_frame(&mut w);
     w.finish();
     w
 }
 
-/// Leaves C's sp less the saved registers in x22. Of C's registers, only x21, x22 and x28 are
-/// kept by each routine of ours, so `_enter` keeps nothing in the others.
+/// Uses x22 for C's sp less the saved registers.
 fn make_block(w: &mut Words)
     ensures { view w.new ≡ puts 14 (view w.old) }
 {
