@@ -106,6 +106,20 @@ nothing. `Failing` has a run with a wrong end that the rules allow, and forbid w
 rules, and we haven't seen it happen: `control: LDR, failed CASAL, STR` in `tests/litmus.c` never had the bad end, in 98 million tries on an
 Apple M1 and 49 million on an M3 Pro. That proves nothing, as plain `LDR; STR` never had it either, and Arm allows both.
 
+**The compiler's words have these barriers.** An atomic of ours is one of a few forms, listed in `lemmas/Fenced.antt`: one of the proved
+encoder and two of the optimizer. Each is a copy of what is expected, CASAL, a comparison, B.EQ and `DMB ISHLD`. A call of `munmap` is
+`DMB ISH; BL; DMB ISH`. In a program where each CASAL stands in such a form, the three conditions of `HasEvents` about barriers hold in every
+run (`is_fenced`, `is_fenced_before`, `is_fenced_after`). `Compiled` has a program with both, whose every run qualifies.
+`../theorems/lemmas/Formed.antt` shows the first part of every program that the proved encoder writes (`has_barriers`), one instruction at
+a time. Still asked for, not shown of a compiled program:
+- that a thread never reaches a jump's distance, which is data and could look like a CASAL,
+- that no jump leads in between a form's words (`ComesFrom`),
+- that the runtime's call of `munmap` has its form, and that the optimizer's code consists of the forms,
+- that the drawing has a CASAL's store just where the model stores (`StoresAsSaid`).
+
+The older encoder, which `--compact` and the optimizers still use in places, has another form: it moves the result before B.EQ. The barrier is
+there, but nothing is proved about it.
+
 **Two things that Arm doesn't promise,** which an earlier version of `IsKept` said:
 - a load that finds its own thread's store isn't ordered after what that store needed, if it needed it for a branch or a choice,
 - an STLR doesn't order what is before it with what is after it.
@@ -200,7 +214,7 @@ are of aligned words.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 137 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 150 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with
