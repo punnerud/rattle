@@ -69,7 +69,7 @@ wrong = {
     "a return address a word early": (LX, "0x100000F0", "0x100000D0", "calls"),
     "_exit kept where main may write": (LX, "0xF840020D", "0xF840020B", "reads_leave"),
     "a stack limit a page higher": (LX, "0xD2820211", "0xD2840211", "sets_stack"),
-    "SP that isn't put back": (LX, "0x9100019F", "0xD503201F", "leaves"),
+    "a start that writes SP after main": (LX, "0xD503201F,  -- NOP", "0x9100019F,  -- NOP", "leaves"),
     "a jump to X12": (LX, "0xD61F01A0,", "0xD61F0180,", "leaves"),
     "a stack that isn't at 16": (LG, "top = room + 61432", "top = room + 61440", "is_entry"),
     "a status in X1": (LG, "now.registers.x 0 % 256", "now.registers.x 1 % 256", "has_ended"),
@@ -194,7 +194,6 @@ wrong |= {
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
     "a new thread without room": (S, "→ MayCall may_call child.sp", "→ MayCall may_call parent.sp", "keeps_good"),
     "a promise about the first thread only": (LC1, "is_good = is_good_first;", "is_good = (has_room_first, λ _ _ _. refl);", "starts"),
-    "no look at which words write SP": (LC1, "(never_writes : NeverWrites image)", "(never_writes : Unit {0})", "keeps_good"),
     "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),
     "read's import for write": (LC1, "has_import 3 24", "has_import 2 16", "imports"),
     "write without a routine": (LV2, "→ HasRoutine among (Runtime (named \"write\")) (moving_code loads_write)", "→ Unit {0}", "by_writing"),
@@ -221,7 +220,6 @@ wrong |= {
     # Where libSystem's stacks are, and that SP stays there.
     "mmap that may give a living thread's stack": (TH, "          → now.mapped address ≡ false\n          → next.mapped address ≡ false\n", "          → now.mapped address ≡ false\n          → now.mapped address ≡ false\n", "after_step"),
     "a new stack in the pages that are closed": (TH, "→ next.mapped address || next.leaving address ≡ false", "→ next.mapped address ≡ false", "after_step"),
-    "words that write SP": (PR, "    → writes_sp i ≡ false\n", "    → writes_sp i ≡ writes_sp i\n", "step_keeps_sp"),
     "a byte more than 64 KiB below the first SP": (AP, "    → below ≤ 65536\n", "    → below ≤ 65537\n", "main_stack_is_apart"),
     "a run whose mmap gives the child's stack": (AW, "given = 2 ^ 32", "given = child_sp", "runs_apart"),
     # One kernel for all that is taken of macOS.
@@ -257,6 +255,10 @@ wrong |= {
     "an address that is put in SP": ("lemmas/Loose.antt", "(ltb (word % 32) 31 &&", "(ltb (word % 32) 32 &&", "low_leaves"),
     "a word that is filled in twice": ("lemmas/Loose.antt", " && not (is_touched at rest))", " && not (is_touched at []))", "edits_leave"),
     "a branch field in any word": ("lemmas/Loose.antt", "is_right branch word = eqb (word / 2 ^ 26) 5 || eqb (word / 2 ^ 26) 37", "is_right branch _ = true", "branch_leaves"),
+}
+W2 = "lemmas/ThreadedWhole.antt"
+wrong |= {
+    "a threaded program that ends with 41": (W2, "      → code ≡ 42\n", "      → code ≡ 41\n", "threaded_ends_with_42"),
 }
 controls = {"a comment in the writer": (C, "// Only the sixth", "// Just the sixth"), "a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits"]; rings = ["finds_one"]

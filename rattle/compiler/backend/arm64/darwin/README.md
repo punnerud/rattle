@@ -58,7 +58,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Reading.antt` | Safety, step by step, of a `main` that loops, calls and loads from a static | proved |
 | `lemmas/Table.antt`, `TableCode.antt` | A `main` with a loop over a static table and a call, that it's safe, and its code | proved |
 | `lemmas/Tabled.antt` | What is common to the linked programs of the next two rows, for any such `main` | proved |
-| `lemmas/Joined.antt`, `ThreadedWhole.antt` | The six routines linked beside any such program, and `threaded_program_follows` and `threaded_program_runs` | proved |
+| `lemmas/Joined.antt`, `ThreadedWhole.antt` | The six routines linked beside any such program, and `threaded_program_follows`, `threaded_program_runs` and `threaded_ends_with_42` | proved |
 | `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `program_follows`. `table_program_runs`: it has a file and a process | proved |
 | `lemmas/Speaking.antt` | Safety, step by step, of a `main` that makes system calls, whatever they answer | proved |
 | `lemmas/Saying.antt`, `SayingCode.antt` | A `main` that writes a static and exits, that it's safe, and its code | proved |
@@ -99,7 +99,7 @@ returned in X0.
 - From the entry point the code runs to `main`, under the rights that macOS gave (`runs`).
 - From there it does what MIR does, until MIR's `main` returns (`main_runs`, field `follows`).
 - If that returns the `u8` n, the code runs on to `_exit`, and the service that is due there ends the process with
-  status n (field `ends`).
+  status n (field `ends`), if SP is where `main` found it.
 - Memory then has all that MIR takes from the image: constants, with their pointers, and settings (`has_image`).
 - Such a return and such a kernel exist, so the last point isn't about nothing (`has_an_end`). That takes one thing
   more: that `dyld` gives each function of libSystem an address of its own (`AreDistinct`).
@@ -108,8 +108,13 @@ returned in X0.
 
 - `sum_is_correct`: it keeps the contract that it returns 55 and calls nothing outside the program.
 - `sum_ends_with_55`: from `main`'s first instruction, the simulation takes finitely many moves to a point from which
-  the code runs on to the service that ends the process with status 55.
+  the code runs on to the service that ends the process with status 55, if SP is where `main` found it.
 - `sum_is_promised`: whatever contract without inputs is proved of it, 55 is a status that the contract allows.
+
+**Why these two take something of SP.** They follow one thread's code beside MIR, and there a call of the runtime may return
+with any SP. The start code used to put SP back after `main`, but no instruction that a proof runs may write SP now. The
+theorem about threads has SP at every step, so `threaded_ends_with_42` below says what status the process of a program ends
+with and takes nothing of SP. It is the one to quote for that.
 
 `sum_ends_with_55` has one way out: a call may find that the stack is full, and then the process stops with a trap. MIR
 allows that for any call, so no proof about MIR excludes it. The theorem is also about MIR and the code side by side,
@@ -143,18 +148,16 @@ Such a program needs one premise more, `HasThreads`: what macOS promises of the 
   looks it up in a table of its own (`LastError.antt`), which is the one of `std`. A number that isn't in it is told as
   `EIO`, as `std` does. macOS may fail with any number in the model, as it does. What changes is only how the result shows
   in MIR's trace (`as_told` in `specs/Told.antt`), so two of macOS's errors that Linux has as one are told as one.
-- **`NeverWrites` is a premise**: no word of the linked code writes SP. Then SP stays where `dyld` put it, and every
-  routine finds it so (`Promise.antt`, `Kept.antt`). `code_leaves_sp` (`Scanned.antt`) checks it, given where the linker
-  put things. `loose_code_leaves_sp` (`Loose.antt`) gives it from each item's own code, before it's linked. The linker
-  fills in distances, and one of less than 32 MiB is no instruction (`Distance.antt`). So this way asks for an image of at
-  most 32 MiB, which the program of `TableWhole.antt` meets. **That bound is the method's, not the example's**: past it, a
-  distance may be the word of an instruction, which nothing runs but which `NeverWrites` counts too. `program_follows`
-  itself has no such bound, and `code_leaves_sp` can still check a larger image once it's linked. **But every program that
-  `rattle` builds has 256 MiB of tables** unless it is told otherwise. So the programs here that call macOS or start threads
-  have one page of tables, and no theorem yet meets `NeverWrites` for an ordinary program. With 256 MiB, the start code's
-  distance to `LocalsEnd` is the word of an `ADR` where all but the tables is less than 16 MiB, and that is harmless. Past
-  that it may be an `ADD` to SP, and then `NeverWrites` is false of the program. That needs a `NeverWrites` that leaves such
-  words out, or `ADRP` and `ADD` in place of them.
+- **SP stays where `dyld` put it, and that is no premise about the program.** To run an instruction takes that it doesn't
+  write SP (`KeepsSp`, a part of `MayRun` in `../processor/specs/Chip.antt`). The proof of each step gives it, and the theorem
+  shows that each instruction a thread runs may run, so every routine finds SP as it was (`step_keeps_sp` in `Promise.antt`,
+  `Kept.antt`). Nothing is asked of a word that no thread runs, such as a distance in the code. So it doesn't matter how
+  large the program or its tables are, or that a distance is the same number as an instruction that writes SP.
+  **Outside, until there is a rule for moving SP and putting it back**: the routines that do so. They are the one that
+  calls C with arguments on the stack, the ones that C calls (callbacks and a library's functions), and `enter` of a thread
+  that runs on a stack of its own. A program that is linked with one and runs it has no proof here.
+- The programs here that call macOS or start threads still have one page of tables. `rattle` gives a program 256 MiB unless
+  it is told otherwise, as the first small one here has.
 - **`gives_room` is a premise**: libSystem's functions have the room that they need where SP is a multiple of 16 with
   64 KiB of the process's stack below it. `IsLoaded` says that `dyld` leaves SP so, and `has_room_first` uses it.
 - **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to
@@ -171,16 +174,18 @@ Such a program needs one premise more, `HasThreads`: what macOS promises of the 
 table in a loop that calls `add`, and returns 42. It makes no system call.
 
 - `table_program_follows` is about any file that `write` makes of it, any process that loads it and any kernel with
-  `IsDarwin`. `suits_there` gives `Suits`, and `is_safe` gives `IsSafe` and
-  `leaves_sp_alone` gives `NeverWrites`.
+  `IsDarwin`. `suits_there` gives `Suits`, and `is_safe` gives `IsSafe`.
 - `table_program_runs` names a file, a process and a kernel, and has no premise.
-- The status 42 isn't stated of the process. `tests/programs.py` runs the file and sees it.
+- The status 42 is stated for the same `main` linked with the six routines, below. `tests/programs.py` runs the file and
+  sees it.
 
 `ThreadedWhole.antt` is the third program linked with the six routines for threads and pages (`Joined.antt`).
 
 - `threaded_program_follows` takes any kernel with both `IsDarwin` and `HasThreads`.
 - `threaded_program_runs` names a file, a process and a kernel (`ThreadSystem.antt`), and has no premise. So the premises
   don't contradict each other. Its `main` calls none of the six, so it says nothing of a thread that starts.
+- `threaded_ends_with_42`: whatever steps the process and the kernel take, if it has ended with a status, that is 42. It has
+  no premise about SP. **It doesn't say that the process gets to its end**: it may run out of stack, as the source allows.
 
 `Saying.antt` has a fourth, which does make them: `write(1, &TABLE, 3)`, then `exit_group(42)`. `saying_program_follows` and
 `saying_program_runs` (`SayingWhole.antt`) say the same of it as the two above, and the second has no premise either. Its
@@ -257,9 +262,6 @@ for a program that has them. What that takes for granted:
   each function needs at most a number of bytes below SP, 64 KiB or less (`has_numbers`). That SP has this room at each
   routine is no longer taken for granted: threads keep it (`Promise.antt`), and the theorem about
   threads that do is carried over to the plain process (`Lifting.antt`).
-- **No word of the code writes SP** (`NeverWrites`), which a check of the linked program shows (`Scanned.antt`). It is
-  for programs without C. The check of an unlinked item (`Loose.antt`) takes distances, `ADRP` with `ADD`, and `B` and `BL`,
-  as many as there are. It refuses any other field, and a word that is filled in twice.
 - **Where libSystem's stacks are** (`KeepsStacks`): `pthread_create` gives a new thread a stack where the program has
   nothing mapped, and `mmap` gives none of it away while the thread lives. This is asked of each step of the run that macOS
   makes. Of every step that the model allows it would be false, since the model's `mmap` may give any free pages

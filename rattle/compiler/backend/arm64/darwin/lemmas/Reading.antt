@@ -7,7 +7,9 @@
 -- read is shown beside the step that makes it.
 
 from Prim.Native.Nat use Fin, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from RattleBehavior.Behavior use Shows, Status, exited, has_aborted, has_returned
+use RattleBehavior.Behavior
+from RattleBehavior.Behavior use
+    Shows, Status, exited, has_aborted, has_exited, has_returned, is_deadlocked, status_for
 from RattleDenotation.Operations use
     Call, Invocation, Op, Request, RequestAnswer, for_frame, on_world, plain, reserve
 from RattleDenotation.Platform use Event, calls_in
@@ -17,7 +19,9 @@ from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Bytes, range
 from RattleLanguage.MemoryOp use find_static, load
 from RattleLanguage.Options use all, any, bind
-from RattleLanguage.Syntax use FunctionId, StaticId, u8
+from RattleLanguage.Syntax use
+    AbortKind, FunctionId, StaticId, heap_overflow, stack_overflow, table_overflow, type_overflow, u8,
+    user_abort
 from RattleLanguage.Target use Target
 from RattleLanguage.Value use BlockId, Pointer, Value, int
 from RattleMachine.History use Access, History, View, record_access, sees_conflicts
@@ -378,3 +382,48 @@ mod _ (program : Program) (memory : Memory) (code : ℕ)
       after_steps taken
         (record { has_memory = refl; no_sleepers = refl; has_seen = sees_none history is_new },
           steps, reads))
+
+  -- ## The status
+
+  no_status_of : (kind : AbortKind) (other : ℕ) → status_for kind ≡ exited other → ⊥
+  no_status_of user_abort _ never = absurd (cc only never)
+  no_status_of stack_overflow _ never = absurd (cc only never)
+  no_status_of heap_overflow _ never = absurd (cc only never)
+  no_status_of type_overflow _ never = absurd (cc only never)
+  no_status_of table_overflow _ never = absurd (cc only never)
+
+  -- It can show one status that a process ends with by itself, and that is what `main` returns.
+  only_one : {after : State} {status : Status} {shown : List Event} (other : ℕ)
+      → Invariant after
+      → Shows after status shown
+      → status ≡ exited other
+      → other ≡ code
+  only_one _ _ Behavior.is_running never = absurd (cc only never)
+  only_one _ _ (is_deadlocked _) never = absurd (cc only never)
+  only_one other _ (has_aborted {kind}) never = absurd (no_status_of kind other never)
+  only_one _ same has_returned is = cc only (same, is)
+  only_one _ never (has_exited _ _ _ _) _ = absurd never
+
+  -- So it is at any time of a run, whether that run ends or not.
+  pub ends_only_with :
+      (steps : ℕ) (main : FunctionId) (history : History) (state : (time : ℕ) → State)
+      → ((time : ℕ) → Step program (state time) (state (suc time)))
+      → history.accesses ≡ []
+      → There steps (new_thread (main_call main))
+      → running
+          [ new_thread (main_call main) ]
+          (record { memory = memory; history = history; sleepers = []; trace = [] })
+        ≡ state 0
+      → (time other : ℕ) {status : Status} {shown : List Event}
+      → Shows (state time) status shown
+      → status ≡ exited other
+      → other ≡ code
+  ends_only_with steps main history state each is_new reads is_start time other =
+      only_one other (at_time time)
+    where
+      at_time : (time : ℕ) → Invariant (state time)
+      at_time zero =
+          subst Invariant is_start
+            (record { has_memory = refl; no_sleepers = refl; has_seen = sees_none history is_new },
+              steps, reads)
+      at_time (suc time) = after_step (each time) (at_time time)
