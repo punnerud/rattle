@@ -1,5 +1,11 @@
 # M7.4 · Synchronization through atomic read-modify-write operations
 
+**Replaced by [`compiler/backend/arm64/order`](../../../compiler/backend/arm64/order/README.md).** This model takes as given that an acquire
+receives what a release had seen. There it follows from Arm's rules.
+What stays only here is `correspondence`, that a run of 32-bit
+increments gives the values that the byte model has, and the native
+test of a relay through two flags. M7-arm-ob still imports this folder.
+
 Run from this directory with AnTT. On Apple Silicon the second command
 adds an instruction check and a two-producer test with Apple Clang.
 

@@ -2,15 +2,16 @@
 
 -- Running a sequence of words, and what is known between two of them.
 
-from Arm64.Decode use Instr, decode
-from Arm64.Execute use access_of, execute, holds, is_defined, is_predictable, runs, uses_stack
+from Arm64.Decode use Instr, casal, decode
+from Arm64.Execute use execute, holds, is_defined, is_predictable, runs, uses_stack
 from Arm64.State use Registers, reg, with_pc, with_reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_processor.specs.Chip use
-    HasWord, IsNext, arm64_chip, cpu_of, is_ordinary, machine_of, wanted, writes_sp
+    HasWord, IsFollowed, IsNext, MayAccess, arm64_chip, cpu_of, is_exchange, is_ordinary, machine_of,
+    writes_sp
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use number-lt
 from Rattle.assembler.specs.Encoding use code_bytes, condition_code, number, xmm_number
-from Rattle.assembler.specs.Follows use Allows, HasCode, Runs, Shows, advances
+from Rattle.assembler.specs.Follows use HasCode, Runs, Shows, advances
 from Rattle.assembler.specs.Lemmas.Appends use split_text
 from Rattle.assembler.specs.Lemmas.Running use register_number-injective
 from Rattle.assembler.specs.Loaded use HasText, Linked
@@ -123,15 +124,16 @@ mod _ {image : Image} {rights : Rights} {now : Cpu Registers} {i : Instr} {word 
       same ∙ ap (λ it. cpu_of (execute it (machine_of now))) same_instr
 
   pub may_run_there :
-      Allows rights (wanted (access_of i now.registers)) → arm64_chip.MayRun image rights now
-  may_run_there allowed = (i, record { leaves = leaves }, (is_next, allowed))
+      IsFollowed image now.registers i → MayAccess rights i now.registers → arm64_chip.MayRun image rights now
+  may_run_there follows allowed = (i, record { leaves = leaves }, (is_next, follows, allowed))
 
   -- The first step of a few.
   pub first_step_there : {Then : Cpu Registers → Type 0}
-      → Allows rights (wanted (access_of i now.registers))
+      → IsFollowed image now.registers i
+      → MayAccess rights i now.registers
       → Runs arm64_chip image rights Then (cpu_of (execute i (machine_of now)))
       → Goes image rights Then now
-  first_step_there {Then} allowed rest = (may_run_there allowed, λ after went.
+  first_step_there {Then} follows allowed rest = (may_run_there follows allowed, λ after went.
       subst⁻¹ (Runs arm64_chip image rights Then) (goes_one_way_there after went) rest)
 
 any_stack : (is_defined uses is_aligned : Bool)
@@ -144,18 +146,30 @@ any_stack false _ _ never = absurd (cc only never)
 pub no_stack : (n : ℕ) → n < 31 → not (eqb n 31) ≡ true
 no_stack n is_general = grind_qf only is_general
 
-both : (writes can : Bool) → not writes && can ≡ true → (writes ≡ false) × (can ≡ true)
-both false true _ = (refl, refl)
-both false false never = absurd (cc only never)
-both true _ never = absurd (cc only never)
+split : (writes other can : Bool) → not writes && not other && can ≡ true
+    → (writes ≡ false) × (other ≡ false) × (can ≡ true)
+split false false true _ = (refl, refl, refl)
+split false false false never = absurd (cc only never)
+split false true _ never = absurd (cc only never)
+split true _ _ never = absurd (cc only never)
 
-pub runs_anywhere : (i : Instr) (registers : Registers) → is_ordinary i ≡ true → runs i registers ≡ true
-runs_anywhere i registers can =
-    any_stack (is_defined i) (uses_stack i) (eqb (registers.sp % 16) 0)
-      (both (writes_sp i) (is_predictable i) can).1
+mod _ (i : Instr) (can : is_ordinary i ≡ true) where
+  parts : (writes_sp i ≡ false) × (is_exchange i ≡ false) × (is_predictable i ≡ true)
+  parts = split (writes_sp i) (is_exchange i) (is_predictable i) can
 
-pub leaves_stack : (i : Instr) → is_ordinary i ≡ true → writes_sp i ≡ false
-leaves_stack i can = (both (writes_sp i) (is_predictable i) can).0
+  pub leaves_stack : writes_sp i ≡ false
+  leaves_stack = parts.0
+
+  pub runs_anywhere : (registers : Registers) → runs i registers ≡ true
+  runs_anywhere registers = any_stack (is_defined i) (uses_stack i) (eqb (registers.sp % 16) 0) parts.2
+
+-- All but a CASAL.
+follows_none : {image : Image} {registers : Registers} (i : Instr) → is_exchange i ≡ false → IsFollowed image registers i
+follows_none (casal _ _ _ _) never = absurd (cc only never)
+follows_none _ _ = tt
+
+pub asks_nothing : {image : Image} {registers : Registers} (i : Instr) → is_ordinary i ≡ true → IsFollowed image registers i
+asks_nothing {image} {registers} i can = follows_none {image = image} {registers = registers} i (parts i can).1
 
 mod _ {image : Image} {rights : Rights} {now : Cpu Registers} {i : Instr} {word : ℕ}
     (has_word : HasWord image now.registers.pc word) (is_aligned : now.registers.pc % 4 ≡ 0)
@@ -163,19 +177,19 @@ mod _ {image : Image} {rights : Rights} {now : Cpu Registers} {i : Instr} {word 
   pub goes_one_way : (after : Cpu Registers)
       → arm64_chip.Step image rights now after
       → after ≡ cpu_of (execute i (machine_of now))
-  goes_one_way = goes_one_way_there {rights = rights} {now = now} has_word is_aligned means (runs_anywhere i now.registers can_predict) (leaves_stack i can_predict)
+  goes_one_way = goes_one_way_there {rights = rights} {now = now} has_word is_aligned means (runs_anywhere i can_predict now.registers) (leaves_stack i can_predict)
 
   pub may_run :
-      Allows rights (wanted (access_of i now.registers)) → arm64_chip.MayRun image rights now
-  may_run = may_run_there {now = now} has_word is_aligned means (runs_anywhere i now.registers can_predict) (leaves_stack i can_predict)
+      MayAccess rights i now.registers → arm64_chip.MayRun image rights now
+  may_run = may_run_there {now = now} has_word is_aligned means (runs_anywhere i can_predict now.registers) (leaves_stack i can_predict) (asks_nothing {registers = now.registers} i can_predict)
 
   -- The first step of a few.
   pub first_step : {Then : Cpu Registers → Type 0}
-      → Allows rights (wanted (access_of i now.registers))
+      → MayAccess rights i now.registers
       → Runs arm64_chip image rights Then (cpu_of (execute i (machine_of now)))
       → Goes image rights Then now
   first_step allowed rest =
-      first_step_there has_word is_aligned means (runs_anywhere i now.registers can_predict) (leaves_stack i can_predict) allowed rest
+      first_step_there has_word is_aligned means (runs_anywhere i can_predict now.registers) (leaves_stack i can_predict) (asks_nothing {registers = now.registers} i can_predict) allowed rest
 
 -- ## Between steps
 

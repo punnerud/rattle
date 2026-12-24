@@ -124,19 +124,21 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   for anything (`lemmas/Coded.antt`).
 - Atomic loads and stores of 8 to 64 bits, `LDAR` and `STLR`, and atomic swaps and additions of 32 and 64 bits, `SWPAL` and
   `LDADDAL`. X16 takes the address first. An addition leaves no flag. And `pause`, as `YIELD`.
-- Compare-exchange of 32 and 64 bits, in six words after the address: `CASAL` with the expected number in X17, `CMP`, `B.EQ`, and
-  where the exchange isn't made `DMB ISHLD` and a move to X0. X86-64 leaves RAX whole where it is made, so X0 isn't `CASAL`'s own.
+- Compare-exchange of 32 and 64 bits, in six words after the address: `CASAL` with the expected number in X17, `DMB ISHLD`, `CMP`, `B.EQ`, and
+  where the exchange isn't made a move to X0. X86-64 leaves RAX whole where it is made, so X0 isn't `CASAL`'s own.
 - `push` and `pop` of a register, through X16, so that X4 may be the register.
 - `ud2`, as `UDF #0`. `exec` gives it no result, so any word would do for that. `is_no_instruction` proves that the
   processor's model has no step from this one.
-- `ret`, and jumps and calls to an address in a register. A call pushes the return address, as `exec` has it, so it isn't `BLR`.
+- `ret`, and jumps and calls to an address in a register. A call pushes the return address, as `exec` has it, and then
+  goes with `BLR`. `ret` is `RET X16`, after the pop, so the processor predicts where each return goes.
 - Jumps and branches to a label of the same function, with all 16 conditions: `specs/Branches.antt`. A branch takes one word
   and reaches 1 MB, or two and reaches as far as a jump, 128 MB. A longer way is refused.
 - Calls, jumps and branches to a symbol, and its address in a register: `specs/Symbols.antt`. They take the baseline's
-  words, 5 or 6. The last holds how far the symbol is from the line's end, and the code loads it, so it relies on code
-  that may be read. The linker fills it in. `Relocated` asks for a relocation there and nowhere else, and
-  `lemmas/Linking.antt` of `o3_bytes` proves that linking changes only these words, each to the right distance. It
-  reaches 2 GB, with no stub.
+  words. A call has 3, and the last is a `BL`, which reaches 128 MB. The others have 5 or 6. There the last holds how far
+  the symbol is from the line's end, and the code loads it, so it relies on code that may be read. That reaches 2 GB. The
+  linker fills in the last word, and no stub is allowed. `Relocated` asks for a relocation there and nowhere else, and
+  `lemmas/Linking.antt` of `o3_bytes` proves that linking changes only these words, and to what they should be.
+  `--far-calls` means the baseline, so O3 has no longer call.
 - The address of a label or of the function's constants in a register, as one `ADR`. It reaches 1 MB. Further is refused.
   An entry of a jump table is how far its label is from the table, in 4 bytes, as on x86-64. The jump itself is a load, an
   addition and a jump through a register, which are above. The constants follow the code.
@@ -175,8 +177,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
 - **Memory order.** The processor's model runs one thread and doesn't say in which order other threads see accesses. So what is
   proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
-  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier also order memory as x86-64 does is argued by hand. A plain load
-  in the place of `LDAR`, or a `NOP` in the place of the barrier, would be refused only since the theorem names the word.
+  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier are ordered too is said in [`Ordered.antt`](lemmas/Ordered.antt), by the
+  rules in [`../order`](../order): the words give one acquire, release or swap. That the barrier is the word after each `CASAL` is asked by the processor's model.
   These five are all that `sync_words` has, and any other atomic form refuses its function. A new one needs a place in the
   memory model first. The order itself belongs to M7.4.
   A wrapper of a shared generic function reads the slot that says whether its table is filled with `LDAR` too. `to_mid`'s
@@ -198,7 +200,7 @@ refused only because a lemma still spells the old word, which shows nothing. Our
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the
 flags and which way each branch goes with C's answers. `runs/memory.rt` and
 `runs/memory.py` do the same for loads, stores, addresses and arithmetic with memory, and `runs/symbols.rt` and
-`runs/symbols.py` for lines that name a symbol, with the distance filled in by the assembler.
+`runs/symbols.py` for lines that name a symbol, with the last word filled in by the assembler.
 
 `lemmas/Stepping.antt` is after `performs/lemmas/Stepping.antt` of
 [roscopeco/rattle](https://github.com/roscopeco/rattle), commit `da0d20e225849c26dda5ea91d905639adae91786`, Apache-2.0. The

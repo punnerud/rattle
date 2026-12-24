@@ -1,0 +1,414 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A thread on ARM64 that is given the same by all that a store needs comes to that store by the same words, touches the same on
+-- the way, and stores the same. So the `settled` of `Weak` is `acts_alike` of `Needs`, for the accesses of `OnArm64`.
+--
+-- `acts_alike` is about two runs of the same words. Here the second run follows the words of the first, wherever its own
+-- counter goes. Since the store needs what decides the way to it, the counters turn out to be the same.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Arm64.Decode use
+    casal, ldaddal, ldr, ldrsw_literal, ldur_q, richer, str, stur_q, swpal
+from Arm64.Execute use Access, reads, updates, writes
+from Arm64.Richer use load, load_acquire, load_signed, load_signed_32, moves, moves_vector, pair, pair_vector, store, store_release
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Calls use
+    Op, Sizes, accesses_of, answer, carries_out, chip, clears, gives, only_returns, op_of, pages, sets, macos, tiny, spoils, table_at, table_size, takes
+from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, agrees, size_in, stores_at
+from Rattle.arm64_order.specs.Lemmas.Needs use
+    Apart, IsRight, Needs, Run, Spot, acts_alike, agree_by_spot, by_address, by_size, carry, counter, in_part, in_spot, negative, overflow, q, same_in, stack,
+    stored_at, x, zeroed, zeros
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_kernels
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, does_load, found, both_true, found_value, not_both, not_twice, remakes, state, state_first, state_next, touches, updates as updates_it
+from Rattle.arm64_order.specs.Lemmas.Threads use History
+from native.Bool use eqb
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use Option, none, some
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- An instruction's access is at one place, so that decides all of it.
+abbrev address_of_it : Op → Registers → ℕ
+address_of_it i s = elim (accesses_of i s) [
+  | none ↦ 0
+  | some (reads a _) ↦ a
+  | some (writes a _) ↦ a
+  | some (updates a _) ↦ a
+]
+
+abbrev size_of_it : Op → Registers → ℕ
+size_of_it i s = elim (accesses_of i s) [
+  | none ↦ 0
+  | some (reads _ n) ↦ n
+  | some (writes _ n) ↦ n
+  | some (updates _ n) ↦ n
+]
+
+-- One that touches the table isn't at the same place as one that touches nothing.
+table_same : (its : Sizes) (i : Op) (one other : Bool) → is_kernels i ≡ true
+    → elim (cond one none (some (updates (table_at its) (table_size its)))) [ | none ↦ 0 | some (reads a _) ↦ a | some (writes a _) ↦ a | some (updates a _) ↦ a ]
+      ≡ elim (cond other none (some (updates (table_at its) (table_size its)))) [ | none ↦ 0 | some (reads a _) ↦ a | some (writes a _) ↦ a | some (updates a _) ↦ a ]
+    → in_kind i (cond one none (some (updates (table_at its) (table_size its)))) ≡ in_kind i (cond other none (some (updates (table_at its) (table_size its))))
+table_same _ _ true true _ _ = refl
+table_same _ _ false false _ _ = refl
+table_same macos _ true false _ wrong = absurd (omega only wrong)
+table_same tiny _ true false _ wrong = absurd (omega only wrong)
+table_same macos _ false true _ wrong = absurd (omega only wrong)
+table_same tiny _ false true _ wrong = absurd (omega only wrong)
+
+table_same_if : (its : Sizes) (i : Op) (one other : Bool) → is_kernels i ≡ true
+    → elim (cond one (some (updates (table_at its) (table_size its))) none) [ | none ↦ 0 | some (reads a _) ↦ a | some (writes a _) ↦ a | some (updates a _) ↦ a ]
+      ≡ elim (cond other (some (updates (table_at its) (table_size its))) none) [ | none ↦ 0 | some (reads a _) ↦ a | some (writes a _) ↦ a | some (updates a _) ↦ a ]
+    → in_kind i (cond one (some (updates (table_at its) (table_size its))) none) ≡ in_kind i (cond other (some (updates (table_at its) (table_size its))) none)
+table_same_if _ _ true true _ _ = refl
+table_same_if _ _ false false _ _ = refl
+table_same_if macos _ true false _ wrong = absurd (omega only wrong)
+table_same_if tiny _ true false _ wrong = absurd (omega only wrong)
+table_same_if macos _ false true _ wrong = absurd (omega only wrong)
+table_same_if tiny _ false true _ wrong = absurd (omega only wrong)
+
+same_access : (i : Op) (s u : Registers) → address_of_it i s ≡ address_of_it i u → size_of_it i s ≡ size_of_it i u → does (some i) s ≡ does (some i) u
+same_access (chip (ldr _ _ _ _ _)) s u it _ = rw it refl
+same_access (chip (str _ _ _ _ _)) s u it _ = rw it refl
+same_access (chip (ldur_q _ _ _)) s u it _ = rw it refl
+same_access (chip (stur_q _ _ _)) s u it _ = rw it refl
+same_access (chip (swpal _ _ _ _)) s u it _ = rw it refl
+same_access (chip (ldaddal _ _ _ _)) s u it _ = rw it refl
+same_access (chip (casal _ _ _ _)) s u it _ = rw it refl
+same_access (chip (ldrsw_literal _ _)) s u it _ = rw it refl
+same_access (chip (richer (moves store _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (moves load _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (moves load_signed _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (moves load_signed_32 _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (moves_vector true _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (moves_vector false _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (load_acquire _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (store_release _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (pair true _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (pair false _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (pair_vector true _ _ _))) s u it _ = rw it refl
+same_access (chip (richer (pair_vector false _ _ _))) s u it _ = rw it refl
+same_access (pages its takes) s u it _ = table_same its (pages its takes) (eqb (answer s 0) 0) (eqb (answer u 0) 0) refl it
+same_access (pages _ clears) s u it size = rw (it, size) refl
+same_access (pages _ spoils) s u it size = rw (it, size) refl
+same_access (pages its gives) s u it _ = table_same_if its (pages its gives) (eqb (answer s 0) 0) (eqb (answer u 0) 0) refl it
+same_access only_returns _ _ _ _ = refl
+same_access (chip _) _ _ _ _ = refl
+
+pub same_does : (word : ℕ) (s u : Registers) → address_in word zeros s ≡ address_in word zeros u → size_in word zeros s ≡ size_in word zeros u
+    → does (op_of word) s ≡ does (op_of word) u
+same_does word s u = go (op_of word)
+  where
+    go : (i : Option Op)
+        → elim i [ | none ↦ 0 | some i ↦ address_of_it i s ] ≡ elim i [ | none ↦ 0 | some i ↦ address_of_it i u ]
+        → elim i [ | none ↦ 0 | some i ↦ size_of_it i s ] ≡ elim i [ | none ↦ 0 | some i ↦ size_of_it i u ]
+        → does i s ≡ does i u
+    go none _ _ = refl
+    go (some i) it size = same_access i s u it size
+
+abbrev holds : {A : Type 0} → Dec A → Bool
+holds (yes _) = true
+holds (no _) = false
+
+-- A byte that the access touches lies so far into what the word touches.
+abbrev pub Far : (word offset part a : ℕ) → Registers → Type 0
+Far word offset part a s =
+    (far : ℕ) × (offset ≤ far) × (far < offset + part) × (a ≡ address_in word zeros s + far)
+
+how_far : (word limit offset part a : ℕ) (s : Registers) → in_part word limit offset part s a ≡ true → Far word offset part a s
+how_far word limit offset part a s = by_word (op_of word)
+  where
+    At : ℕ → Type 0
+    At address = (far : ℕ) × (offset ≤ far) × (far < offset + part) × (a ≡ address + far)
+
+    is_at : (address size : ℕ) → touches limit (updates_it address size) offset part a ≡ true → At address
+    is_at address size it =
+        let from : address + offset ≤ a = grind_qf only it in
+        let to : a < address + offset + part = grind_qf only it in
+        (a - address, omega only from, omega only (from, to), omega only from)
+
+    by_access : (i : Op) (it : Option Access) → touches limit (in_kind i it) offset part a ≡ true
+        → At (elim it [ | none ↦ 0 | some (reads a _) ↦ a | some (writes a _) ↦ a | some (updates a _) ↦ a ])
+    by_access _ none wrong = grind only wrong
+    by_access _ (some (reads address size)) it = is_at address size it
+    by_access _ (some (writes address size)) it = is_at address size it
+    by_access i (some (updates address size)) it = by_kernel (is_kernels i) it
+      where
+        by_kernel : (b : Bool) → touches limit (cond b (remakes address size) (updates_it address size)) offset part a ≡ true → At address
+        by_kernel true here = is_at address size here
+        by_kernel false here = is_at address size here
+
+    by_word : (i : Option Op) → touches limit (does i s) offset part a ≡ true
+        → At (elim i [
+            | none ↦ 0
+            | some i ↦ elim (accesses_of i s) [
+              | none ↦ 0
+              | some (reads a _) ↦ a
+              | some (writes a _) ↦ a
+              | some (updates a _) ↦ a
+            ]
+          ])
+    by_word none wrong = grind only wrong
+    by_word (some i) it = by_access i (accesses_of i s) it
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (t : ℕ) (gave other : History)
+    (keeps : (store load : ℕ) → Type 0) where
+  abbrev pub at : (step : ℕ) → History → Registers
+  at step now = state (arm64 word_at) start parts t step now
+
+  -- The words that it ran.
+  abbrev pub word : (step : ℕ) → ℕ
+  word step = word_at (at step gave).pc
+
+  abbrev pub given : (step : ℕ) → Registers → History → (address : ℕ) → ℕ
+  given step s now =
+      found (arm64 word_at) start parts t (parts.first t step) (parts.first t (suc step) - parts.first t step) (does (op_of (word step)) s) now
+
+  follows : (step : ℕ) → Registers
+  follows zero = start t
+  follows (suc step) = (after (op_of (word step)) (follows step) (given step (follows step) other)).registers
+
+  as_left : (i : Option Op) (s : Registers) (bytes : ℕ → ℕ) (spot : Spot)
+      → in_spot spot (after i s bytes).registers
+        ≡ elim i [ | none ↦ 0 | some i ↦ in_spot spot (carries_out i (record { registers = s; bytes = bytes })).registers ]
+  as_left (some _) _ _ _ = refl
+  as_left none _ _ (x _) = refl
+  as_left none _ _ (q _) = refl
+  as_left none _ _ stack = refl
+  as_left none _ _ counter = refl
+  as_left none _ _ negative = refl
+  as_left none _ _ zeroed = refl
+  as_left none _ _ carry = refl
+  as_left none _ _ overflow = refl
+
+  one_run : Run parts t word keeps
+  one_run = record {
+    state = λ step. at step gave;
+    sees = λ step. given step (at step gave) gave;
+    steps = λ step spot.
+        ap (in_spot spot) (state_next (arm64 word_at) start parts t step gave)
+        ∙ as_left (op_of (word step)) (at step gave) (given step (at step gave) gave) spot;
+  }
+
+  other_run : Run parts t word keeps
+  unfolding follows
+  other_run = record {
+    state = follows;
+    sees = λ step. given step (follows step) other;
+    steps = λ step spot. as_left (op_of (word step)) (follows step) (given step (follows step) other) spot;
+  }
+
+  begins_alike : (spot : Spot) → in_spot spot (one_run.state 0) ≡ in_spot spot (other_run.state 0)
+  unfolding one_run other_run follows
+  begins_alike spot = ap (in_spot spot) (state_first (arm64 word_at) start parts t gave)
+
+  abbrev count : (step : ℕ) → ℕ
+  count step = parts.first t (suc step) - parts.first t step
+
+  -- Of one step's accesses, only one has the byte.
+  only_one : (d : Does) (one_of other_of a : ℕ) → parts.number t one_of ≡ parts.number t other_of
+      → touches parts.limit d (parts.offset t one_of) (parts.size t one_of) a ≡ true
+      → touches parts.limit d (parts.offset t other_of) (parts.size t other_of) a ≡ true → one_of ≡ other_of
+  only_one d one_of other_of a same first second =
+      elim (dec_lt one_of other_of) [
+        | yes less ↦ absurd (not_twice parts.limit d _ _ _ _ a (parts.apart t one_of other_of less same) first second)
+        | no not_less ↦ elim (dec_lt other_of one_of) [
+          | yes less ↦ absurd (not_twice parts.limit d _ _ _ _ a (parts.apart t other_of one_of less (sym same)) second first)
+          | no not_more ↦ omega only (not_less, not_more)
+        ]
+      ]
+
+  -- What the step finds in a byte is what the access gave that has it.
+  found_here : (d : Does) (now : History) (access a : ℕ)
+      → touches parts.limit d (parts.offset t access) (parts.size t access) a ≡ true
+      → found (arm64 word_at) start parts t (parts.first t (parts.number t access)) (count (parts.number t access)) d now a
+        ≡ cond (holds (dec_lt access (parts.first t (suc (parts.number t access)))) && does_load d) (now access a) 0
+  found_here d now access a has =
+      go (dec_lt access (parts.first t (suc (parts.number t access)))) (does_load d) refl
+    where
+      step : ℕ
+      step = parts.number t access
+
+      its : (piece : ℕ) → parts.first t (parts.number t access) ≤ piece
+          → piece < parts.first t (parts.number t access) + count (parts.number t access)
+          → does_load d && touches parts.limit d (parts.offset t piece) (parts.size t piece) a ≡ true
+          → (does_load d ≡ true) × (piece ≡ access)
+      its piece low high it =
+          let two = both_true (does_load d) (touches parts.limit d (parts.offset t piece) (parts.size t piece) a) it in
+          (two.0, only_one d piece access a (parts.is_in t (parts.number t access) piece low (omega only (low, high))) two.1 has)
+
+      go : (is_one : Dec (access < parts.first t (suc (parts.number t access)))) (is_load : Bool) → does_load d ≡ is_load
+          → found (arm64 word_at) start parts t (parts.first t (parts.number t access)) (count (parts.number t access)) d now a
+            ≡ cond (holds is_one && is_load) (now access a) 0
+      go (yes is_one) true is_load =
+          found_value (arm64 word_at) start parts t _ _ d now a (now access a)
+            (λ piece low high it. ap (λ p. now p a) (its piece low high it).1)
+            (inl (access, parts.is_begun t access, omega only (is_one, parts.is_begun t access), rw (is_load, has) refl))
+      go (yes _) false isn't =
+          found_value (arm64 word_at) start parts t _ _ d now a 0
+            (λ piece low high it. absurd (not_both (its piece low high it).0 isn't)) (inr refl)
+      go (no not_one) _ _ =
+          found_value (arm64 word_at) start parts t _ _ d now a 0
+            (λ piece low high it. absurd (not_one (omega only ((its piece low high it).1, low, high)))) (inr refl)
+
+  -- `last` is an access, and `same` says that both histories give the same for all that it needs.
+  mod _ (last : ℕ)
+      (same : (access a : ℕ) → access < parts.first t (suc (parts.number t access)) → parts.number t access < parts.number t last
+        → Needs parts t word keeps access last
+        → does_load (does (op_of (word (parts.number t access))) (at (parts.number t access) gave))
+            && touches parts.limit (does (op_of (word (parts.number t access))) (at (parts.number t access) gave))
+                (parts.offset t access) (parts.size t access) a ≡ true
+        → gave access a ≡ other access a) where
+    abbrev last_step : ℕ
+    last_step = parts.number t last
+
+    abbrev Right : (access : ℕ) → Type 0
+    Right = IsRight parts t word keeps one_run other_run begins_alike
+
+    abbrev Bare : (step : ℕ) → Type 0
+    Bare = Apart parts t word keeps one_run other_run begins_alike
+
+    abbrev Below : (step : ℕ) → Type 0
+    Below step =
+        ((access : ℕ) → parts.number t access < step → Needs parts t word keeps access last → Right access)
+        × ((before : ℕ) → before < step → Bare before)
+
+    touches_alike : (step : ℕ) → step ≤ last_step → Below step
+        → does (op_of (word step)) (at step gave) ≡ does (op_of (word step)) (follows step)
+    unfolding one_run other_run follows
+    touches_alike step low below =
+        same_does (word step) (at step gave) (follows step)
+          (agrees (address_in (word step) zeros) (at step gave) (follows step) λ place _ feels.
+            agree_by_spot place (at step gave) (follows step) λ from is_at.
+              same_in parts t word keeps one_run other_run begins_alike step from below.1 λ access less reaches.
+                below.0 access less
+                  (by_address zeros low reaches (subst⁻¹ (Feels (address_in (word step) zeros)) is_at feels)))
+          (agrees (size_in (word step) zeros) (at step gave) (follows step) λ place _ feels.
+            agree_by_spot place (at step gave) (follows step) λ from is_at.
+              same_in parts t word keeps one_run other_run begins_alike step from below.1 λ access less reaches.
+                below.0 access less
+                  (by_size zeros low reaches (subst⁻¹ (Feels (size_in (word step) zeros)) is_at feels)))
+
+    given_alike : (access : ℕ) → parts.number t access < last_step → Needs parts t word keeps access last
+        → Below (parts.number t access) → Right access
+    unfolding one_run other_run follows
+    given_alike access low needs below a has =
+        let step = parts.number t access in
+        let way = touches_alike step (omega only low) below in
+        let has_too = subst⁻¹ (λ d. touches parts.limit d (parts.offset t access) (parts.size t access) a ≡ true) way has in
+        found_here (does (op_of (word step)) (at step gave)) gave access a has_too
+        ∙ go (dec_lt access (parts.first t (suc step))) (does_load (does (op_of (word step)) (at step gave))) refl has_too
+        ∙ ap (λ d. cond (holds (dec_lt access (parts.first t (suc step))) && does_load d) (other access a) 0) way
+        ∙ sym (found_here (does (op_of (word step)) (follows step)) other access a has)
+      where
+        go : (is_one : Dec (access < parts.first t (suc (parts.number t access)))) (is_load : Bool)
+            → does_load (does (op_of (word (parts.number t access))) (at (parts.number t access) gave)) ≡ is_load
+            → touches parts.limit (does (op_of (word (parts.number t access))) (at (parts.number t access) gave))
+                (parts.offset t access) (parts.size t access) a ≡ true
+            → cond (holds is_one && does_load (does (op_of (word (parts.number t access))) (at (parts.number t access) gave))) (gave access a) 0
+              ≡ cond (holds is_one && does_load (does (op_of (word (parts.number t access))) (at (parts.number t access) gave))) (other access a) 0
+        go (no _) _ _ _ = refl
+        go (yes _) false isn't _ = rw isn't refl
+        go (yes is_one) true is_load has_it =
+            ap (λ v. cond (does_load (does (op_of (word (parts.number t access))) (at (parts.number t access) gave))) v 0)
+              (same access a is_one low needs (rw (is_load, has_it) refl))
+
+    -- What no access of the step has is 0 to both.
+    bare : (step : ℕ) → step ≤ last_step → Below step → Bare step
+    unfolding one_run other_run follows
+    bare step low below a none_has =
+        nothing (does (op_of (word step)) (at step gave)) gave
+          (λ access from to. subst⁻¹ (λ d. touches parts.limit d (parts.offset t access) (parts.size t access) a ≡ false)
+            (touches_alike step low below) (none_has access from to))
+        ∙ sym (nothing (does (op_of (word step)) (follows step)) other none_has)
+      where
+        nothing : (d : Does) (now : History)
+            → ((access : ℕ) → parts.first t step ≤ access → access < parts.first t (suc step)
+              → touches parts.limit d (parts.offset t access) (parts.size t access) a ≡ false)
+            → found (arm64 word_at) start parts t (parts.first t step) (count step) d now a ≡ 0
+        nothing d now isn't =
+            found_value (arm64 word_at) start parts t _ _ d now a 0
+              (λ piece from to it.
+                absurd (not_both (both_true (does_load d) _ it).1 (isn't piece from (omega only (from, to)))))
+              (inr refl)
+
+    right : (step : ℕ) → step ≤ last_step → Below step
+    right zero _ = ((λ _ less _. absurd (omega only less)), (λ _ less. absurd (omega only less)))
+    right (suc step) low =
+        let below = right step (omega only low) in
+        ((λ access less needs. elim (ℕ_discrete (parts.number t access) step) [
+            | yes is_it ↦ given_alike access (omega only (is_it, low)) needs (subst⁻¹ Below is_it below)
+            | no differs ↦ below.0 access (omega only (less, differs)) needs
+          ]),
+          (λ before less. elim (ℕ_discrete before step) [
+            | yes is_it ↦ subst⁻¹ Bare is_it (bare step (omega only low) below)
+            | no differs ↦ below.1 before (omega only (less, differs))
+          ]))
+
+    alike :
+        ((bytes : ℕ → ℕ) (far : ℕ) → parts.offset t last ≤ far → far < parts.offset t last + parts.size t last
+          → stored_at (word last_step) bytes far (at last_step gave) ≡ stored_at (word last_step) bytes far (follows last_step))
+        × ((step : ℕ) → step ≤ last_step → (bytes : ℕ → ℕ)
+          → (address_in (word step) bytes (at step gave) ≡ address_in (word step) bytes (follows step))
+            × (size_in (word step) bytes (at step gave) ≡ size_in (word step) bytes (follows step)))
+        × ((step : ℕ) → step ≤ last_step → (at step gave).pc ≡ (follows step).pc)
+    unfolding one_run other_run follows
+    alike =
+        let below = right last_step omega in
+        acts_alike parts t word keeps one_run other_run begins_alike last below.1 below.0
+
+    abbrev goes : (step here : ℕ) → Registers → Registers
+    goes step here s =
+        (after (op_of here) s
+          (found (arm64 word_at) start parts t (parts.first t step) (parts.first t (suc step) - parts.first t step) (does (op_of here) s) other)).registers
+
+    -- So the second run is the thread's own.
+    is_own : (step : ℕ) → step ≤ last_step → at step other ≡ follows step
+    unfolding follows
+    is_own zero _ = state_first (arm64 word_at) start parts t other
+    is_own (suc step) low =
+        state_next (arm64 word_at) start parts t step other
+        ∙ ap (λ s. goes step (word_at s.pc) s) (is_own step (omega only low))
+        ∙ ap (λ here. goes step (word_at here) (follows step)) (sym (alike.2 step (omega only low)))
+
+    pub same_way : (step : ℕ) → step ≤ last_step
+        → (arm64 word_at).does (at step other) ≡ (arm64 word_at).does (at step gave)
+    unfolding one_run other_run follows
+    same_way step low =
+        ap (arm64 word_at).does (is_own step low)
+        ∙ ap (λ here. does (op_of (word_at here)) (follows step)) (sym (alike.2 step low))
+        ∙ sym (touches_alike step low (right step low))
+
+    pub same_counter : (step : ℕ) → step ≤ last_step → (at step other).pc ≡ (at step gave).pc
+    unfolding one_run other_run follows
+    same_counter step low = ap (λ s. s.pc) (is_own step low) ∙ sym (alike.2 step low)
+
+    -- In the bytes of the access. The other half of an STP may well store something else.
+    pub same_left : (bytes : ℕ → ℕ) (a : ℕ)
+        → in_part (word last_step) parts.limit (parts.offset t last) (parts.size t last) (at last_step gave) a ≡ true
+        → (arm64 word_at).leaves (at last_step other) bytes a ≡ (arm64 word_at).leaves (at last_step gave) bytes a
+    same_left bytes a has =
+        ap (λ s. (arm64 word_at).leaves s bytes a) (is_own last_step omega)
+        ∙ ap (λ here. (after (op_of (word_at here)) (follows last_step) bytes).bytes a) (sym (alike.2 last_step omega))
+        ∙ sym (go (op_of (word last_step)) stored)
+      where
+        far : Far (word last_step) (parts.offset t last) (parts.size t last) a (at last_step gave)
+        far = how_far (word last_step) parts.limit (parts.offset t last) (parts.size t last) a (at last_step gave) has
+
+        stored : stores_at (word last_step) bytes a (at last_step gave) ≡ stores_at (word last_step) bytes a (follows last_step)
+        stored =
+            ap (λ a. stores_at (word last_step) bytes a (at last_step gave)) far.3
+            ∙ alike.0 bytes far.0 far.1 far.2
+            ∙ ap (λ address. stores_at (word last_step) bytes (address + far.0) (follows last_step)) (sym (alike.1 last_step omega zeros).0)
+            ∙ ap (λ a. stores_at (word last_step) bytes a (follows last_step)) (sym far.3)
+
+        go : (i : Option Op)
+            → elim i [ | none ↦ 0 | some i ↦ sets i (at last_step gave) bytes a ]
+              ≡ elim i [ | none ↦ 0 | some i ↦ sets i (follows last_step) bytes a ]
+            → (after i (at last_step gave) bytes).bytes a ≡ (after i (follows last_step) bytes).bytes a
+        go none _ = refl
+        go (some (chip _)) it = it
+        go (some (pages _ _)) it = it
+        go (some only_returns) it = it

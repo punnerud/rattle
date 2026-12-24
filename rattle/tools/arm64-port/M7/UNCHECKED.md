@@ -42,6 +42,5 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 | Crate | What isn't known |
 | --- | --- |
-| `runtime_theory` | that runtime and linker give the theorem about executables what it needs. Its theorem is written, but not merged |
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |

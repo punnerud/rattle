@@ -10,8 +10,8 @@ use crate::programs::{
 use base::{ItemId, Name};
 use link::{Error, Layout, MACOS_PAGE_BYTES};
 use object::{
-    Code, Contents, Data, Declaration, Definition, Field, Object, Pointer, Relocation, Runtime,
-    Symbol,
+    Code, Contents, Data, Declaration, Definition, Field, Marker, Object, Pointer, Relocation,
+    Runtime, Symbol,
 };
 use pool::Pool;
 
@@ -242,8 +242,9 @@ fn an_arm64_branch_reaches_its_target_in_a_large_image() {
     let tables = 1 << 28;
     assert!(joins(with(calls("near", 0), tables)).is_ok());
     assert!(too_far(with(calls("last", 0), tables)));
-    // An executable for Linux still needs an image that each branch could cross.
-    assert_fails(with(calls("near", 0), tables), Error::TooFar(Name::new("caller")));
+    // The same goes for an executable for Linux.
+    assert!(link_on(1, with(calls("near", 0), tables)).is_ok());
+    assert_fails(with(calls("last", 0), tables), Error::TooFar(Name::new("caller")));
 
     // It goes 128 MiB less 4 bytes ahead. The text and the variables take a page each.
     let gap = (1 << 27) - 2 * MACOS_PAGE_BYTES;
@@ -252,6 +253,39 @@ fn an_arm64_branch_reaches_its_target_in_a_large_image() {
     assert_eq!(layout.address(symbol("last")) - layout.address(symbol("caller")), 1 << 27);
     assert!(too_far(with(calls("last", 0), gap)));
     assert!(joins(with(calls("last", 4), gap)).is_ok());
+}
+
+#[test]
+fn an_arm64_branch_goes_from_a_whole_word_to_another() {
+    let branching = |field: Field, at: u32, target: Symbol| {
+        let branch = Relocation::new(at, field, target);
+        let code = Contents::Code(Code::new(vec![0; 12], vec![branch]));
+        vec![object_of(vec![
+            define("caller", code),
+            define("near", returns()),
+            define("odd", Contents::Zeroed(3, 1)),
+        ])]
+    };
+    let refused = || Error::Malformed(Name::new("caller"));
+
+    for field in [Field::Branch26, Field::Branch26OrStub(0)] {
+        assert!(link_on(1, branching(field, 4, symbol("near"))).is_ok());
+        // An item starts at a whole word, whatever its size and alignment.
+        assert!(link_on(1, branching(field, 8, symbol("odd"))).is_ok());
+        for at in [1, 2, 3, 5] {
+            assert_fails(branching(field, at, symbol("near")), refused());
+        }
+        for target in [
+            Symbol::Marker(Marker::LocalsStart),
+            Symbol::ThreadLocal(ItemId::input_bytes()),
+            Symbol::Static(ItemId::input_bytes()),
+            Symbol::Static(ItemId::input_pointers()),
+        ] {
+            assert_fails(branching(field, 4, target), refused());
+        }
+    }
+    // Only a branch counts in words.
+    assert!(link_on(1, branching(Field::Near, 5, symbol("near"))).is_ok());
 }
 
 #[test]

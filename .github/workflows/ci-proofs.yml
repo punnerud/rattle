@@ -15,6 +15,10 @@ on:
         description: 'before a release: build all tools again, compare them with the kept ones, and take no step from an earlier run'
         type: boolean
         default: false
+      put_together:
+        description: 'take each step that a run from nothing has proved with the same input, and check the rest with the compiler that pin.json names'
+        type: boolean
+        default: false
   schedule:
     - cron: '17 1 * * 0'
 
@@ -29,6 +33,7 @@ concurrency:
 
 env:
   FROM_NOTHING: ${{ (github.event_name == 'schedule' || inputs.from_nothing) && 'yes' || 'no' }}
+  PUT_TOGETHER: ${{ inputs.put_together && 'yes' || 'no' }}
   # An older `rattle` for Linux, which only compiles the compiler that does the checking.
   SEED_RELEASE: stage2-x86_64-linux-2026-12-19
   SEED: rattle-stage2-x86_64-linux
@@ -46,6 +51,7 @@ jobs:
       x86: ${{ steps.plan.outputs.x86 }}
       recheck: ${{ steps.plan.outputs.recheck }}
       hardware: ${{ steps.plan.outputs.hardware }}
+      hardware-taken: ${{ steps.mac.outputs.taken }}
       arm64-theorems: ${{ steps.plan.outputs.arm64-theorems }}
       arm64-wrong: ${{ steps.plan.outputs.arm64-wrong }}
       x86-theorems: ${{ steps.plan.outputs.x86-theorems }}
@@ -84,6 +90,10 @@ jobs:
             *) echo "::error::$MAIN: $on_main"; exit 1 ;;
           esac
           [ "$FROM_NOTHING" = no ] || reuse=no
+          if [ "$PUT_TOGETHER" = yes ]; then
+            [ "$FROM_NOTHING" = no ] || { echo "::error::a run is either from nothing or put together"; exit 1; }
+            reuse=together
+          fi
           echo "reuse=$reuse" | tee -a "$GITHUB_OUTPUT"
       - name: The jobs, and every step that has to have a result
         id: plan
@@ -93,15 +103,17 @@ jobs:
           set -euo pipefail
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           python3 -B rattle/tools/ci-proofs/ci_proofs.py plan "$PARTS" | tee -a "$GITHUB_OUTPUT"
-          python3 -B rattle/tools/ci-proofs/ci_proofs.py expected "$PARTS"
-      - name: The list of crates that depend on the target is right
-        run: python3 -B rattle/compiler/backend/arm64/targets.py
-      - name: The jobs together run what prove.py runs
-        run: python3 -B rattle/tools/ci-proofs/test_ci_proofs.py
-      - name: What quick/prove.py says that it will run fits together
-        run: |
-          test=rattle/compiler/backend/arm64/quick/test_prove.py
-          if [ -e "$test" ]; then python3 -B "$test"; fi
+      - name: All that has to hold before a proof runs
+        env:
+          PARTS: ${{ inputs.parts || 'all' }}
+          GH_TOKEN: ${{ github.token }}  # to see how the pinned run ended
+        run: rattle/tools/ci-proofs/plan.sh "$PARTS"
+      - name: Whether the model's test on a Mac has a result from the pinned run, with the same input
+        id: mac
+        if: env.PUT_TOGETHER == 'yes' && steps.plan.outputs.hardware == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B rattle/tools/ci-proofs/hardware.py can | tee -a "$GITHUB_OUTPUT"
 
   build:
     needs: plan
@@ -114,6 +126,7 @@ jobs:
       antt: ${{ steps.pack.outputs.antt }}
       antt-core: ${{ steps.pack.outputs.antt-core }}
       from: ${{ steps.kept.outputs.from }}
+      new: ${{ steps.pin.outputs.new }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -181,6 +194,23 @@ jobs:
           else
             echo "No earlier run has kept tools of this input, so there is nothing to compare with" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Put the pinned checker in the place of what was built
+        id: pin
+        if: env.PUT_TOGETHER == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin() { python3 -B rattle/tools/ci-proofs/pin.py "$@"; }
+          pin take "$RUNNER_TEMP/tools" "$RUNNER_TEMP/new" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "new=$(sha256sum "$RUNNER_TEMP/new/rattle" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          tar --create --use-compress-program 'zstd -T0 -10' --file "$RUNNER_TEMP/pin.tar.zst" --directory "$RUNNER_TEMP/tools" rattle antt antt-core
+          echo "name=$(pin name)" >> "$GITHUB_OUTPUT"
+      # Each such run keeps the checker for 90 days more. Its sums are in pin.json, so it doesn't matter which run it is taken from.
+      - uses: actions/upload-artifact@v4
+        if: steps.pin.outputs.name != ''
+        continue-on-error: true
+        with: { name: "${{ steps.pin.outputs.name }}", path: "${{ runner.temp }}/pin.tar.zst", compression-level: 0, retention-days: 90, if-no-files-found: error, overwrite: true }
       - name: Pack them
         id: pack
         run: |
@@ -586,7 +616,7 @@ jobs:
   # The one part that Linux can't do: the model of ARM64 against a Mac's own processor. It checks no proof.
   hardware:
     needs: plan
-    if: needs.plan.outputs.hardware == 'yes'
+    if: needs.plan.outputs.hardware == 'yes' && needs.plan.outputs.hardware-taken != 'yes'
     runs-on: macos-15
     timeout-minutes: 120
     env:
@@ -631,6 +661,7 @@ jobs:
           path: ${{ runner.temp }}/results
       - name: Every step has a result, and all of it is of this run
         env:
+          GH_TOKEN: ${{ github.token }}  # for the result of the pinned run on a Mac
           NEEDS: ${{ toJSON(needs) }}
           PARTS: ${{ inputs.parts || 'all' }}
           COMMIT: ${{ needs.plan.outputs.commit }}
@@ -638,6 +669,7 @@ jobs:
           ANTT_SUM: ${{ needs.build.outputs.antt }}
           ANTT_CORE_SUM: ${{ needs.build.outputs.antt-core }}
           TOOLS_FROM: ${{ needs.build.outputs.from }}
+          NEW_SUM: ${{ needs.build.outputs.new }}
           REUSE: ${{ needs.plan.outputs.reuse }}
         run: |
           mkdir -p "$RUNNER_TEMP/results"

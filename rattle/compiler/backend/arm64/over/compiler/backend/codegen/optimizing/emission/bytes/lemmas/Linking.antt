@@ -2,28 +2,34 @@
 
 -- Linking fills in the last word of each line that waits for a symbol, and changes nothing else.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Encoding use code_bytes
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌
+from Rattle.assembler.specs.Encoding use call_opcode, code_bytes
 from Rattle.assembler.specs.Lemmas.Appends use code_bytes-append
 from Rattle.assembler.specs.Lemmas.Detours use length-linked_bytes, width-through
 from Rattle.assembler.specs.Lemmas.Words use length-words
-from Rattle.assembler.specs.Loaded use IsLoaded, Linked, Reaches, linked_bytes
+from Rattle.assembler.specs.Loaded use Detours, IsLoaded, Lands, Linked, Reaches, linked_bytes, routed, through
 from Rattle.image_theory.specs.Lemmas.Spots use found, found_below, order
 from Rattle.o3_bytes.specs.Lemmas.Relocating use
-    Each, Respects, Sets, fill_keeps, overwrite_inside, relocate_keeps, relocate_sets
+    Each, Respects, fill_keeps, overwrite_inside, patched, relocate_keeps
 from Rattle.o3_bytes.specs.Lines use
     Line, address_of, branch_to, byte_of, call_to, item, jump_to, pool, pool_header, referent_of, symbol
-from Rattle.o3_bytes.specs.Relocated use Lie, Relocated, Waits, Written, reference
-from Rattle.object.specs.Code use Code, distance, little_endian
-from Rattle.object.specs.Lemmas.Relocate use length-little_endian
-from Rattle.object.types use NearWord, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.o3_bytes.specs.Relocated use
+    Lie, Relocated, Waits, Written, field_of, filled_word, reference, waiting_word
+from Rattle.object.specs.Code use
+    Code, distance, fill, is_near as is_near_field, little_endian, long_distance, relocate, set_bits, width, word_at
+from Rattle.object.specs.Lemmas.Relocate use length-fill, length-little_endian
+from Rattle.object.types use
+    relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from Rattle.x64_asm.types use Item
-from native.Decide use dec_le, dec_lt
+from native.Bits use
+    bit_and-div-two-pow, bit_and-eq-zero, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and-zero, bit_or-eq-add
+from native.Decide use dec_le, dec_lt, ℕ_discrete as dec_eq
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-append, length, length-append
-from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Bool use true
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some, some-injective
-from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 listed_is : (list : List (Relocation Symbol)) (j : ℕ) (default own : Relocation Symbol)
     → get_elem? list j ≡ some own → get_or list j default ≡ own
@@ -49,6 +55,143 @@ get_or-append_back [] back k = ap (λ it. get_or back it 0) omega
 get_or-append_back (first ∷ front) back k =
     let later : length (first ∷ front) + k ≡ suc (length front + k) = omega in
     rw later (get_or-append_back front back k)
+
+-- ## The word that the linker fills in
+
+pub is_one_word : (line : Line) → width (field_of line) ≡ 4
+is_one_word (call_to _) = refl
+is_one_word (item _) = refl
+is_one_word (jump_to _) = refl
+is_one_word (branch_to _ _) = refl
+is_one_word (address_of _ _) = refl
+
+reaches_near : (line : Line) → is_near_field (field_of line) ≡ true
+reaches_near (call_to _) = refl
+reaches_near (item _) = refl
+reaches_near (jump_to _) = refl
+reaches_near (branch_to _ _) = refl
+reaches_near (address_of _ _) = refl
+
+abbrev IsStraight : Linked → Field → (gap : Option ℕ) → (place target : ℕ) → Type 0
+IsStraight linked field gap place target =
+    (gap ≡ none)
+    × (place + 4 ≤ linked.end
+      → (target < place + 4 + 2 ^ 31) × (place + 4 < target + 2 ^ 31) × Lands field place target)
+
+-- No stub stands between, as `Reaches` allows none for either field.
+no_stub : (linked : Linked) (line : Line) (gap : Option ℕ) {place target : ℕ}
+    → Reaches linked gap (field_of line) place target → IsStraight linked (field_of line) gap place target
+no_stub _ (call_to _) none reaches = (refl, reaches)
+no_stub _ (item _) none reaches = (refl, reaches)
+no_stub _ (jump_to _) none reaches = (refl, reaches)
+no_stub _ (branch_to _ _) none reaches = (refl, reaches)
+no_stub _ (address_of _ _) none reaches = (refl, reaches)
+no_stub _ (call_to _) (some _) stub = absurd (cc only stub)
+no_stub _ (item _) (some _) stub = absurd (cc only stub)
+no_stub _ (jump_to _) (some _) stub = absurd (cc only stub)
+no_stub _ (branch_to _ _) (some _) stub = absurd (cc only stub)
+no_stub _ (address_of _ _) (some _) stub = absurd (cc only stub)
+
+-- The linker keeps the top six bits of a call's word, so they have to be those of `BL`. Any other word is replaced.
+abbrev MayFill : Line → (word : ℕ) → Type 0
+MayFill (call_to _) word = word / 2 ^ 26 ≡ 37
+MayFill _ _ = Unit
+
+may_fill_first : (line : Line) → MayFill line (waiting_word line)
+may_fill_first (call_to _) = refl
+may_fill_first (item _) = tt
+may_fill_first (jump_to _) = tt
+may_fill_first (branch_to _ _) = tt
+may_fill_first (address_of _ _) = tt
+
+may_fill_again : (line : Line) (distance : ℕ) → MayFill line (filled_word line distance)
+may_fill_again (call_to _) _ = omega only
+may_fill_again (item _) _ = tt
+may_fill_again (jump_to _) _ = tt
+may_fill_again (branch_to _ _) _ = tt
+may_fill_again (address_of _ _) _ = tt
+
+-- `BL`'s own bits stay, and the others are new.
+links : (word bits : ℕ) → word / 2 ^ 26 ≡ 37 → bits < 2 ^ 26
+    → bit_or (bit_and word 0xFC000000) (bit_and bits (2 ^ 32 - 1 - 0xFC000000)) ≡ call_opcode + bits
+links word bits is_link small =
+    let kept = bit_and word 0xFC000000 in
+    let high : kept / 2 ^ 26 ≡ 37 = bit_and-div-two-pow 26 word 0xFC000000 ∙ ap (λ a. bit_and a 63) is_link in
+    let low : kept % 2 ^ 26 ≡ 0 = bit_and-mod-two-pow 26 word 0xFC000000 ∙ bit_and-zero (word % 2 ^ 26) in
+    let is_opcode : kept ≡ call_opcode = omega only (high, low) in
+    let all : bit_and bits (2 ^ 26 - 1) ≡ bits = bit_and-two-pow-sub-one 26 bits ∙ omega only small in
+    let none_shared : bit_and call_opcode bits ≡ 0 = bit_and-eq-zero 26 call_opcode bits refl small in
+    ap₂ bit_or is_opcode all ∙ bit_or-eq-add call_opcode bits none_shared
+
+same_words : (place target : ℕ)
+    → long_distance place target / 4 % 2 ^ 26 ≡ (distance (place + 4) target + 4) / 4 % 2 ^ 26
+same_words place target = omega only
+
+mod _ (own : List ℕ) (offset word : ℕ)
+    (ends : (k : ℕ) → k < 4 → get_or own (offset + k) 0 ≡ byte_of word k) where
+  reads_top : word / 2 ^ 26 ≡ 37 → word_at offset own / 2 ^ 26 ≡ 37
+  unfolding word_at
+  reads_top is_link =
+      let zeroth : get_or own offset 0 ≡ word % 256 = ap (λ at. get_or own at 0) omega ∙ ends 0 omega ∙ omega only [] in
+      let first : get_or own (offset + 1) 0 ≡ word / 256 % 256 = ends 1 omega in
+      let second : get_or own (offset + 1 + 1) 0 ≡ word / 65536 % 256 = ap (λ at. get_or own at 0) omega ∙ ends 2 omega in
+      let third : get_or own (offset + 1 + 1 + 1) 0 ≡ word / 16777216 % 256 =
+        ap (λ at. get_or own at 0) omega ∙ ends 3 omega in
+      omega only (zeroth, first, second, third, is_link)
+
+fills_word : (line : Line) (offset place target word : ℕ) (own : List ℕ)
+    → offset + 4 ≤ length own
+    → MayFill line word
+    → ((k : ℕ) → k < 4 → get_or own (offset + k) 0 ≡ byte_of word k)
+    → (k : ℕ) → k < 4
+    → get_or (fill (field_of line) offset place target own) (offset + k) 0
+      ≡ byte_of (filled_word line (distance (place + 4) target)) k
+unfolding set_bits
+fills_word (call_to _) offset place target word own fits is_link ends k small =
+    let bits = long_distance place target / 4 % 2 ^ 26 in
+    overwrite_inside offset _ own fits k small
+    ∙ ap (λ n. byte_of n k) (
+        links (word_at offset own) bits (reads_top own offset word ends is_link) (omega only [])
+        ∙ ap (call_opcode +◌) (same_words place target))
+fills_word (item _) offset _ _ _ own fits _ _ k small = overwrite_inside offset _ own fits k small
+fills_word (jump_to _) offset _ _ _ own fits _ _ k small = overwrite_inside offset _ own fits k small
+fills_word (branch_to _ _) offset _ _ _ own fits _ _ k small = overwrite_inside offset _ own fits k small
+fills_word (address_of _ _) offset _ _ _ own fits _ _ k small = overwrite_inside offset _ own fits k small
+
+mod _ (linked : Linked) (detours : Detours) (base size : ℕ) (Before After : List ℕ → Type 0) where
+  abbrev Keeps : Relocation Symbol → Type 0
+  Keeps listed =
+      (own : List ℕ) → length own ≡ size
+      → (length (patched linked detours base listed own) ≡ size)
+        × (Before own → Before (patched linked detours base listed own))
+        × (After own → After (patched linked detours base listed own))
+
+  abbrev all_patched : List (Relocation Symbol) → List ℕ → List ℕ
+  all_patched relocations = relocate linked.address base (map (routed detours base) relocations)
+
+  stays : (relocations : List (Relocation Symbol)) (own : List ℕ)
+      → Each Keeps relocations → length own ≡ size → After own → After (all_patched relocations own)
+  stays [] _ _ _ after = after
+  stays (first ∷ rest) own each sized after =
+      let (still, _, keeps) = each 0 first refl own sized in
+      stays rest (patched linked detours base first own) (λ j. each (suc j)) still (keeps after)
+
+  -- One of them makes it so, and the others keep what is so before and after.
+  reach : (relocations : List (Relocation Symbol)) (own : List ℕ) (j : ℕ) (it : Relocation Symbol)
+      → Each Keeps relocations
+      → length own ≡ size
+      → get_elem? relocations j ≡ some it
+      → ((own : List ℕ) → length own ≡ size → Before own → After (patched linked detours base it own))
+      → Before own
+      → After (all_patched relocations own)
+  reach [] _ _ it _ _ found _ _ = absurd (none-ne-some it found)
+  reach (first ∷ rest) own zero it each sized found sets before =
+      let is_first = some-injective first it found in
+      stays rest (patched linked detours base first own) (λ j. each (suc j)) (each 0 first refl own sized).0
+        (subst⁻¹ (λ r. After (patched linked detours base r own)) is_first (sets own sized before))
+  reach (first ∷ rest) own (suc j) it each sized found sets before =
+      let (still, keeps, _) = each 0 first refl own sized in
+      reach rest (patched linked detours base first own) j it (λ k. each (suc k)) still found sets (keeps before)
 
 mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated lines constants code) where
   abbrev offset : ℕ → ℕ
@@ -102,20 +245,20 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
         | no after ↦ let same : i ≡ suc j = omega only (below, after) in rw same omega
       ]
 
-  waiting_is_inside : (target : Symbol) (end : ℕ)
-      → Waits lines it.piece target end → (4 ≤ end) × (end ≤ length code.bytes)
-  waiting_is_inside target end (i, line, is_there, waits, ends) =
+  waiting_is_inside : (target : Symbol) (field : Field) (end : ℕ)
+      → Waits lines it.piece target field end → (4 ≤ end) × (end ≤ length code.bytes)
+  waiting_is_inside target _ end (i, line, is_there, waits, _, ends) =
       let room = has_room line _ _ target waits (is_written i line is_there) in
       (omega only (room, ends), omega only (ends, it.is_assembled.inside (suc i), piece_is_inside))
 
   -- A byte of a line lies in no other line's last word.
-  in_own_line : (i : ℕ) (line : Line) (target : Symbol) (end byte : ℕ)
+  in_own_line : (i : ℕ) (line : Line) (target : Symbol) (field : Field) (end byte : ℕ)
       → get_elem? lines i ≡ some line
       → (offset i ≤ byte) × (byte < offset (suc i))
-      → Waits lines it.piece target end
+      → Waits lines it.piece target field end
       → (end ≤ byte + 4) × (byte < end)
-      → (referent_of line ≡ some (symbol target)) × (end ≡ offset (suc i))
-  in_own_line i line target end byte is_there in_line (j, other, is_other, waits, ends) among =
+      → (referent_of line ≡ some (symbol target)) × (field ≡ field_of line) × (end ≡ offset (suc i))
+  in_own_line i line target field end byte is_there in_line (j, other, is_other, waits, is_field, ends) among =
       let room = has_room other _ _ target waits (is_written j other is_other) in
       let i_below = found_below lines i line is_there in
       let j_below = found_below lines j other is_other in
@@ -129,7 +272,8 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
         | inr (inr same) ↦
             let is_same : line ≡ other =
               some-injective line other (sym is_there ∙ ap (get_elem? lines) same ∙ is_other) in
-            (ap referent_of is_same ∙ waits, ends ∙ ap (λ k. offset (suc k)) (sym same))
+            (ap referent_of is_same ∙ waits, is_field ∙ ap field_of (sym is_same),
+              ends ∙ ap (λ k. offset (suc k)) (sym same))
       ]
 
   mod _ (linked : Linked) (entry : ℕ) (is_loaded : IsLoaded linked entry code) where
@@ -139,11 +283,11 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
     abbrev size : ℕ
     size = length code.bytes
 
-    fits_inside : Each (λ listed. (listed.field ≡ NearWord) × (listed.offset + 4 ≤ size)) code.relocations
+    fits_inside : Each (λ listed. (width listed.field ≡ 4) × (listed.offset + 4 ≤ size)) code.relocations
     fits_inside j listed is_listed =
         let (end, waits, same) = it.lists_only j listed is_listed in
-        let inside = waiting_is_inside listed.target end waits in
-        (ap (λ r. r.field) same, omega only (ap (λ r. r.offset) same, inside))
+        let inside = waiting_is_inside listed.target listed.field end waits in
+        (ap width waits.4 ∙ is_one_word waits.1, omega only (ap (λ r. r.offset) same, inside))
 
     pub same_length : length bytes ≡ size
     same_length = length-linked_bytes is_loaded.detours entry linked code λ k default inside.
@@ -157,12 +301,13 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
               → Respects linked is_loaded.detours entry size byte Holds listed)
             code.relocations
     respects byte Holds j listed is_listed apart =
-        let (near, fits) = fits_inside j listed is_listed in
-        let same = width-through (is_loaded.detours (entry + listed.offset)) listed.field in
-        (rw near fits,
+        let (four, fits) = fits_inside j listed is_listed in
+        let same : width (through (is_loaded.detours (entry + listed.offset)) listed.field) ≡ 4 =
+          width-through (is_loaded.detours (entry + listed.offset)) listed.field ∙ four in
+        (rw four fits,
           λ old sized.
-            fill_keeps byte Holds _ listed.offset _ _ old (rw (same, near) (omega only (fits, sized)))
-              λ inside. absurd (apart (rw (same, near) at inside)))
+            fill_keeps byte Holds _ listed.offset _ _ old (rw same (omega only (fits, sized)))
+              λ inside. absurd (apart (rw same at inside)))
 
     -- The constants stay too.
     pub keeps_after : (byte : ℕ) → it.piece.end ≤ byte → get_or bytes byte 0 ≡ get_or code.bytes byte 0
@@ -172,8 +317,8 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
           (λ j listed is_listed.
             let (end, waits, same) = it.lists_only j listed is_listed in
             respects byte (◌≡ get_or code.bytes byte 0) j listed is_listed λ covers.
-              let inside = waiting_is_inside listed.target end waits in
-              omega only (covers, ap (λ r. r.offset) same, inside, after, it.is_assembled.inside (suc waits.0), waits.4))
+              let inside = waiting_is_inside listed.target listed.field end waits in
+              omega only (covers, ap (λ r. r.offset) same, inside, after, it.is_assembled.inside (suc waits.0), waits.5))
           refl refl
 
     mod _ (i : ℕ) (line : Line) (is_there : get_elem? lines i ≡ some line) where
@@ -188,8 +333,8 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
             (λ j listed is_listed.
               let (end, waits, same) = it.lists_only j listed is_listed in
               respects byte (◌≡ get_or code.bytes byte 0) j listed is_listed λ covers.
-                let inside = waiting_is_inside listed.target end waits in
-                let (names, ends) = in_own_line i line listed.target end byte is_there in_line waits
+                let inside = waiting_is_inside listed.target listed.field end waits in
+                let (names, _, ends) = in_own_line i line listed.target listed.field end byte is_there in_line waits
                   (omega only (covers, ap (λ r. r.offset) same, inside)) in
                 omega only (is_early listed.target names, ends, covers, ap (λ r. r.offset) same, inside))
             refl refl
@@ -211,100 +356,134 @@ mod _ {lines : List Line} {constants : List ℕ} {code : Code} (it : Relocated l
         abbrev place : ℕ
         place = entry + (end - 4)
 
-        own_waits : Waits lines it.piece target end
-        own_waits = (i, line, is_there, waits, refl)
-
-        no_stub : (gap : Option ℕ) → Reaches linked gap NearWord place (linked.address target)
-            → (gap ≡ none)
-              × (place + 4 ≤ linked.end
-                → (linked.address target < place + 4 + 2 ^ 31) × (place + 4 < linked.address target + 2 ^ 31))
-        no_stub none reaches = (refl, reaches)
-        no_stub (some _) stub = absurd (cc only stub)
+        own_waits : Waits lines it.piece target (field_of line) end
+        own_waits = (i, line, is_there, waits, refl, refl)
 
         pub is_near :
             (is_loaded.detours place ≡ none)
             × (linked.address target < entry + end + 2 ^ 31) × (entry + end < linked.address target + 2 ^ 31)
+            × Lands (field_of line) place (linked.address target)
         is_near =
-            let (j, is_listed) = it.lists_each target end own_waits in
-            let inside = waiting_is_inside target end own_waits in
-            let default : Relocation Symbol = reference target end in
+            let (j, is_listed) = it.lists_each target (field_of line) end own_waits in
+            let inside = waiting_is_inside target (field_of line) end own_waits in
+            let default : Relocation Symbol = reference target (field_of line) end in
             let same = listed_is code.relocations j default _ is_listed in
             let arrives = is_loaded.reaches j default (found_below code.relocations j _ is_listed) in
-            let (straight, near) = no_stub _ ((rw same at arrives).1 refl) in
-            let both = near (omega only (inside, is_loaded.is_inside)) in
-            (straight, omega only (both, inside), omega only (both, inside))
+            let (straight, near) = no_stub linked line _ ((rw same at arrives).1 (reaches_near line)) in
+            let (after, before, lands) = near (omega only (inside, is_loaded.is_inside)) in
+            (straight, omega only (after, inside), omega only (before, inside), lands)
 
-        fills : (k : ℕ) → k < 4
-            → Sets linked is_loaded.detours entry size (end - 4 + k)
-                (◌≡ byte_of (distance (entry + end) (linked.address target)) k) (reference target end)
-        fills k small old sized =
-            let inside = waiting_is_inside target end own_waits in
+        abbrev filled : ℕ
+        filled = filled_word line (distance (entry + end) (linked.address target))
+
+        -- The word that the line ends in now.
+        abbrev Ends : (word : ℕ) → List ℕ → Type 0
+        Ends word own = (k : ℕ) → k < 4 → get_or own (end - 4 + k) 0 ≡ byte_of word k
+
+        -- It may be filled in more than once, and gets the same word each time.
+        abbrev Waiting : List ℕ → Type 0
+        Waiting own = (word : ℕ) × MayFill line word × Ends word own
+
+        fills : (own : List ℕ) → length own ≡ size → Waiting own
+            → Ends filled (patched linked is_loaded.detours entry (reference target (field_of line) end) own)
+        fills own sized (word, may, ends) k small =
+            let inside = waiting_is_inside target (field_of line) end own_waits in
             let next : entry + (end - 4) + 4 ≡ entry + end = omega only inside in
             rw (is_near.0)
-              (overwrite_inside (end - 4) (distance (entry + (end - 4) + 4) (linked.address target)) old
-                (omega only (sized, inside)) k small
-              ∙ ap (λ from. byte_of (distance from (linked.address target)) k) next)
+              (fills_word line (end - 4) place (linked.address target) word own (omega only (sized, inside)) may ends k small
+              ∙ ap (λ from. byte_of (filled_word line (distance from (linked.address target))) k) next)
 
-        each_respects : (k : ℕ) → k < 4
-            → Each
-                (Respects linked is_loaded.detours entry size (end - 4 + k)
-                  (◌≡ byte_of (distance (entry + end) (linked.address target)) k))
-                code.relocations
-        each_respects k small j listed is_listed =
-            let Holds : ℕ → Type 0 = ◌≡ byte_of (distance (entry + end) (linked.address target)) k in
-            let cases : ((listed.offset ≤ end - 4 + k) × (end - 4 + k < listed.offset + 4))
-                ⊎ ((end - 4 + k < listed.offset) ⊎ (listed.offset + 4 ≤ end - 4 + k)) = grind_qf only in
-            elim cases [
-              | inl covers ↦
-                  let (other, others, same) = it.lists_only j listed is_listed in
-                  let inside = waiting_is_inside listed.target other others in
-                  let own_inside = waiting_is_inside target end own_waits in
-                  let room = has_room line _ _ target waits (is_written i line is_there) in
-                  let (names, ends) = in_own_line i line listed.target other (end - 4 + k) is_there
-                    (omega only (room, small)) others
-                    (omega only (covers, ap (λ r. r.offset) same, inside)) in
-                  let same_target : listed.target ≡ target = cc only (names, waits) in
-                  subst⁻¹ (Respects linked is_loaded.detours entry size (end - 4 + k) Holds)
-                    (same ∙ rw (same_target, ends) refl)
-                    (omega only own_inside, λ old sized _. fills k small old sized)
-              | inr apart ↦
-                  respects (end - 4 + k) Holds j listed is_listed λ covers. omega only (covers, apart)
+        each_keeps : (j : ℕ) (listed : Relocation Symbol) → get_elem? code.relocations j ≡ some listed
+            → (own : List ℕ) → length own ≡ size
+            → (length (patched linked is_loaded.detours entry listed own) ≡ size)
+              × (Waiting own → Waiting (patched linked is_loaded.detours entry listed own))
+              × (Ends filled own → Ends filled (patched linked is_loaded.detours entry listed own))
+        each_keeps j listed is_listed own sized =
+            let (four, fits) = fits_inside j listed is_listed in
+            let same_width : width (through (is_loaded.detours (entry + listed.offset)) listed.field) ≡ 4 =
+              width-through (is_loaded.detours (entry + listed.offset)) listed.field ∙ four in
+            let still : length (patched linked is_loaded.detours entry listed own) ≡ size =
+              length-fill listed.offset _ _ own _ (rw same_width (omega only (fits, sized))) ∙ sized in
+            let apart = λ (word : ℕ) (never : listed.offset ≡ end - 4 → ⊥) (ends : Ends word own) (k : ℕ) (small : k < 4).
+              (respects (end - 4 + k) (◌≡ byte_of word k) j listed is_listed
+                (λ covers. never (covering j listed is_listed k small covers).1)).1 own sized (ends k small) in
+            elim (dec_eq listed.offset (end - 4)) [
+              | yes is_own ↦
+                  let same = (covering j listed is_listed 0 omega (omega only is_own)).0 in
+                  let set : Waiting own → Ends filled (patched linked is_loaded.detours entry listed own) =
+                    subst⁻¹
+                      (λ r. Waiting own → Ends filled (patched linked is_loaded.detours entry r own))
+                      same (fills own sized) in
+                  (still, (λ before. (filled, may_fill_again line _, set before)),
+                    λ ends. set (filled, may_fill_again line _, ends))
+              | no never ↦
+                  (still, (λ (word, may, ends). (word, may, apart word never ends)), apart filled never)
             ]
+          where
+            covering : (j : ℕ) (listed : Relocation Symbol) → get_elem? code.relocations j ≡ some listed
+                → (k : ℕ) → k < 4
+                → (listed.offset ≤ end - 4 + k) × (end - 4 + k < listed.offset + 4)
+                → (listed ≡ reference target (field_of line) end) × (listed.offset ≡ end - 4)
+            covering j listed is_listed k small covers =
+                let (other, others, same) = it.lists_only j listed is_listed in
+                let inside = waiting_is_inside listed.target listed.field other others in
+                let own_inside = waiting_is_inside target (field_of line) end own_waits in
+                let room = has_room line _ _ target waits (is_written i line is_there) in
+                let (names, is_field, ends) = in_own_line i line listed.target listed.field other (end - 4 + k) is_there
+                  (omega only (room, small)) others
+                  (omega only (covers, ap (λ r. r.offset) same, inside)) in
+                let same_target : listed.target ≡ target = cc only (names, waits) in
+                (same ∙ rw (same_target, is_field, ends) refl, ap (λ r. r.offset) same ∙ ap (λ (n : ℕ). n - 4) ends)
 
-        pub last_byte : (k : ℕ) → k < 4
-            → get_or bytes (end - 4 + k) 0 ≡ byte_of (distance (entry + end) (linked.address target)) k
-        last_byte k small =
-            let (j, is_listed) = it.lists_each target end own_waits in
-            relocate_sets linked is_loaded.detours entry size (end - 4 + k)
-              (◌≡ byte_of (distance (entry + end) (linked.address target)) k) code.relocations code.bytes j _
-              (each_respects k small) refl is_listed (fills k small)
+        pub last_byte : Ends (waiting_word line) code.bytes
+            → (k : ℕ) → k < 4 → get_or bytes (end - 4 + k) 0 ≡ byte_of filled k
+        last_byte ends =
+            let (j, is_listed) = it.lists_each target (field_of line) end own_waits in
+            reach linked is_loaded.detours entry size Waiting (Ends filled) code.relocations code.bytes j _
+              each_keeps refl is_listed fills (waiting_word line, may_fill_first line, ends)
 
         -- So the line has all its words.
         pub lies_filled : (words : List ℕ)
             → end ≡ offset i + 4 * length words + 4
-            → Lie code.bytes (offset i) (code_bytes words)
-            → Lie bytes (offset i) (code_bytes (words ++ [ distance (entry + end) (linked.address target) ]))
+            → Lie code.bytes (offset i) (code_bytes (words ++ [ waiting_word line ]))
+            → Lie bytes (offset i) (code_bytes (words ++ [ filled ]))
         lies_filled words ends lies k small =
-            let last = distance (entry + end) (linked.address target) in
-            let size_before = length-words words in
-            let all : code_bytes (words ++ [ last ]) ≡ code_bytes words ++ little_endian 4 last = one_more words last in
-            let size_last = length-little_endian 4 last in
             elim (dec_lt k (4 * length words)) [
               | yes early ↦
                   keeps_byte (offset i + k) (omega only (early, ends)) (λ _ _. omega only (early, ends))
-                  ∙ lies k (omega only (early, size_before))
-                  ∙ rw all (sym (get_or-append (code_bytes words) (little_endian 4 last) 0 k
-                      (omega only (early, size_before))))
+                  ∙ lies k (omega only (early, long (waiting_word line)))
+                  ∙ before (waiting_word line) early ∙ sym (before filled early)
               | no late ↦
                   let more = k - 4 * length words in
-                  let within : k < length (code_bytes words ++ little_endian 4 last) = rw all at small in
-                  let few : more < 4 = omega only
-                    (within, late, size_before, size_last, length-append (code_bytes words) (little_endian 4 last)) in
+                  let few : more < 4 = omega only (small, late, long filled) in
                   let is_at : offset i + k ≡ end - 4 + more = omega only (ends, late) in
-                  let back : k ≡ length (code_bytes words) + more = omega only (size_before, late) in
-                  rw is_at (last_byte more few
-                    ∙ sym (little_endian_byte last more few)
-                    ∙ sym (get_or-append_back (code_bytes words) (little_endian 4 last) more)
-                    ∙ ap (λ at. get_or (code_bytes words ++ little_endian 4 last) at 0) (sym back)
-                    ∙ ap (λ own. get_or own k 0) (sym all))
+                  rw is_at (last_byte (λ at few.
+                      let there : end - 4 + at ≡ offset i + (4 * length words + at) = omega only ends in
+                      rw there (lies (4 * length words + at) (omega only (few, long (waiting_word line)))
+                        ∙ after (waiting_word line) at few)) more few)
+                  ∙ sym (after filled more few)
+                  ∙ ap (λ at. get_or (code_bytes (words ++ [ filled ])) at 0)
+                      (let back : 4 * length words + more ≡ k = omega only late in back)
             ]
+          where
+            size_before : length (code_bytes words) ≡ 4 * length words
+            size_before = length-words words
+
+            long : (last : ℕ) → length (code_bytes (words ++ [ last ])) ≡ 4 * length words + 4
+            long last =
+                ap length (one_more words last) ∙ length-append (code_bytes words) (little_endian 4 last)
+                ∙ omega only (size_before, length-little_endian 4 last)
+
+            before : (last : ℕ) → k < 4 * length words
+                → get_or (code_bytes (words ++ [ last ])) k 0 ≡ get_or (code_bytes words) k 0
+            before last early =
+                ap (λ own. get_or own k 0) (one_more words last)
+                ∙ get_or-append (code_bytes words) (little_endian 4 last) 0 k (omega only (early, size_before))
+
+            after : (last at : ℕ) → at < 4
+                → get_or (code_bytes (words ++ [ last ])) (4 * length words + at) 0 ≡ byte_of last at
+            after last at few =
+                ap (λ own. get_or own (4 * length words + at) 0) (one_more words last)
+                ∙ ap (λ from. get_or (code_bytes words ++ little_endian 4 last) (from + at) 0) (sym size_before)
+                ∙ get_or-append_back (code_bytes words) (little_endian 4 last) at
+                ∙ little_endian_byte last at few

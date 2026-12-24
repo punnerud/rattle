@@ -10,7 +10,8 @@ compiler and the name of the log. Where HEAD has the same ids, the result holds.
 `old`. A text names a result by a link to its file.
 
 Besides that it looks at the lists: each wrong variant's text is found in its file, and the lemma, module, crate and step that have to refuse it exist;
-the lists of theorems name crates that the scripts prove; Quick's entry points are those that enable.py was written for; targets.tsv and UNCHECKED.md are right.
+the lists of theorems name crates that the scripts prove; Quick's entry points are those that enable.py was written for; targets.tsv and UNCHECKED.md are right;
+and the sources that a Python script below tools/arm64-port names are there, as far as its text gives the path.
 
 A list that it doesn't know is a fault too. Its shape goes into `edits_of`."""
 import ast, contextlib, functools, hashlib, importlib.util, io, json, os, re, subprocess, sys
@@ -96,31 +97,58 @@ def place(name):
         if os.path.exists(f"{ROOT}/{path}"): return path
 
 
-PROVE = A + "prove.py"
+PROVE, VARIANTS = A + "prove.py", A + "variants.py"
 
 
-def edit(script, name, file, pairs, once):
-    """Makes the edits one after another, as the scripts do."""
+def edit(script, name, file, pairs, once, changed=None):
+    """Makes the edits one after another, as the scripts do. `changed` has the texts of the files after a row's earlier edits."""
+    changed = {} if changed is None else changed
     path = place(file); count("wrong variants' texts", len(pairs))
     if not path: return fault(f"{row(script, name)}: there is no {file}")
-    text = text_of(path)
+    text = changed.get(path) or text_of(path)
     for old, new in pairs:
         n = text.count(old)
         if not n or (once and n > 1): fault(f"{row(script, name)}: {path} has {n} of: {old[:120]!r}")
         text = text.replace(old, new)
+    changed[path] = text
+
+
+NAMED = r"(?m)^\s*(?:(?:pub(?:\(crate\))?|abbrev|const|unsafe) )*(?:fn %s\b|%s :(?: |$))"
+
+
+def of_theorem(prove, name, steps, edits, claim):
+    """A variant that brings a proof of its own: its steps, its edits in their order, and the lemma that has to refuse it, which it may bring too."""
+    for step in steps:
+        crate, _, kind = step.partition(" ")
+        if crate not in prove.CRATES or kind not in ("contracts", "theorem"): fault(f"{row(VARIANTS, name)}: {step} isn't a crate and a step")
+    changed = {}
+    for file, old, new in edits: edit(VARIANTS, name, file, [(old, new)], True, changed)
+    if claim is None: return
+    count("lemmas that have to refuse")
+    if not any(re.search(NAMED % (re.escape(claim), re.escape(claim)), text) for text in changed.values()) and claim not in declared("rattle/compiler/backend/"):
+        fault(f"{row(VARIANTS, name)}: nothing declares {claim}")
 
 
 def edits_of(prove, name, it):
     """The edits of a row in one of prove.py's lists, as (file, pairs), and the module that has to refuse it, if the row names one."""
     match name, it:
         case "WRONG_WORDS", (_, old, new, module):
-            along = prove.ALONG.get(it[0], [])  # one edit, or a list of them
+            along = getattr(prove, "ALONG", {}).get(it[0], [])  # one edit, or a list of them
             return [(prove.ENCODING, [(old, new)]), *((f, [(a, b)]) for f, a, b in (along if isinstance(along, list) else [along]))], module
-        case "WRONG_MODEL", (_, old, new, module): return [(prove.EXECUTE, [(old, new)])], module
+        case "WRONG_MODEL", (_, old, new, module):
+            along = getattr(prove, "MODEL_ALONG", {}).get(it[0])
+            return [(prove.EXECUTE, [(old, new)]), *([along] if along else [])], module
         case "WRONG_RICHER", (_, file, old, new, _): return [(file, [(old, new)])], None
+        case "WRONG_THEOREMS", (_, ([str(), *_] as steps, edits), claim): of_theorem(prove, it[0], steps, edits, claim); return [], None
         case "WRONG_THEOREMS", (_, pairs, module):  # the script changes the module's own file, or Linking.antt
             own = f"theorems/lemmas/{module}.antt"
             return [(own if (at := place(own)) and pairs[0][0] in text_of(at) else prove.LINKING, pairs)], module
+        case "WRONG_RACES", (_, pairs, module): return [(f"theorems/lemmas/{module}.antt", pairs)], module
+        case "WRONG_THREADS", (file, _, old, new, _, *more):  # in the thread model. A pair of texts means all from the first to the second
+            its = [(file, old, new), *(edit for edits in more for edit in edits)]
+            return [(f"../refinement/threads/src/{f}.antt", [(a, b)]) for f, a, b in its if isinstance(a, str)], None
+        case "WRONG_SYSTEM", (_, file, pairs, module): return [(os.path.normpath(f"darwin/lemmas/{file}.antt"), pairs)], module
+        case "WRONG_MACOS", (_, file, pairs, module): return [(file, pairs)], module
         case "WRONG_ROUTINES", (_, _, file, old, new, _): return [(file, [(old, new)])], None
         case "WRONG_PROGRAMS", (_, file, pairs, module): return [(file, pairs)], module
         case "WRONG_CODE", (_, file, old, new, *_): return [(file, [(old, new)])], None
@@ -143,7 +171,11 @@ def of_prove(prove):
             for file, pairs in found[0]: edit(PROVE, it[0], file, pairs, name not in ("WRONG_PROGRAMS", "WRONG_LIMITS"))
             if found[1] and found[1] not in modules(): fault(f"{row(PROVE, it[0])}: no module is named {found[1]}")
     for name, (file, pairs) in prove.PROOFS.items(): edit(PROVE, name, file, pairs, True)
-    for name, file in (("ODD_CODE", prove.WRITER), ("WORD_WITH_STUB", prove.FIELDS), ("FIELD_WITH_STUB", prove.REFERENCES), ("PLAIN_LOAD", prove.LINES)):
+    for name, claim in getattr(prove, "MODEL_CLAIMS", {}).items(): lemma(row(PROVE, name), claim, (A + "theory/lemmas/",))
+    if (its := set(getattr(prove, "MODEL_CLAIMS", {}))) and its != {name for name, *_ in prove.WRONG_MODEL}: fault(f"{line_of(PROVE, 'MODEL_CLAIMS = ')}: doesn't name the same as WRONG_MODEL")
+    for name, file in (("ODD_CODE", "WRITER"), ("WORD_WITH_STUB", "FIELDS"), ("FIELD_WITH_STUB", "REFERENCES"), ("PLAIN_LOAD", "LINES")):
+        if not hasattr(prove, name): continue
+        file = getattr(prove, file)
         old = getattr(prove, name)[0]; count("wrong variants' texts"); path = place(file)
         if not path or text_of(path).count(old) != 1: fault(f"{line_of(PROVE, name + ' = ')}: {path or file} has {text_of(path).count(old) if path else 0} of: {old[:120]!r}")
 
@@ -151,11 +183,15 @@ def of_prove(prove):
 def of_script(its, part, crates):
     """performs/prove.py's and quick/prove.py's rows: a name, a file, the text, what takes its place, and who refuses it."""
     script = A + ("performs/prove.py" if part == "o3" else "quick/prove.py")
-    for name, file, old, new, where in its.WRONG:
+    for name, file, old, new, where, *more in its.WRONG:
         if new is None or (part == "o3" and not isinstance(old, str)):
             for f in dict.fromkeys(f for f, *_ in old): edit(script, name, f, [(a, b) for g, a, b in old if g == f], False)
         else: edit(script, name, file, [(old, new)] if isinstance(old, str) else list(zip(old, new, strict=True)), False)
         if where is None: continue
+        if more and more[0]:  # the lemma where, which the variant may bring too
+            count("lemmas that have to refuse")
+            brought = "" if isinstance(old, str) else "\n".join(b for *_, b in old)
+            if not re.search(NAMED % (re.escape(more[0]), re.escape(more[0])), brought) and more[0] not in declared("rattle/compiler/backend/"): fault(f"{row(script, name)}: nothing declares {more[0]}")
         if part == "o3":
             crate, _, step = where.partition(" ")
             if crate not in crates or step not in ("contracts", "theorem"): fault(f"{row(script, name)}: {where} isn't a crate and a step")
@@ -178,10 +214,14 @@ def of_darwin():
     if path not in files(): return
     its = constants(path)
     for name, (of, old, new, *step) in {**its["wrong"], **its.get("controls", {})}.items():
-        for file in of.split():
-            its_file = f"rattle/compiler/backend/macho/{file}" if file.startswith("image/") else f"{A}darwin/{file}"; count("wrong variants' texts")
-            if its_file not in files(): fault(f"{row(path, name)}: there is no {its_file}")
-            elif old not in text_of(its_file): fault(f"{row(path, name)}: {its_file} has 0 of: {old[:120]!r}")
+        paths = [f"rattle/compiler/backend/macho/{file}" if file.startswith("image/") else f"{A}darwin/{file}" for file in of.split()]
+        for it in paths:
+            if it not in files(): fault(f"{row(path, name)}: there is no {it}")
+        there = [it for it in paths if it in files()]; count("wrong variants' texts", len(there))
+        # One text is in each of the files. Of several, each is in at least one.
+        for text in old if isinstance(old, tuple) else (old,):
+            lacks = [it for it in there if text not in text_of(it)]
+            if lacks and (isinstance(old, str) or lacks == there): fault(f"{row(path, name)}: {' and '.join(lacks)} has 0 of: {text[:120]!r}")
         if step and not of.endswith(".rt"): lemma(row(path, name), step[0], (A + "darwin/", "rattle/compiler/backend/macho/"))
     for name in its.get("alarms", []) + its.get("rings", []): lemma(row(path, name), name, (A + "darwin/",))
 
@@ -200,6 +240,91 @@ def of_words():
 def lemma(who, name, folders):
     count("lemmas that have to refuse")
     if not any(name in declared(f) for f in folders): fault(f"{who}: nothing in {' or '.join(folders)} declares {name}")
+
+
+# ------------------------------------------------------------------------------------------------ paths in the port's checks
+
+PORT = "rattle/tools/arm64-port/"
+SOURCES = re.compile(r"rattle/(compiler|library|logic|bootstrap|bazel|antt|tests)/")
+
+
+class Unknown(Exception): pass
+
+
+def path_given(n, names, script):
+    """The text that an expression gives, if that is known without running anything."""
+    known = lambda n: path_given(n, names, script)
+    match n:
+        case ast.Constant(value=str()): return n.value
+        case ast.Name(id="__file__"): return f"{ROOT}/{script}"
+        case ast.Name(ctx=ast.Load()) if n.id in names: return names[n.id]
+        case ast.BinOp(op=ast.Div()): return os.path.join(known(n.left), known(n.right))
+        case ast.BinOp(op=ast.Add()): return known(n.left) + known(n.right)
+        case ast.JoinedStr(): return "".join(known(v.value if isinstance(v, ast.FormattedValue) else v) for v in n.values)
+        case ast.Attribute(attr="parent"): return os.path.dirname(known(n.value))
+        case ast.Subscript(value=ast.Attribute(attr="parents"), slice=ast.Constant(value=int())):
+            path = known(n.value.value)
+            for _ in range(n.slice.value + 1): path = os.path.dirname(path)
+            return path
+        case ast.Call():
+            match ast.unparse(n.func):
+                case "Path" | "pathlib.Path" | "os.path.join" | "str" if n.args: return os.path.join(*map(known, n.args))
+                case "os.path.dirname": return os.path.dirname(known(n.args[0]))
+                case "os.path.abspath" | "os.path.realpath" | "os.path.normpath": return os.path.normpath(known(n.args[0]))
+            if isinstance(n.func, ast.Attribute) and n.func.attr in ("resolve", "absolute"): return os.path.normpath(known(n.func.value))
+            if isinstance(n.func, ast.Attribute) and n.func.attr == "joinpath": return os.path.join(known(n.func.value), *map(known, n.args))
+    raise Unknown
+
+
+def paths_in(script):
+    """Each path that a Python script names, with its line. Statements are read in their order, as a name may get another value on the way,
+    and a name whose value isn't known has none. A part of a longer path isn't given by itself."""
+    found, later, top = [], [], {}
+    def look(node, names):
+        try:
+            its = path_given(node, names, script)
+            found.append((node.lineno, its))
+        except Unknown:
+            for c in ast.iter_child_nodes(node):
+                if isinstance(c, (ast.expr, ast.keyword, ast.comprehension)): look(c, names)
+    def forget(names, node): [names.pop(n.id, None) for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    def visit(body, names):
+        for s in body:
+            if isinstance(s, (ast.FunctionDef, ast.ClassDef)): later.append((s, names)); continue
+            for c in ast.iter_child_nodes(s):
+                if isinstance(c, ast.withitem): look(c.context_expr, names)
+                elif isinstance(c, ast.expr): look(c, names)
+            if isinstance(s, ast.Assign):
+                for to in s.targets:
+                    both = isinstance(to, ast.Tuple) and isinstance(s.value, ast.Tuple) and len(to.elts) == len(s.value.elts)
+                    for x, y in list(zip(to.elts, s.value.elts)) if both else [(to, s.value)]:
+                        try: its = path_given(y, names, script) if isinstance(x, ast.Name) else None
+                        except Unknown: its = None
+                        forget(names, x)
+                        if its is not None: names[x.id] = its
+            elif isinstance(s, (ast.For, ast.With, ast.AugAssign)): forget(names, s)
+            for part in ("body", "orelse", "finalbody"): visit(getattr(s, part, []), names)
+            for h in getattr(s, "handlers", []): visit(h.body, names)
+    visit(ast.parse(text_of(script)).body, top)
+    while later:
+        f, names = later.pop(); own = top | names
+        if isinstance(f, ast.FunctionDef):
+            for a in ast.walk(f.args):
+                if isinstance(a, ast.arg): own.pop(a.arg, None)
+        visit(f.body, own)
+    return found
+
+
+def of_port():
+    """The sources that the checks below tools/arm64-port read. Such a check runs only on a Mac, late, and in its own folder, so a path is seen from there."""
+    for script in files():
+        if not script.startswith(PORT) or not script.endswith(".py"): continue
+        for line, path in sorted(set(paths_in(script))):
+            if "\n" in path or "*" in path or len(path) > 300: continue
+            at = os.path.relpath(os.path.join(ROOT, os.path.dirname(script), path), ROOT)
+            if not SOURCES.match(at): continue
+            count("paths in the port's checks")
+            if not os.path.lexists(f"{ROOT}/{at}"): fault(f"{script}:{line}: there is no {at}")
 
 
 # ------------------------------------------------------------------------------------------------ the other lists
@@ -251,7 +376,7 @@ def look():
         if part not in its: continue
         crates = set(its[part].prove.CRATES)
         of_script(its[part], part, crates); rows(f"{A}{folder}statements.tsv", crates)
-    of_darwin(); of_words(); entry_points()
+    of_darwin(); of_words(); entry_points(); of_port()
     by_itself("targets.tsv", A + "targets.py")
     if hasattr(ci, "same_unchecked"): by_itself("UNCHECKED.md", "rattle/tools/ci-proofs/ci_proofs.py", "unchecked")
 

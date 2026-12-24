@@ -1,0 +1,539 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A run with steps left out is a run, if what is kept has all that it read from. Each access that is kept gives what it
+-- gave before.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Frontier use has_source, raised, raised_from, why_raised
+from Rattle.arm64_order.specs.Lemmas.Joined use Comes, Reaches, comes_still, comes_twice, hop
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Allowed, Code, Done, SameBelow, State, and_next, at_first, atomic_at, begins, done_or_new, from_before, from_here,
+    gave_before, gave_here, gives_here, giving, memory_after, not_new, or_else, reads_at, reads_before, replaced, run,
+    slot_here, slot_there, stays_done, step, then, time_before, time_here, writer_after, writes_at, writes_before,
+    atomic_before
+from Rattle.arm64_order.specs.Lemmas.Traced use IsTraced, not_none, some_same
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+and_then : {one two three : ℕ} {G : Type 0} → two ≡ three → (one ≡ two) ⊎ G → (one ≡ three) ⊎ G
+and_then more (inl same) = inl (same ∙ more)
+and_then _ (inr it) = inr it
+
+before_it : {one two three : ℕ} {G : Type 0} → one ≡ two → (two ≡ three) ⊎ G → (one ≡ three) ⊎ G
+before_it more (inl same) = inl (more ∙ same)
+before_it _ (inr it) = inr it
+
+mod _ (code : Code) (first : (address : ℕ) → ℕ) where
+  abbrev pub Touches : (s : State) → (thread slot address : ℕ) → Type 0
+  Touches s u j a =
+      (reads_at code first s u j a ≡ true) ⊎ ((n : ℕ) × (writes_at code first s u j a ≡ some n))
+
+  abbrev pub next_writes : (thread : ℕ) → State → (address : ℕ) → Option ℕ
+  next_writes t s a = code.writes t (s.slot t) (and_next code first t s) a
+
+  -- What the thread's next access touches.
+  abbrev pub NextTouches : (thread : ℕ) → State → (address : ℕ) → Type 0
+  NextTouches t s a =
+      (reads_at code first s t (s.slot t) a ≡ true) ⊎ ((n : ℕ) × (next_writes t s a ≡ some n))
+
+  -- The access at `u j` and the next one of thread `t` have a byte in common, one of them writes it, and one is plain.
+  pub data Meets (s : State) (u j t : ℕ) : Type 0 where
+    then_written : (a n : ℕ) → Touches s u j a → atomic_at code first s t (s.slot t) ≡ false → next_writes t s a ≡ some n
+        → Meets s u j t
+    was_written : (a n : ℕ) → atomic_at code first s u j ≡ false → writes_at code first s u j a ≡ some n → NextTouches t s a
+        → Meets s u j t
+    reads_from : (a : ℕ) → atomic_at code first s t (s.slot t) ≡ false → reads_at code first s t (s.slot t) a ≡ true
+        → s.writer a ≡ some (u, j)
+        → Meets s u j t
+
+  abbrev pub JoinsNext : State → Type 0
+  JoinsNext s =
+      (u j t : ℕ) → Done code first s u j → ¬ (u ≡ t) → code.can t (s.slot t) (s.gave t) ≡ true → Meets s u j t
+      → (e : ℕ) × Reaches code first (step code first t s) u j t e × (e ≤ s.slot t)
+
+  -- What is kept: some first steps of each thread, at least as many as wanted.
+  pub record Cut (s : State) (wanted : ℕ → ℕ) : Type 1 where
+    pub turns : List ℕ
+    pub ends : ℕ → ℕ
+    pub allowed : Allowed code first turns
+    pub has_wanted : (v : ℕ) → wanted v ≤ ends v
+    pub bounded : (v i : ℕ) → i < ends v → (i < wanted v) ⊎ Done code first s v i
+    pub why : (u i : ℕ) → i < ends u
+        → (i < wanted u) ⊎ ((v : ℕ) × (j : ℕ) × Done code first s v j × (j < wanted v) × Comes code first s u i v j)
+    pub closed : (v i a u j : ℕ) → Done code first s v i → i < ends v → reads_at code first s v i a ≡ true
+        → s.from v i a ≡ some (u, j) → j < ends u
+    pub few : (v : ℕ) → (run code first turns).slot v ≤ s.slot v
+    pub fewer : (v : ℕ) → (run code first turns).slot v ≤ ends v
+    pub all : (v i : ℕ) → Done code first s v i → i < ends v → i < (run code first turns).slot v
+    pub gave : (v i a : ℕ) → i < (run code first turns).slot v → (run code first turns).gave v i a ≡ s.gave v i a
+    pub clean : (a : ℕ) → s.writer a ≡ none → (run code first turns).memory a ≡ s.memory a
+    pub held : (a u i : ℕ) → s.writer a ≡ some (u, i) → i < ends u → (run code first turns).memory a ≡ s.memory a
+    -- The bytes that a dropped access read are as they were for it, if its sources are kept and nothing kept wrote them later.
+    -- `G` is what follows if something did.
+    pub quiet : (G : Type 0) (u j a : ℕ) → Done code first s u j → ends u ≤ j → reads_at code first s u j a ≡ true
+        → ((v i : ℕ) → s.from u j a ≡ some (v, i) → i < ends v)
+        → ((v i n : ℕ) → Done code first s v i → s.time u j < s.time v i → i < ends v
+          → writes_at code first s v i a ≡ some n → G)
+        → ((run code first turns).memory a ≡ s.gave u j a) ⊎ G
+
+  pub cut_nothing : (wanted : ℕ → ℕ) → Cut (begins code first) wanted
+  unfolding begins run
+  cut_nothing wanted = record {
+    turns = [];
+    ends = wanted;
+    allowed = at_first;
+    has_wanted = λ _. omega;
+    bounded = λ _ _ low. inl low;
+    why = λ _ _ low. inl low;
+    closed = λ _ _ _ _ _ done _ _ _. absurd (omega only done);
+    few = λ _. omega;
+    fewer = λ _. omega;
+    all = λ _ _ done _. absurd (omega only done);
+    gave = λ _ _ _ _. refl;
+    clean = λ _ _. refl;
+    held = λ _ _ _ _ _. refl;
+    quiet = λ _ _ _ _ done _ _ _ _. absurd (omega only done);
+  }
+
+  mod _ (limit : ℕ)
+      (is_low : (t k a : ℕ) (now : (slot address : ℕ) → ℕ) → code.reads t k now a ≡ true → a < limit)
+      (thread : ℕ) (s : State) (is_traced : IsTraced code first s) (joins : JoinsNext s)
+      (can : code.can thread (s.slot thread) (s.gave thread) ≡ true)
+      (cuts : (wanted : ℕ → ℕ) → Cut s wanted) (wanted : ℕ → ℕ) where
+    abbrev after : State
+    after = step code first thread s
+
+    abbrev at : ℕ
+    at = s.slot thread
+
+    abbrev IsNew : (u j : ℕ) → Type 0
+    IsNew u j = (u ≡ thread) × (j ≡ at)
+
+    split : (u j : ℕ) → Done code first after u j → Done code first s u j ⊎ IsNew u j
+    split = done_or_new code first thread s
+
+    stays : (u j : ℕ) → Done code first s u j → Done code first after u j
+    stays = stays_done code first thread s
+
+    done_here : Done code first after thread at
+    done_here = omega only (slot_here code first thread s)
+
+    -- What the new access does to a byte.
+    here : (a : ℕ) → ((n : ℕ) × (writes_at code first after thread at a ≡ some n) × (after.writer a ≡ some (thread, at)))
+        ⊎ ((writes_at code first after thread at a ≡ none) × (after.writer a ≡ s.writer a) × (after.memory a ≡ s.memory a))
+    here a = go (writes_at code first after thread at a) refl
+      where
+        go : (wrote : Option ℕ) → writes_at code first after thread at a ≡ wrote
+            → ((n : ℕ) × (writes_at code first after thread at a ≡ some n) × (after.writer a ≡ some (thread, at)))
+              ⊎ ((writes_at code first after thread at a ≡ none) × (after.writer a ≡ s.writer a)
+                × (after.memory a ≡ s.memory a))
+        go (some n) is =
+            inl (n, is, writer_after code first thread s a ∙ ap (λ it. replaced it (some (thread, at)) (s.writer a)) is)
+        go none is =
+            inr (is, writer_after code first thread s a ∙ ap (λ it. replaced it (some (thread, at)) (s.writer a)) is,
+              memory_after code first thread s a ∙ ap (λ it. or_else it (s.memory a)) is)
+
+    old_from : (v i a : ℕ) → Done code first s v i → after.from v i a ≡ s.from v i a
+    old_from v i a done = ap (λ it. it a) (from_before code first thread s v i (not_new code first thread s v i done))
+
+    old_time : (v i : ℕ) → Done code first s v i → after.time v i ≡ s.time v i
+    old_time v i done = time_before code first thread s v i (not_new code first thread s v i done)
+
+    old_gave : (v i a : ℕ) → Done code first s v i → after.gave v i a ≡ s.gave v i a
+    old_gave v i a done = gave_before code first thread s v i a (not_new code first thread s v i done)
+
+    old_reads : (v i a : ℕ) → Done code first s v i → reads_at code first after v i a ≡ reads_at code first s v i a
+    old_reads v i a done = reads_before code first thread s v i a (omega only done)
+
+    gives_memory : (a : ℕ) → reads_at code first after thread at a ≡ true → after.gave thread at a ≡ s.memory a
+    unfolding giving
+    gives_memory a reads_here =
+        gives_here code first thread s a
+          ∙ ap (λ b. cond b (s.memory a) 0)
+            (sym (reads_before code first thread s thread at a (omega)) ∙ reads_here)
+
+    -- ### It is left out
+
+    mod _ (dropped : wanted thread ≤ at) where
+      it : Cut s wanted
+      it = cuts wanted
+
+      not_kept : at < it.ends thread → ⊥
+      not_kept low = elim (it.bounded thread at low) [
+        | inl below ↦ omega only (below, dropped)
+        | inr done ↦ omega only done
+      ]
+
+      new_not_kept : (v i : ℕ) → IsNew v i → i < it.ends v → ⊥
+      new_not_kept v i (same, last) low =
+          not_kept (subst (λ n. n < it.ends thread) last (subst (λ u. i < it.ends u) same low))
+
+      leaves_out : Cut after wanted
+      leaves_out = record {
+        turns = it.turns;
+        ends = it.ends;
+        allowed = it.allowed;
+        has_wanted = it.has_wanted;
+        bounded = λ v i low. elim (it.bounded v i low) [
+          | inl below ↦ inl below
+          | inr done ↦ inr (stays v i done)
+        ];
+        why = λ u i low. elim (it.why u i low) [
+          | inl below ↦ inl below
+          | inr (v, j, done, below, comes) ↦
+              inr (v, j, stays v j done, below, comes_still code first thread s is_traced u i v j comes)
+        ];
+        closed = λ v i a u j done low reads is. elim (split v i done) [
+          | inr new ↦ absurd (new_not_kept v i new low)
+          | inl old ↦ it.closed v i a u j old low (sym (old_reads v i a old) ∙ reads) (sym (old_from v i a old) ∙ is)
+        ];
+        few = few;
+        fewer = it.fewer;
+        all = λ v i done low. elim (split v i done) [
+          | inr new ↦ absurd (new_not_kept v i new low)
+          | inl old ↦ it.all v i old low
+        ];
+        gave = λ v i a low.
+            it.gave v i a low ∙ sym (old_gave v i a (omega only (low, it.few v)));
+        clean = λ a is. elim (here a) [
+          | inl (n, _, writer) ↦ absurd (not_none (sym writer ∙ is))
+          | inr (_, writer, memory) ↦ it.clean a (sym writer ∙ is) ∙ sym memory
+        ];
+        held = λ a u i is low. elim (here a) [
+          | inl (n, _, writer) ↦
+              let same = some_same (sym is ∙ writer) in
+              absurd (new_not_kept u i (ap (λ w. w.0) same, ap (λ w. w.1) same) low)
+          | inr (_, writer, memory) ↦ it.held a u i (sym writer ∙ is) low ∙ sym memory
+        ];
+        quiet = quiet;
+      }
+        where
+          few : (v : ℕ) → (run code first it.turns).slot v ≤ after.slot v
+          few v = elim (ℕ_discrete v thread) [
+            | yes same ↦ subst (λ u. (run code first it.turns).slot u ≤ after.slot u) (sym same)
+                (omega only (it.few thread, slot_here code first thread s))
+            | no other ↦ omega only (it.few v, slot_there code first thread s v other)
+          ]
+
+          quiet : (G : Type 0) (u j a : ℕ) → Done code first after u j → it.ends u ≤ j → reads_at code first after u j a ≡ true
+              → ((v i : ℕ) → after.from u j a ≡ some (v, i) → i < it.ends v)
+              → ((v i n : ℕ) → Done code first after v i → after.time u j < after.time v i → i < it.ends v
+                → writes_at code first after v i a ≡ some n → G)
+              → ((run code first it.turns).memory a ≡ after.gave u j a) ⊎ G
+          quiet G u j a done high reads has_sources no_writes = elim (split u j done) [
+            | inl old ↦
+                and_then (sym (old_gave u j a old)) (it.quiet G u j a old high (sym (old_reads u j a old) ∙ reads)
+                  (λ v i is. has_sources v i (old_from u j a old ∙ is))
+                  (λ v i n gone less low writes.
+                    no_writes v i n (stays v i gone) (omega only (less, old_time u j old, old_time v i gone)) low
+                      (writes_before code first thread s v i a gone ∙ writes)))
+            | inr (same, last) ↦
+                inl (subst (λ t. (run code first it.turns).memory a ≡ after.gave t j a) (sym same)
+                  (subst (λ n. (run code first it.turns).memory a ≡ after.gave thread n a) (sym last)
+                    (memory_same (s.writer a) refl
+                        (λ v i is. has_sources v i
+                          (ap (λ t. after.from t j a) same ∙ ap (λ n. after.from thread n a) last
+                            ∙ ap (λ w. w a) (from_here code first thread s) ∙ is))
+                      ∙ sym (gives_memory a (sym (ap (λ t. reads_at code first after t j a) same
+                        ∙ ap (λ n. reads_at code first after thread n a) last) ∙ reads)))))
+          ]
+            where
+              memory_same : (writer : Option (ℕ × ℕ)) → s.writer a ≡ writer
+                  → ((v i : ℕ) → s.writer a ≡ some (v, i) → i < it.ends v)
+                  → (run code first it.turns).memory a ≡ s.memory a
+              memory_same none is _ = it.clean a is
+              memory_same (some (v, i)) is kept = it.held a v i is (kept v i is)
+
+    -- ### It is kept
+
+    abbrev source : (a : ℕ) → Option (ℕ × ℕ)
+    source a = cond (reads_at code first s thread at a) (s.writer a) none
+
+    source_is : (a : ℕ) (w : ℕ × ℕ) → source a ≡ some w
+        → (reads_at code first s thread at a ≡ true) × (s.writer a ≡ some w)
+    source_is a w = go (reads_at code first s thread at a) refl
+      where
+        go : (b : Bool) → reads_at code first s thread at a ≡ b → cond b (s.writer a) none ≡ some w
+            → (reads_at code first s thread at a ≡ true) × (s.writer a ≡ some w)
+        go true reads is = (reads, is)
+        go false _ is = absurd (not_none (sym is))
+
+    has_new_source : (a : ℕ) (w : ℕ × ℕ) → reads_at code first s thread at a ≡ true → s.writer a ≡ some w
+        → source a ≡ some w
+    has_new_source a w reads is = ap (λ b. cond b (s.writer a) none) reads ∙ is
+
+    new_reads : (a : ℕ) → reads_at code first after thread at a ≡ reads_at code first s thread at a
+    new_reads a = reads_before code first thread s thread at a (omega)
+
+    -- What the new access reads from comes before it.
+    pub source_comes : (a u i : ℕ) → source a ≡ some (u, i) → Comes code first after u i thread at
+    source_comes a u i is = elim (ℕ_discrete u thread) [
+      | yes same ↦
+          let low : i < s.slot thread = subst (λ t. i < s.slot t) same writer.0 in
+          inl (same, omega only low)
+      | no other ↦ go other (atomic_at code first s u i) refl (atomic_at code first s thread at) refl
+    ]
+      where
+        reads : reads_at code first s thread at a ≡ true
+        reads = (source_is a (u, i) is).0
+
+        wrote : s.writer a ≡ some (u, i)
+        wrote = (source_is a (u, i) is).1
+
+        writer : Done code first s u i × (writes_at code first s u i a ≡ some (s.memory a))
+        writer = is_traced.has_writer a (u, i) wrote
+
+        by_join : ¬ (u ≡ thread) → Meets s u i thread → Comes code first after u i thread at
+        by_join other meets =
+            let (e, reaches, low) = joins u i thread writer.0 other can meets in
+            inr (e, reaches, low)
+
+        go : ¬ (u ≡ thread) → (one : Bool) → atomic_at code first s u i ≡ one → (two : Bool)
+            → atomic_at code first s thread at ≡ two → Comes code first after u i thread at
+        go other _ _ false plain = by_join other (reads_from a plain reads wrote)
+        go other false plain true _ = by_join other (was_written a (s.memory a) plain writer.1 (inl reads))
+        go other true one true two =
+            inr (at, hop (omega) (record {
+              is_done = done_here;
+              address = a;
+              reads = new_reads a ∙ reads;
+              is_from = ap (λ w. w a) (from_here code first thread s) ∙ wrote;
+              writer_atomic = atomic_before code first thread s u i (omega only writer.0) ∙ one;
+              reader_atomic = atomic_before code first thread s thread at (omega) ∙ two;
+            }), omega)
+
+    mod _ (kept : at < wanted thread) where
+      abbrev more_wanted : ℕ → ℕ
+      more_wanted = raised wanted source limit
+
+      with_sources : Cut s more_wanted
+      with_sources = cuts more_wanted
+
+      abbrev r : State
+      r = run code first with_sources.turns
+
+      abbrev next : State
+      next = step code first thread r
+
+      at_kept : at < with_sources.ends thread
+      at_kept = omega only (kept, raised_from wanted source limit thread, with_sources.has_wanted thread)
+
+      slot_is : r.slot thread ≡ at
+      slot_is = elim (dec_lt (r.slot thread) at) [
+        | yes less ↦
+            absurd (omega only (with_sources.all thread (r.slot thread) less (omega only (less, at_kept))))
+        | no not_less ↦ omega only (not_less, with_sources.few thread)
+      ]
+
+      source_kept : (a u i : ℕ) → reads_at code first s thread at a ≡ true → s.writer a ≡ some (u, i)
+          → i < with_sources.ends u
+      source_kept a u i reads is =
+          omega only (
+            has_source wanted source limit a u i (is_low thread at a (s.gave thread) reads) (has_new_source a (u, i) reads is),
+            with_sources.has_wanted u)
+
+      same_memory : (a : ℕ) → reads_at code first s thread at a ≡ true → r.memory a ≡ s.memory a
+      same_memory a reads = go (s.writer a) refl
+        where
+          go : (writer : Option (ℕ × ℕ)) → s.writer a ≡ writer → r.memory a ≡ s.memory a
+          go none is = with_sources.clean a is
+          go (some (u, i)) is = with_sources.held a u i is (source_kept a u i reads is)
+
+      same_reads_here : (a : ℕ) → reads_at code first r thread (r.slot thread) a ≡ reads_at code first s thread at a
+      same_reads_here a =
+          code.same_reads thread (r.slot thread) a _ _ (λ i b low. with_sources.gave thread i b low)
+            ∙ ap (λ n. code.reads thread n (s.gave thread) a) slot_is
+
+      same_giving : (a : ℕ) → giving code first thread r a ≡ giving code first thread s a
+      unfolding giving
+      same_giving a =
+          ap (λ b. cond b (r.memory a) 0) (same_reads_here a) ∙ go (reads_at code first s thread at a) refl
+        where
+          go : (b : Bool) → reads_at code first s thread at a ≡ b → cond b (r.memory a) 0 ≡ cond b (s.memory a) 0
+          go true reads = same_memory a reads
+          go false _ = refl
+
+      same_gave : SameBelow (next.gave thread) (after.gave thread) (suc at)
+      same_gave i a low = elim (ℕ_discrete i at) [
+        | yes last ↦
+            subst (λ n. next.gave thread n a ≡ after.gave thread n a) (sym last)
+              (ap (λ n. next.gave thread n a) (sym slot_is) ∙ gives_here code first thread r a ∙ same_giving a
+                ∙ sym (gives_here code first thread s a))
+        | no other ↦
+            let old : i < r.slot thread = omega only (slot_is, low, other) in
+            gave_before code first thread r thread i a (not_new code first thread r thread i old)
+              ∙ with_sources.gave thread i a old
+              ∙ sym (old_gave thread i a (omega only (low, other)))
+      ]
+
+      same_next : SameBelow (and_next code first thread s) (and_next code first thread r) (suc at)
+      same_next i a low =
+          ap (λ h. h i a) (sym (gave_here code first thread s)) ∙ sym (same_gave i a low)
+            ∙ ap (λ h. h i a) (gave_here code first thread r)
+
+      still_can : code.can thread (r.slot thread) (r.gave thread) ≡ true
+      still_can =
+          code.same_can thread (r.slot thread) _ _ (λ i b low. with_sources.gave thread i b low)
+            ∙ ap (λ n. code.can thread n (s.gave thread)) slot_is ∙ can
+
+      next_memory : (a : ℕ) → next.memory a ≡ or_else (writes_at code first after thread at a) (r.memory a)
+      next_memory a =
+          memory_after code first thread r a
+            ∙ ap (λ n. or_else (writes_at code first next thread n a) (r.memory a)) slot_is
+            ∙ ap (λ w. or_else w (r.memory a)) (code.same_writes thread at a _ _ same_gave)
+
+      ends_new : (v i : ℕ) → IsNew v i → i < with_sources.ends v
+      ends_new v i (same, last) =
+          subst (λ u. i < with_sources.ends u) (sym same)
+            (subst (λ n. n < with_sources.ends thread) (sym last) at_kept)
+
+      few : (v : ℕ) → next.slot v ≤ after.slot v
+      few v = elim (ℕ_discrete v thread) [
+        | yes same ↦ subst (λ u. next.slot u ≤ after.slot u) (sym same)
+            (omega only (slot_is, slot_here code first thread s, slot_here code first thread r))
+        | no other ↦
+            omega only (with_sources.few v, slot_there code first thread s v other, slot_there code first thread r v other)
+      ]
+
+      fewer : (v : ℕ) → next.slot v ≤ with_sources.ends v
+      fewer v = elim (ℕ_discrete v thread) [
+        | yes same ↦ subst (λ u. next.slot u ≤ with_sources.ends u) (sym same)
+            (omega only (slot_is, at_kept, slot_here code first thread r))
+        | no other ↦ omega only (with_sources.fewer v, slot_there code first thread r v other)
+      ]
+
+      all : (v i : ℕ) → Done code first after v i → i < with_sources.ends v → i < next.slot v
+      all v i done low = elim (split v i done) [
+        | inl old ↦ stays_done code first thread r v i (with_sources.all v i old low)
+        | inr (same, last) ↦ subst (λ u. i < next.slot u) (sym same)
+            (omega only (last, slot_is, slot_here code first thread r))
+      ]
+
+      gave : (v i a : ℕ) → i < next.slot v → next.gave v i a ≡ after.gave v i a
+      gave v i a low = elim (done_or_new code first thread r v i low) [
+        | inl old ↦
+            gave_before code first thread r v i a (not_new code first thread r v i old)
+              ∙ with_sources.gave v i a old
+              ∙ sym (old_gave v i a (omega only (old, with_sources.few v)))
+        | inr (same, last) ↦
+            subst (λ u. next.gave u i a ≡ after.gave u i a) (sym same)
+              (same_gave i a (omega only (last, slot_is)))
+      ]
+
+      bounded : (v i : ℕ) → i < with_sources.ends v → (i < wanted v) ⊎ Done code first after v i
+      bounded v i low = elim (with_sources.bounded v i low) [
+        | inr done ↦ inr (stays v i done)
+        | inl below ↦ elim (why_raised wanted source limit v i below) [
+          | inl old ↦ inl old
+          | inr (a, k, _, is, high) ↦
+              let there = (is_traced.has_writer a (v, k) (source_is a (v, k) is).1).0 in
+              inr (stays v i (omega only (there, high)))
+        ]
+      ]
+
+      -- What is kept for the sources comes before the new access.
+      from_wanted : (v j : ℕ) → j < more_wanted v → (j < wanted v) ⊎ Comes code first after v j thread at
+      from_wanted v j below = elim (why_raised wanted source limit v j below) [
+        | inl old ↦ inl old
+        | inr (a, k, _, is, high) ↦
+            inr (comes_twice code first after v j v k thread at (inl (refl, high)) (source_comes a v k is))
+      ]
+
+      why : (u i : ℕ) → i < with_sources.ends u
+          → (i < wanted u)
+            ⊎ ((v : ℕ) × (j : ℕ) × Done code first after v j × (j < wanted v) × Comes code first after u i v j)
+      why u i low = elim (with_sources.why u i low) [
+        | inl below ↦ elim (from_wanted u i below) [
+          | inl old ↦ inl old
+          | inr comes ↦ inr (thread, at, done_here, kept, comes)
+        ]
+        | inr (v, j, done, below, comes) ↦
+            let still = comes_still code first thread s is_traced u i v j comes in
+            elim (from_wanted v j below) [
+              | inl old ↦ inr (v, j, stays v j done, old, still)
+              | inr last ↦ inr (thread, at, done_here, kept, comes_twice code first after u i v j thread at still last)
+            ]
+      ]
+
+      closed : (v i a u j : ℕ) → Done code first after v i → i < with_sources.ends v
+          → reads_at code first after v i a ≡ true → after.from v i a ≡ some (u, j) → j < with_sources.ends u
+      closed v i a u j done low reads is = elim (split v i done) [
+        | inl old ↦
+            with_sources.closed v i a u j old low (sym (old_reads v i a old) ∙ reads) (sym (old_from v i a old) ∙ is)
+        | inr (same, last) ↦
+            source_kept a u j
+              (sym (new_reads a) ∙ sym (ap (λ t. reads_at code first after t i a) same
+                ∙ ap (λ n. reads_at code first after thread n a) last) ∙ reads)
+              (sym (ap (λ t. after.from t i a) same ∙ ap (λ n. after.from thread n a) last
+                ∙ ap (λ w. w a) (from_here code first thread s)) ∙ is)
+      ]
+
+      clean : (a : ℕ) → after.writer a ≡ none → next.memory a ≡ after.memory a
+      clean a is = elim (here a) [
+        | inl (n, _, writer) ↦ absurd (not_none (sym writer ∙ is))
+        | inr (no_write, writer, memory) ↦
+            next_memory a ∙ ap (λ w. or_else w (r.memory a)) no_write ∙ with_sources.clean a (sym writer ∙ is)
+              ∙ sym memory
+      ]
+
+      held : (a u i : ℕ) → after.writer a ≡ some (u, i) → i < with_sources.ends u → next.memory a ≡ after.memory a
+      held a u i is low = elim (here a) [
+        | inl (n, writes, _) ↦
+            next_memory a ∙ ap (λ w. or_else w (r.memory a)) writes
+              ∙ sym (memory_after code first thread s a ∙ ap (λ w. or_else w (s.memory a)) writes)
+        | inr (no_write, writer, memory) ↦
+            next_memory a ∙ ap (λ w. or_else w (r.memory a)) no_write ∙ with_sources.held a u i (sym writer ∙ is) low
+              ∙ sym memory
+      ]
+
+      quiet : (G : Type 0) (u j a : ℕ) → Done code first after u j → with_sources.ends u ≤ j → reads_at code first after u j a ≡ true
+          → ((v i : ℕ) → after.from u j a ≡ some (v, i) → i < with_sources.ends v)
+          → ((v i n : ℕ) → Done code first after v i → after.time u j < after.time v i → i < with_sources.ends v
+            → writes_at code first after v i a ≡ some n → G)
+          → (next.memory a ≡ after.gave u j a) ⊎ G
+      quiet G u j a done high reads has_sources no_writes = elim (split u j done) [
+        | inr new ↦ absurd (omega only (high, ends_new u j new))
+        | inl old ↦
+            let later : after.time u j < after.time thread at =
+              omega only (old_time u j old, is_traced.is_past u j old, time_here code first thread s) in
+            elim (here a) [
+              | inl (n, writes, _) ↦ inr (no_writes thread at n done_here later at_kept writes)
+              | inr (no_write, _, _) ↦
+                  before_it (next_memory a ∙ ap (λ w. or_else w (r.memory a)) no_write)
+                    (and_then (sym (old_gave u j a old))
+                      (with_sources.quiet G u j a old high (sym (old_reads u j a old) ∙ reads)
+                        (λ v i is. has_sources v i (old_from u j a old ∙ is))
+                        (λ v i n gone less low writes.
+                          no_writes v i n (stays v i gone) (omega only (less, old_time u j old, old_time v i gone)) low
+                            (writes_before code first thread s v i a gone ∙ writes))))
+            ]
+      ]
+
+      keeps_it : Cut after wanted
+      unfolding run
+      keeps_it = record {
+        turns = thread ∷ with_sources.turns;
+        ends = with_sources.ends;
+        allowed = then with_sources.allowed still_can;
+        has_wanted = λ v. omega only (raised_from wanted source limit v, with_sources.has_wanted v);
+        bounded = bounded;
+        why = why;
+        closed = closed;
+        few = few;
+        fewer = fewer;
+        all = all;
+        gave = gave;
+        clean = clean;
+        held = held;
+        quiet = quiet;
+      }
+
+    pub one_more : Cut after wanted
+    one_more = elim (dec_lt at (wanted thread)) [
+      | yes kept ↦ keeps_it kept
+      | no dropped ↦ leaves_out (omega only dropped)
+    ]

@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What a call that maps pages does to the process**, all of it at once: the thread asks, the system gives pages that were gone, with zeros in
+-- them, and the thread goes on. Or the system refuses, and then nothing changes.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theorems.specs.Lemmas.Freed use HasMoved
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, IsGone, IsLanded, goes_twice, one_step, still_awake
+from RattleFunction.Processor use Processor
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use end_of, in_range, range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use maps, whole_pages
+from RattleThreads.Machine use
+    Host, Process, Task, answered, by_kernel, by_user, charged, entered, enters, grants_pages, in_kernel, ready, refuses_pages, reserves_pages,
+    resumes, with_task, working
+from RattleThreads.Proofs.Endless.Timeline use assigned_other, assigned_same
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} (host : Host processor) where
+  -- One thread has got pages, and each byte of them is 0.
+  pub record HasGot (now : Process processor) (t : ThreadId) (after : processor.Registers) (start size : ℕ) (next : Process processor)
+      : Type 0 where
+    pub goes : Goes host now next
+    pub is_landed : IsLanded host next
+    pub here : next.tasks t ≡ ready after
+    pub there : (other : ThreadId) → ¬ (other ≡ t) → next.tasks other ≡ now.tasks other
+    pub ram : (a : ℕ) → next.memory.ram a ≡ cond (in_range (whole_pages (range start size)) a) 0 (now.memory.ram a)
+    pub gone : (a : ℕ) → in_range (whole_pages (range start size)) a ≡ false → IsGone host now a → IsGone host next a
+
+  mod _ (now : Process processor) (landed : IsLanded host now) (t : ThreadId) (asker after : processor.Registers) (size : ℕ)
+      (is_at : now.tasks t ≡ ready asker) (asks : host.kernel.service_at asker ≡ some (maps size)) where
+    pub inside : Process processor
+    inside = with_task now t (in_kernel asker (maps size) entered)
+
+    mod _ where
+      unfolding inside
+
+      is_inside : inside.tasks t ≡ in_kernel asker (maps size) entered
+      is_inside = assigned_same now.tasks t (in_kernel asker (maps size) entered)
+
+      goes_inside : Goes host now inside
+      goes_inside = one_step host t landed.goes_on (by_user is_at (enters asks))
+
+    pub reserved : Process processor
+    reserved = with_task (record inside { ledger = charged inside.ledger (maps size) }) t (in_kernel asker (maps size) working)
+
+    mod _ where
+      unfolding inside reserved
+
+      is_reserved : reserved.tasks t ≡ in_kernel asker (maps size) working
+      is_reserved = assigned_same inside.tasks t (in_kernel asker (maps size) working)
+
+      goes_reserved : Goes host now reserved
+      goes_reserved = goes_twice host goes_inside (one_step host t landed.goes_on (by_kernel is_inside reserves_pages))
+
+      pub gets : (start : ℕ) → start % 4096 ≡ 0 → 4096 ≤ start → end_of (whole_pages (range start size)) + 4096 ≤ 2 ^ 47
+          → ((a : ℕ) → in_range (whole_pages (range start size)) a ≡ true → IsGone host now a)
+          → host.kernel.Resumes asker (pos start) after
+          → (next : Process processor) × HasGot now t after start size next
+      gets start is_page above below free resumed = (_, record {
+          goes = goes_twice host goes_reserved (goes_twice host
+            (one_step host t landed.goes_on (by_kernel is_reserved (grants_pages start is_page above below λ a here.
+              rw ((free a here).isnt_loaded, (free a here).isnt_mapped, (free a here).isnt_leaving) refl)))
+            (one_step host t landed.goes_on
+              (by_user (assigned_same reserved.tasks t (in_kernel asker (maps size) (answered (pos start)))) (resumes resumed))));
+          is_landed = record {
+            goes_on = landed.goes_on; nothing_waits = landed.nothing_waits;
+            is_awake =
+                still_awake (still_awake (still_awake (still_awake landed.is_awake t (λ _. refl)) t (λ _. refl)) t (λ _. refl)) t (λ _. refl);
+          };
+          here = assigned_same got.tasks t (ready after);
+          there = λ other differs.
+              assigned_other got.tasks t (ready after) other differs
+              ∙ assigned_other reserved.tasks t (in_kernel asker (maps size) (answered (pos start))) other differs
+              ∙ assigned_other inside.tasks t (in_kernel asker (maps size) working) other differs
+              ∙ assigned_other now.tasks t (in_kernel asker (maps size) entered) other differs;
+          ram = λ _. refl;
+          gone = λ a outside it. record {
+            isnt_loaded = it.isnt_loaded;
+            isnt_mapped = rw (outside, it.isnt_mapped) refl;
+            isnt_leaving = it.isnt_leaving;
+            isnt_stable = it.isnt_stable;
+          };
+        })
+        where
+          got : Process processor
+          got = with_task reserved t (in_kernel asker (maps size) (answered (pos start)))
+
+      pub gets_none : (error : ℕ) → host.kernel.Resumes asker (negsuc error) after → (next : Process processor) × HasMoved host now t (ready after) next
+      gets_none error resumed = (_, record {
+          goes = goes_twice host goes_inside (goes_twice host
+            (one_step host t landed.goes_on (by_kernel is_inside (refuses_pages error)))
+            (one_step host t landed.goes_on
+              (by_user (assigned_same inside.tasks t (in_kernel asker (maps size) (answered (negsuc error)))) (resumes resumed))));
+          is_landed = record {
+            goes_on = landed.goes_on; nothing_waits = landed.nothing_waits;
+            is_awake = still_awake (still_awake (still_awake landed.is_awake t (λ _. refl)) t (λ _. refl)) t (λ _. refl);
+          };
+          here = assigned_same refused.tasks t (ready after);
+          there = λ other differs.
+              assigned_other refused.tasks t (ready after) other differs
+              ∙ assigned_other inside.tasks t (in_kernel asker (maps size) (answered (negsuc error))) other differs
+              ∙ assigned_other now.tasks t (in_kernel asker (maps size) entered) other differs;
+          ram = λ _. refl;
+          gone = λ _ it. record {
+            isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_leaving = it.isnt_leaving; isnt_stable = it.isnt_stable;
+          };
+        })
+        where
+          refused : Process processor
+          refused = with_task inside t (in_kernel asker (maps size) (answered (negsuc error)))

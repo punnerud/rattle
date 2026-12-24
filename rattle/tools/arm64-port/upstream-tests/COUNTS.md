@@ -127,7 +127,7 @@ The `interpret-darwin` rows are newer: from a compiler (sha256 `31f294c4...`) an
 
 ### Real bug: 2 rows
 
-- **fail**, macOS refuses to read or write 2 GiB or more at once, and std asked for that; std now does a part, as on Linux, but the compiler of this run was built before that; one built after it writes the 6 GB object, and stops at the link, which can't take 2 GiB or more: `config:large_code` (baseline), `config:large_code` (dev)
+- **fail**, macOS refuses to read or write 2 GiB or more at once, and std asked for that; std now does a part, as on Linux, but the compiler of this run was built before that; one built after it writes dev's 6 GB object, and its link refuses it, since a section would reach 2 GiB; baseline's link was never tried with such a compiler: `config:large_code` (baseline), `config:large_code` (dev)
 
 ### Known gap in the port: 5 rows
 

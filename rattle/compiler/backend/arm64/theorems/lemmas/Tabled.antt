@@ -1,0 +1,180 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The kernel's table and the process's pages.** The table of `order` has a byte for each page of 16 KiB, and the process has its own word of what is
+-- mapped. They needn't say the same at each moment, as a call has two steps in the one and several others in the other. This is what holds between
+-- them all the time, and what a thread's move must do for it to go on holding.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_order.specs.Lemmas.Threads use put, put_other, put_same
+from Rattle.arm64_theorems.specs.Lemmas.Landed use IsGone
+from RattleFunction.Processor use Processor
+from RattleLanguage.Bytes use in_range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use unmaps, whole_pages
+from RattleThreads.Machine use Host, Process, Task, answered, in_kernel
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The pages that a thread has given back, in a call that hasn't returned.
+abbrev pub freeing : {processor : Processor} → Task processor → (address : ℕ) → Bool
+freeing (in_kernel _ (unmaps part) (answered _)) = in_range (whole_pages part)
+freeing _ = λ _. false
+
+-- The bytes that the table has given to a thread, in a call to map pages that hasn't returned. The process has them as gone until then.
+-- `left` are those with zeros still to come.
+pub record Owed : Type 0 where
+  pub pages : (address : ℕ) → Bool
+  pub left : (address : ℕ) → Bool
+
+abbrev pub nothing_owed : Owed
+nothing_owed = record { pages = λ _. false; left = λ _. false }
+
+abbrev pub entry : (address : ℕ) → ℕ
+entry a = 2 ^ 65 + a / 2 ^ 14
+
+mod _ {processor : Processor} (host : Host processor) where
+  pub record IsTabled (memory : (address : ℕ) → ℕ) (owed : ThreadId → Owed) (now : Process processor) : Type 0 where
+    -- What the table has as free is gone.
+    pub free_is_gone : (a : ℕ) → a < 2 ^ 47 → memory (entry a) ≡ 0 → IsGone host now a
+    -- What a thread gives back is gone at once, the table still has it as taken, and only one thread can give a page back.
+    pub are_gone : (t : ThreadId) (a : ℕ) → freeing (now.tasks t) a ≡ true → IsGone host now a
+    pub still_taken : (t : ThreadId) (a : ℕ) → a < 2 ^ 47 → freeing (now.tasks t) a ≡ true → ¬ (memory (entry a) ≡ 0)
+    pub once : (one two : ThreadId) → ¬ (one ≡ two) → (a : ℕ) → freeing (now.tasks one) a ≡ true → freeing (now.tasks two) a ≡ true → ⊥
+    -- What a thread is owed is gone, taken in the table, and no other's.
+    pub owed_is_low : (t : ThreadId) (a : ℕ) → (owed t).pages a ≡ true → a < 2 ^ 47
+    pub owed_is_gone : (t : ThreadId) (a : ℕ) → (owed t).pages a ≡ true → IsGone host now a
+    pub owed_is_taken : (t : ThreadId) (a : ℕ) → (owed t).pages a ≡ true → ¬ (memory (entry a) ≡ 0)
+    pub owed_isn't_freed : (t u : ThreadId) (a : ℕ) → (owed t).pages a ≡ true → freeing (now.tasks u) a ≡ true → ⊥
+    pub owed_once : (one two : ThreadId) → ¬ (one ≡ two) → (a : ℕ) → (owed one).pages a ≡ true → (owed two).pages a ≡ true → ⊥
+    pub has_zeros : (t : ThreadId) (a : ℕ) → (owed t).pages a ≡ true → (owed t).left a ≡ false → memory a ≡ 0
+
+  -- What one thread does, by all that the table is asked about.
+  pub record IsMove (memory : (address : ℕ) → ℕ) (owed : ThreadId → Owed) (now : Process processor) (t : ThreadId)
+      (memory_then : (address : ℕ) → ℕ) (then : Owed) (next : Process processor) : Type 0 where
+    pub there : (other : ThreadId) → ¬ (other ≡ t) → next.tasks other ≡ now.tasks other
+    -- Only pages that it was owed come back.
+    pub gone : (a : ℕ) → IsGone host now a → IsGone host next a ⊎ ((owed t).pages a ≡ true)
+    -- It marks no page as free but those that it gives back.
+    pub marks : (a : ℕ) → a < 2 ^ 47 → memory_then (entry a) ≡ 0 → (memory (entry a) ≡ 0) ⊎ (freeing (now.tasks t) a ≡ true)
+    -- It stores nothing but zeros in what others are owed.
+    pub leaves : (a : ℕ) → (other : ThreadId) → ¬ (other ≡ t) → (owed other).pages a ≡ true → (memory_then a ≡ memory a) ⊎ (memory_then a ≡ 0)
+    pub frees : (a : ℕ) → freeing (next.tasks t) a ≡ true
+        → ((freeing (now.tasks t) a ≡ true) × (a < 2 ^ 47 → memory_then (entry a) ≡ 0 → memory (entry a) ≡ 0))
+          ⊎ (IsGone host next a × ¬ (IsGone host now a))
+    pub is_owed : (a : ℕ) → then.pages a ≡ true
+        → ((owed t).pages a ≡ true) ⊎ ((a < 2 ^ 47) × (memory (entry a) ≡ 0))
+    pub owed_there : (a : ℕ) → then.pages a ≡ true → IsGone host next a × ¬ (memory_then (entry a) ≡ 0)
+    pub zeros_there : (a : ℕ) → then.pages a ≡ true → then.left a ≡ false → memory_then a ≡ 0
+
+  pub still_tabled : {memory memory_then : (address : ℕ) → ℕ} {owed : ThreadId → Owed} {now next : Process processor} {t : ThreadId} {then : Owed}
+      → IsTabled memory owed now → IsMove memory owed now t memory_then then next → IsTabled memory_then (put owed t then) next
+  still_tabled {memory} {memory_then} {owed} {now} {next} {t} {then} it move = record {
+    free_is_gone = λ a low is_free. elim (move.marks a low is_free) [
+      | inl was_free ↦ is_gone a (it.free_is_gone a low was_free) (λ mine. it.owed_is_taken t a mine was_free)
+      | inr mine ↦ is_gone a (it.are_gone t a mine) (λ too. it.owed_isn't_freed t t a too mine)
+    ];
+    are_gone = λ u a here. elim (is_freeing u a here) [
+      | inl was ↦ is_gone a (it.are_gone u a was.0) (λ mine. it.owed_isn't_freed t u a mine was.0)
+      | inr (_, new) ↦ new.0
+    ];
+    still_taken = λ u a low here is_free. elim (is_freeing u a here) [
+      | inl was ↦ it.still_taken u a low was.0 (was.1 low is_free)
+      | inr (is_t, new) ↦ elim (move.marks a low is_free) [
+        | inl was_free ↦ new.1 (it.free_is_gone a low was_free)
+        | inr mine ↦ new.1 (it.are_gone t a mine)
+      ]
+    ];
+    once = λ one two differ a here other. elim (is_freeing one a here) [
+      | inl was ↦ elim (is_freeing two a other) [
+        | inl too ↦ it.once one two differ a was.0 too.0
+        | inr (_, new) ↦ new.1 (it.are_gone one a was.0)
+      ]
+      | inr (is_t, new) ↦ elim (is_freeing two a other) [
+        | inl too ↦ new.1 (it.are_gone two a too.0)
+        | inr (is_too, _) ↦ differ (is_t ∙ sym is_too)
+      ]
+    ];
+    owed_is_low = λ u a mine. elim (is_owing u a mine) [ | inl was ↦ it.owed_is_low u a was | inr (_, new) ↦ new.0 ];
+    owed_is_gone = λ u a mine. elim (ℕ_discrete u t) [
+      | yes is_t ↦ (move.owed_there a (here_is u a is_t mine)).0
+      | no differs ↦
+          let was = there_is u a differs mine in
+          is_gone a (it.owed_is_gone u a was) (λ too. it.owed_once u t differs a was too)
+    ];
+    owed_is_taken = λ u a mine. elim (ℕ_discrete u t) [
+      | yes is_t ↦ (move.owed_there a (here_is u a is_t mine)).1
+      | no differs ↦ λ is_free.
+          let was = there_is u a differs mine in
+          elim (move.marks a (it.owed_is_low u a was) is_free) [
+            | inl was_free ↦ it.owed_is_taken u a was was_free
+            | inr freed ↦ it.owed_isn't_freed u t a was freed
+          ]
+    ];
+    owed_isn't_freed = λ u v a mine here. elim (is_owing u a mine) [
+      | inl was ↦ elim (is_freeing v a here) [
+        | inl too ↦ it.owed_isn't_freed u v a was too.0
+        | inr (_, new) ↦ new.1 (it.owed_is_gone u a was)
+      ]
+      | inr (_, new) ↦ elim (is_freeing v a here) [
+        | inl too ↦ it.still_taken v a new.0 too.0 new.1
+        | inr (_, too) ↦ too.1 (it.free_is_gone a new.0 new.1)
+      ]
+    ];
+    owed_once = λ one two differ a mine other. elim (is_owing one a mine) [
+      | inl was ↦ elim (is_owing two a other) [
+        | inl too ↦ it.owed_once one two differ a was too
+        | inr (_, new) ↦ it.owed_is_taken one a was new.1
+      ]
+      | inr (is_t, new) ↦ elim (is_owing two a other) [
+        | inl too ↦ it.owed_is_taken two a too new.1
+        | inr (is_too, _) ↦ differ (is_t ∙ sym is_too)
+      ]
+    ];
+    has_zeros = λ u a mine none_left. elim (ℕ_discrete u t) [
+      | yes is_t ↦ move.zeros_there a (here_is u a is_t mine) (sym (ap (λ (o : Owed). o.left a) (now_owed u is_t)) ∙ none_left)
+      | no differs ↦
+          let was = there_is u a differs mine in
+          let zero_before = it.has_zeros u a was (sym (ap (λ (o : Owed). o.left a) (put_other owed t then u differs)) ∙ none_left) in
+          elim (move.leaves a u differs was) [ | inl same ↦ same ∙ zero_before | inr is_0 ↦ is_0 ]
+    ];
+  }
+    where
+      is_gone : (a : ℕ) → IsGone host now a → ((owed t).pages a ≡ true → ⊥) → IsGone host next a
+      is_gone a gone not_mine = elim (move.gone a gone) [ | inl still ↦ still | inr mine ↦ absurd (not_mine mine) ]
+
+      now_owed : (u : ThreadId) → u ≡ t → put owed t then u ≡ then
+      now_owed u is_t = ap (put owed t then) is_t ∙ put_same owed t then
+
+      here_is : (u : ThreadId) (a : ℕ) → u ≡ t → (put owed t then u).pages a ≡ true → then.pages a ≡ true
+      here_is u a is_t mine = sym (ap (λ (o : Owed). o.pages a) (now_owed u is_t)) ∙ mine
+
+      there_is : (u : ThreadId) (a : ℕ) → ¬ (u ≡ t) → (put owed t then u).pages a ≡ true → (owed u).pages a ≡ true
+      there_is u a differs mine = sym (ap (λ (o : Owed). o.pages a) (put_other owed t then u differs)) ∙ mine
+
+      is_owing : (u : ThreadId) (a : ℕ) → (put owed t then u).pages a ≡ true
+          → ((owed u).pages a ≡ true) ⊎ ((u ≡ t) × ((a < 2 ^ 47) × (memory (entry a) ≡ 0)))
+      is_owing u a mine = elim (ℕ_discrete u t) [
+        | no differs ↦ inl (there_is u a differs mine)
+        | yes is_t ↦ elim (move.is_owed a (here_is u a is_t mine)) [
+          | inl was ↦ inl (subst (λ u. (owed u).pages a ≡ true) (sym is_t) was)
+          | inr new ↦ inr (is_t, new)
+        ]
+      ]
+
+      is_freeing : (u : ThreadId) (a : ℕ) → freeing (next.tasks u) a ≡ true
+          → ((freeing (now.tasks u) a ≡ true) × (a < 2 ^ 47 → memory_then (entry a) ≡ 0 → memory (entry a) ≡ 0))
+            ⊎ ((u ≡ t) × (IsGone host next a × ¬ (IsGone host now a)))
+      is_freeing u a here = elim (ℕ_discrete u t) [
+        | yes is_t ↦ elim (move.frees a (subst (λ u. freeing (next.tasks u) a ≡ true) is_t here)) [
+          | inl was ↦ inl (subst (λ u. freeing (now.tasks u) a ≡ true) (sym is_t) was.0, was.1)
+          | inr new ↦ inr (is_t, new)
+        ]
+        | no differs ↦
+            let was = subst (λ task. freeing task a ≡ true) (move.there u differs) here in
+            inl (was, λ low is_free. elim (move.marks a low is_free) [
+              | inl was_free ↦ was_free
+              | inr mine ↦ absurd (it.once u t differs a was mine)
+            ])
+      ]

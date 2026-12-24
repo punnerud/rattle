@@ -7,7 +7,7 @@
 -- The items but those two are those of `arm64_witness` in roscopeco/rattle, commit da0d20e22, which gives each a
 -- slot.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
 from Rattle.arm64_darwin.specs.Lemmas.Bytes use AreBytes, same_byte
 from Rattle.arm64_darwin.specs.Lemmas.Entering use room_symbol
@@ -21,15 +21,15 @@ from Rattle.arm64_witness.specs.Lemmas.Layout use
     items, lines_in, settings_slot, slot_of, space, symbol_in, trap_code, trap_fits, trap_slot,
     up_to
 from Rattle.arm64_witness.specs.Lemmas.Listing use
-    FitsSlot, code_of, draft_of, each_at_word, is_usable, relocated_bytes
+    AreAtWords, FitsSlot, code_of, draft_of, each_at_word, is_usable, relocated_bytes
 from Rattle.arm64_witness.specs.Lemmas.Routines use
     compare_lines, copy_lines, fill_lines, lines_of, remainder_lines
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.base.specs.Item use child_id, item_id
 from Rattle.limits.specs.TheConstants use MAX_IMAGE_BYTES, MAX_OFFSET
 from Rattle.link.specs.Link use
-    AllTargets, Defines, IsDefined, MayUse, declared_symbols, definitions_of, is_code,
-    is_thread_local, suits
+    AllTargets, Defines, IsDefined, MayUse, can_jump_to, declared_symbols, definitions_of, is_code,
+    is_jump, is_thread_local, is_whole, suits
 from Rattle.object.specs.Code use AllSlide, AreInside, Code, little_endian, slides
 from Rattle.object.specs.Contents use pointers_of, relocations_of, size_of
 from Rattle.object.specs.Lemmas.Relocate use length-relocate
@@ -91,7 +91,8 @@ is_call _ = false
 
 -- It reaches across 2 GiB, or it is a branch to the program's code.
 abbrev gets_there : Relocation Symbol → Bool
-gets_there r = leb MAX_OFFSET (reach r.field) || (is_call r.field && is_code_here r.target)
+gets_there r =
+    (leb MAX_OFFSET (reach r.field) && not (is_jump r.field)) || (is_call r.field && is_code_here r.target)
 
 abbrev pub have_slots : List (Relocation Symbol) → Bool
 have_slots [] = true
@@ -106,7 +107,7 @@ is_beside _ _ = false
 
 abbrev pub is_near : (last : ℕ) → Relocation Symbol → Bool
 is_near last r =
-    leb MAX_OFFSET (reach r.field)
+    (leb MAX_OFFSET (reach r.field) && not (is_jump r.field))
     || (is_call r.field && (is_code_here r.target || is_beside last r.target))
 
 abbrev pub are_known : (last : ℕ) → List (Relocation Symbol) → Bool
@@ -153,6 +154,42 @@ is_a_branch Abs64 never = absurd (cc only never)
 is_a_branch (Branch26OrStub _) never = absurd (cc only never)
 is_a_branch (Cond19OrStub _) never = absurd (cc only never)
 is_a_branch NearWord never = absurd (cc only never)
+
+-- What the linker asks of each: a `B` or `BL` is at a word, and goes to code.
+is_whole_there : (last : ℕ) (r : Relocation Symbol)
+    → is_near last r ≡ true
+    → r.offset % 4 ≡ 0
+    → is_whole r ≡ true
+is_whole_there last r there at_word =
+    let either : (is_jump r.field ≡ false) ⊎ (can_jump_to r.target ≡ true) = by r.field r.target there in
+    grind_qf only (either, at_word)
+  where
+    goes_on : (symbol : Symbol)
+        → (is_code_here symbol || is_beside last symbol) ≡ true
+        → can_jump_to symbol ≡ true
+    goes_on (Symbol.Function _) _ = refl
+    goes_on (Runtime _) _ = refl
+    goes_on (Symbol.Static _) never = absurd (cc only never)
+    goes_on (Symbol.ThreadLocal _) never = absurd (cc only never)
+    goes_on (Symbol.Marker _) never = absurd (cc only never)
+    goes_on _ _ = refl
+
+    by : (field : Field) (symbol : Symbol)
+        → ((leb MAX_OFFSET (reach field) && not (is_jump field))
+              || (is_call field && (is_code_here symbol || is_beside last symbol)))
+          ≡ true
+        → (is_jump field ≡ false) ⊎ (can_jump_to symbol ≡ true)
+    by Branch26 symbol there = inr (goes_on symbol (grind_qf only there))
+    by (Branch26OrStub _) _ never = absurd (grind_qf only never)
+    by _ _ _ = inl refl
+
+each_is_whole : (last : ℕ) (relocations : List (Relocation Symbol))
+    → are_known last relocations ≡ true
+    → AreAtWords relocations
+    → All (λ r. is_whole r ≡ true) relocations
+each_is_whole last relocations closed at_words k default inside =
+    is_whole_there last (get_or relocations k default) (each_has last relocations k default closed inside).2.1
+      (at_words k default inside)
 
 abbrev IsClosed : List Line → Type 0
 IsClosed lines = have_slots (code_of lines).relocations ≡ true
@@ -210,19 +247,28 @@ unnamed symbol contents = record {
   contents = contents;
 }
 
-pub code_is_fine : (symbol : Symbol) (code : Code)
+pub code_is_fine_beside : (last : ℕ) (symbol : Symbol) (code : Code)
     → suits symbol (Kinds.Code code) ≡ true
     → FitsSlot code
+    → are_known last code.relocations ≡ true
     → IsFine (unnamed symbol (Kinds.Code code))
-code_is_fine symbol code suited fits = record {
-  is_placeable = ((suited, λ _ _ never. absurd (omega only never)), (omega only, refl));
+code_is_fine_beside last symbol code suited fits closed = record {
+  is_placeable = ((suited, λ _ _ never. absurd (omega only never),
+      each_is_whole last code.relocations closed fits.at_words), (omega only, refl));
   is_plain = (omega only, λ never. cc only never);
-  are_at_words = fits.at_words;
   has_few_pointers = omega only;
   is_small = λ _. omega only fits.has_room;
   keeps_size = λ offset. length-relocate offset _ code.relocations code.bytes fits.are_inside;
   are_bytes = λ offset. relocated_bytes offset _ code.relocations code.bytes fits.are_bytes;
 }
+
+pub code_is_fine : (symbol : Symbol) (code : Code)
+    → suits symbol (Kinds.Code code) ≡ true
+    → FitsSlot code
+    → have_slots code.relocations ≡ true
+    → IsFine (unnamed symbol (Kinds.Code code))
+code_is_fine symbol code suited fits closed =
+    code_is_fine_beside 0 symbol code suited fits (known_too 0 code.relocations closed)
 
 pub tested : (bytes : List ℕ) → all (λ n. ltb n 256) bytes ≡ true → AreBytes bytes
 tested [] _ _ = omega only
@@ -254,9 +300,9 @@ room_item = unnamed room_symbol (Kinds.Zeroed 65536 4096)
 
 pub room_is_fine : IsFine room_item
 room_is_fine = record {
-  is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl));
+  is_placeable = ((refl, λ _ _ never. absurd (omega only never),
+      λ _ _ never. absurd (omega only never)), (omega only, refl));
   is_plain = (omega only, λ never. cc only never);
-  are_at_words = λ _ _ never. absurd (omega only never);
   has_few_pointers = omega only;
   is_small = λ never. absurd (cc only never);
   keeps_size = λ _. length-replicate 65536 0;
@@ -290,9 +336,8 @@ pointer_fits (suc _) _ never = absurd (omega only never)
 
 pub pointing_is_fine : IsFine pointing_item
 pointing_is_fine = record {
-  is_placeable = ((refl, pointer_fits), (omega only, refl));
+  is_placeable = ((refl, pointer_fits, λ _ _ never. absurd (omega only never)), (omega only, refl));
   is_plain = (omega only, λ never. cc only never);
-  are_at_words = λ _ _ never. absurd (omega only never);
   has_few_pointers = omega only;
   is_small = λ never. absurd (cc only never);
   keeps_size = λ _. refl;
@@ -336,13 +381,14 @@ branching_fits = record {
     its_inside (suc (suc _)) _ never = absurd (omega only never)
 
 branching_is_fine : IsFine branching_item
-branching_is_fine = code_is_fine branching_symbol branching_code refl branching_fits
+branching_is_fine = code_is_fine branching_symbol branching_code refl branching_fits refl
 
-callee_is_fine : IsFine callee_item
-callee_is_fine = code_is_fine callee_symbol add_checked_code refl callee_compiled.0
 
 callee_is_closed : have_slots add_checked_code.relocations ≡ true
 callee_is_closed = rw is_what_the_compiler_wrote.1 refl
+
+callee_is_fine : IsFine callee_item
+callee_is_fine = code_is_fine callee_symbol add_checked_code refl callee_compiled.0 callee_is_closed
 
 -- The routines that ask libSystem to read, to write and to end the process. A program needn't call them.
 abbrev pub write_symbol : Symbol
@@ -432,13 +478,13 @@ leaving_fits = record {
     inside_all (suc _) _ never = absurd (omega only never)
 
 write_is_fine : IsFine write_item
-write_is_fine = code_is_fine write_symbol (moving_code loads_write) refl writing_fits
+write_is_fine = code_is_fine write_symbol (moving_code loads_write) refl writing_fits refl
 
 read_is_fine : IsFine read_item
-read_is_fine = code_is_fine read_symbol asking_code refl reading_fits
+read_is_fine = code_is_fine read_symbol asking_code refl reading_fits refl
 
 leave_is_fine : IsFine leave_item
-leave_is_fine = code_is_fine leave_symbol (leaving_code loads_exit) refl leaving_fits
+leave_is_fine = code_is_fine leave_symbol (leaving_code loads_exit) refl leaving_fits refl
 
 -- Their names are numbers, and not the same.
 calls_differ : ¬ (write_symbol ≡ leave_symbol)
@@ -528,9 +574,9 @@ bounds_item = unnamed bounds_symbol (Kinds.Zeroed 48 8)
 
 bounds_are_fine : IsFine bounds_item
 bounds_are_fine = record {
-  is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl));
+  is_placeable = ((refl, λ _ _ never. absurd (omega only never),
+      λ _ _ never. absurd (omega only never)), (omega only, refl));
   is_plain = (omega only, λ never. cc only never);
-  are_at_words = λ _ _ never. absurd (omega only never);
   has_few_pointers = omega only;
   is_small = λ never. absurd (cc only never);
   keeps_size = λ _. length-replicate 48 0;
@@ -653,9 +699,9 @@ mod _ (tables : ℕ) (are_tables : tables ≤ 2 ^ 28) (first : Extra room_symbol
 
   constants_are_fine : IsFine (at_slot constants_slot)
   constants_are_fine = record {
-    is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl));
+    is_placeable = ((refl, λ _ _ never. absurd (omega only never),
+      λ _ _ never. absurd (omega only never)), (omega only, refl));
     is_plain = (omega only, λ never. cc only never);
-    are_at_words = λ _ _ never. absurd (omega only never);
     has_few_pointers = omega only;
     is_small = λ never. absurd (cc only never);
     keeps_size = λ _. refl;
@@ -664,9 +710,9 @@ mod _ (tables : ℕ) (are_tables : tables ≤ 2 ^ 28) (first : Extra room_symbol
 
   settings_are_fine : IsFine (at_slot settings_slot)
   settings_are_fine = record {
-    is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl));
+    is_placeable = ((refl, λ _ _ never. absurd (omega only never),
+      λ _ _ never. absurd (omega only never)), (omega only, refl));
     is_plain = (omega only, λ never. cc only never);
-    are_at_words = λ _ _ never. absurd (omega only never);
     has_few_pointers = omega only;
     is_small = λ never. absurd (cc only never);
     keeps_size = λ _. length-replicate (128 + tables) 0;
@@ -689,7 +735,7 @@ mod _ (tables : ℕ) (are_tables : tables ≤ 2 ^ 28) (first : Extra room_symbol
               rw (not_constants, not_settings) in
             subst⁻¹ (λ contents. IsFine (unnamed (symbol_in slot) contents)) is_code
               (code_is_fine (symbol_in slot) (code_there slot) (suits_code slot (code_there slot))
-                (code_fits slot))
+                (code_fits slot) (code_is_closed slot))
       ]
 
   -- ## The program
@@ -1387,7 +1433,7 @@ mod _ (tables : ℕ) (are_tables : tables ≤ 2 ^ 28) (first : Extra room_symbol
     is_small = record {
       are_few = omega only (number_of_items, more.are_few);
       are_fine =
-          each_item IsFine (code_is_fine (Runtime Start) start refl start_fits) first.is_fine
+          each_item IsFine (code_is_fine (Runtime Start) start refl start_fits start_is_closed) first.is_fine
             callee_is_fine other.is_fine bounds_are_fine write_is_fine leave_is_fine read_is_fine
             branching_is_fine (λ slot _. slot_is_fine slot) more.are_fine;
       are_distinct = are_distinct;

@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a run of threads on ARM64 keeps to, in the words of `Threads`: what each access gave, where each byte came from,
+-- and one order of all accesses that has `Ob` in it. `Graph` has Arm's rules, and this is what the proof uses of them.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, History
+from std.Bool use Bool, false, true
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub writes_it : {A : Type 0} → Option A → Bool
+writes_it none = false
+writes_it (some _) = true
+
+-- What all code has.
+pub record Laws (code : Code) (limit : ℕ) : Type 0 where
+  pub reads_low : (t k a : ℕ) (now : (slot address : ℕ) → ℕ) → code.reads t k now a ≡ true → a < limit
+  pub covers_low : (t k a : ℕ) (now : History) → code.covers t k now a ≡ true → a < limit
+  pub writes_low : (t k a n : ℕ) (now : History) → code.writes t k now a ≡ some n → a < limit
+  pub loads_only : (t k a : ℕ) (now : History) → code.only_loads t k now ≡ true → code.writes t k now a ≡ none
+
+pub record Weak (code : Code) (first : (address : ℕ) → ℕ) : Type 1 where
+  -- Which accesses there are. A thread may go on for ever.
+  pub there : (thread slot : ℕ) → Type 0
+  pub is_known : (thread slot : ℕ) → Dec (there thread slot)
+  pub from_the_start : (thread slot low : ℕ) → there thread slot → low ≤ slot → there thread low
+  pub gave : (thread : ℕ) → History
+  pub from : (thread slot address : ℕ) → Option (ℕ × ℕ)
+  pub place : (thread slot : ℕ) → ℕ
+  pub who : (place : ℕ) → ℕ × ℕ
+  pub rank : (address thread slot : ℕ) → ℕ  -- among the writes to a byte
+  -- What a write gets its value, its address or the way to it from. An access that both reads and writes needs itself.
+  pub needs : (thread load store : ℕ) → Type 0
+
+mod _ {code : Code} {first : (address : ℕ) → ℕ} (weak : Weak code first) where
+  abbrev pub Is : (t j : ℕ) → Type 0
+  Is t j = weak.there t j
+
+  abbrev pub reads_byte : (t j a : ℕ) → Bool
+  reads_byte t j a = code.reads t j (weak.gave t) a
+
+  abbrev pub atomic : (t j : ℕ) → Bool
+  atomic t j = code.is_atomic t j (weak.gave t)
+
+  abbrev pub single : (t j : ℕ) → Bool
+  single t j = code.only_loads t j (weak.gave t)
+
+  abbrev pub writes_byte : (t j a : ℕ) → Option ℕ
+  writes_byte t j a = code.writes t j (weak.gave t) a
+
+  abbrev pub Reads : (t j : ℕ) → Type 0
+  Reads t j = (a : ℕ) × (reads_byte t j a ≡ true)
+
+  abbrev pub Writes : (t j : ℕ) → Type 0
+  Writes t j = (a : ℕ) × (n : ℕ) × (writes_byte t j a ≡ some n)
+
+  -- An atomic access that may write what it gets from its own load or from what was loaded before.
+  abbrev pub HasNeeds : (t j : ℕ) → Type 0
+  HasNeeds t j = (single t j ≡ false) × Reads t j
+
+  -- The byte's first value is older than all that is written.
+  abbrev pub Older : (a : ℕ) → Option (ℕ × ℕ) → (u i : ℕ) → Type 0
+  Older a none u i = Unit
+  Older a (some w) u i = weak.rank a w.0 w.1 < weak.rank a u i
+
+  pub record IsKept : Type 0 where
+    -- ## What makes it a run
+    pub who_is : (t j : ℕ) → Is t j → weak.who (weak.place t j) ≡ (t, j)
+    pub can_do : (t j : ℕ) → Is t j → code.can t j (weak.gave t) ≡ true
+    pub gives_nothing : (t j a : ℕ) → Is t j → reads_byte t j a ≡ false → weak.gave t j a ≡ 0
+    pub from_write : (t j a : ℕ) (w : ℕ × ℕ) → Is t j → reads_byte t j a ≡ true → weak.from t j a ≡ some w
+        → Is w.0 w.1 × (writes_byte w.0 w.1 a ≡ some (weak.gave t j a))
+    pub from_first : (t j a : ℕ) → Is t j → reads_byte t j a ≡ true → weak.from t j a ≡ none
+        → weak.gave t j a ≡ first a
+    pub ranks_differ : (a u i v k n m : ℕ) → Is u i → Is v k → writes_byte u i a ≡ some n → writes_byte v k a ≡ some m
+        → weak.rank a u i ≡ weak.rank a v k → (u ≡ v) × (i ≡ k)
+
+    -- ## Inside a thread, `coRW`, `coWM` and the like
+    pub not_later : (t i j a : ℕ) → Is t j → reads_byte t j a ≡ true → weak.from t j a ≡ some (t, i) → i < j
+    pub not_missed : (t i j a n : ℕ) → Is t j → i < j → writes_byte t i a ≡ some n → reads_byte t j a ≡ true
+        → Older a (weak.from t j a) t i → ⊥
+    pub not_reversed : (t i j a n m : ℕ) → Is t j → i < j → writes_byte t i a ≡ some n → writes_byte t j a ≡ some m
+        → weak.rank a t i < weak.rank a t j
+
+    -- ## Between threads, `Exp-obs`
+    pub seen : (t j a u i : ℕ) → Is t j → reads_byte t j a ≡ true → weak.from t j a ≡ some (u, i) → ¬ (u ≡ t)
+        → weak.place u i < weak.place t j
+    pub missed : (t j a u i n : ℕ) → Is t j → Is u i → reads_byte t j a ≡ true → writes_byte u i a ≡ some n → ¬ (u ≡ t)
+        → Older a (weak.from t j a) u i
+        → weak.place t j < weak.place u i
+    pub overwritten : (a u i v k n m : ℕ) → Is u i → Is v k → writes_byte u i a ≡ some n → writes_byte v k a ≡ some m
+        → ¬ (u ≡ v)
+        → weak.rank a u i < weak.rank a v k
+        → weak.place u i < weak.place v k
+
+    -- ## By the program's order
+    pub atomics_in_order : (t i j : ℕ) → Is t j → i < j → atomic t i ≡ true → atomic t j ≡ true
+        → weak.place t i < weak.place t j
+    pub after_acquire : (t i j : ℕ) → Is t j → i < j → atomic t i ≡ true → Reads t i → weak.place t i < weak.place t j
+    pub before_release : (t i j : ℕ) → Is t j → i < j → atomic t j ≡ true → Writes t j → weak.place t i < weak.place t j
+    -- What a thread loaded before an atomic access that reads and may write comes before what it writes after it.
+    -- - LDADDAL and SWPAL always write, also if the value stays the same, and so does a CASAL that succeeds: `before_release`
+    --   and `after_swap` of `Ob` give this.
+    -- - A CASAL that fails writes nothing. Alone it doesn't give this (see `Failing`), so `DMB ISHLD` is the word after every CASAL. That
+    --   it is there is a premise of the rule and not of the run: `Agree` shows it where it uses the rule, from the run in turns.
+    -- - LDAR isn't in this rule: `LDR; LDAR; STR` leaves the first and the last unordered. It needn't be, as nothing but its
+    --   address and the way to it can come from what was loaded before, and `needed` has those.
+    -- - STLR isn't either: `LDR; STLR; STR` leaves the same two unordered. What it stores is seen by others only after `LDR`.
+    -- A store before a failed CASAL is in no rule. A thread's stores are told to others by an atomic that writes.
+    pub after_compare : (t i k j : ℕ) → Is t j → i < k → k < j → Reads t i → atomic t k ≡ true → HasNeeds t k
+        → code.is_fenced t k (weak.gave t) ≡ true → Writes t j
+        → weak.place t i < weak.place t j
+    pub needed : (t i j : ℕ) → Is t j → Writes t j → weak.needs t i j → i < j → weak.place t i < weak.place t j
+    pub needs_before : (t i j : ℕ) → weak.needs t i j → i ≤ j
+    -- What a load gave that finds the thread's own store comes from all that this store needed. Nothing orders the two, though.
+    -- Arm has `(addr | data); [Exp & M]; lmrs; [Exp & R]`, lines 98 and 99, but nothing such for a branch before the store, or
+    -- for a choice as CSEL makes: the load may be done before those are known.
+    pub needs_through : (t l k i j a : ℕ) → Is t j → weak.needs t l j → reads_byte t l a ≡ true
+        → weak.from t l a ≡ some (t, k) → weak.needs t i k → weak.needs t i j
+    -- If all that a write needs gave the same, the thread takes the same way to it and writes the same.
+    pub settled : (t j : ℕ) → Is t j → Writes t j → (other : History)
+        → ((i a : ℕ) → weak.needs t i j → other i a ≡ weak.gave t i a)
+        → ((k : ℕ) → k ≤ j → (code.is_atomic t k other ≡ atomic t k) × (code.only_loads t k other ≡ single t k)
+          × ((a : ℕ) → code.reads t k other a ≡ reads_byte t k a)
+          × (((a : ℕ) → reads_byte t k a ≡ false) → (a : ℕ) → writes_it (code.writes t k other a) ≡ writes_it (writes_byte t k a))
+          × (code.can t k other ≡ true) × (code.is_fenced t k other ≡ code.is_fenced t k (weak.gave t)))
+          × ((a : ℕ) → code.writes t j other a ≡ writes_byte t j a)

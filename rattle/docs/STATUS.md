@@ -100,10 +100,17 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   own rules for the order of memory between threads are assumed there, not proved (M7.4). That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. The
   compiler now writes its code with the encoder that they cover, and each routine of the runtime is proved to be made of words that the
   model has a meaning for. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
-  image of less than 2 GiB. **It isn't a proved program yet**: what the runtime's routines do isn't proved (M7.6).
+  image of less than 2 GiB that the linker for Linux accepts. **With real calls that is no ordinary program**: that linker asks every branch to reach
+  across the whole image, a call reaches 128 MiB, and the default table space alone is 256 MiB. Such programs are built and run on a Mac, whose linker
+  checks each branch's own distance, but `codegen`'s theorem says nothing of them until the two linkers ask the same.
+  **It isn't a proved program yet** either way: what the runtime's routines do isn't proved (M7.6).
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
   baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the older O3 builds (`--m6-…`) still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
+  **A known fault in the older encoder, also in the release of 23 December:** it writes no barrier after a compare-exchange that fails. By Arm's
+  rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
+  sequentially consistent exchange. We tried the case on an M1 and an M3 Pro and never saw it, which doesn't show that it can't happen. The
+  repair is written and is being checked. The proved encoders write the barrier.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [x] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -248,13 +255,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     preserves values, observable effects and traps when lowered to ARM64.
     `arm64_implements` proves it for the code that [our baseline generator's specification](../compiler/backend/arm64/README.md#what-is-proved)
     asks for, with an example program that meets every premise, and the generator's own functions are proved to write
-    such code. `codegen`'s theorem carries this to whole images of less than 2 GiB: once the file is loaded and started, each function's code does
+    such code. `codegen`'s theorem carries this to whole images of less than 2 GiB that the linker for Linux accepts: once the file is loaded and started, each function's code does
     what its MIR says. That is the baseline's part of this box, and the compiler uses the encoder of the proof. Open: Quick and O3
     have to be covered. The limit of 2 GiB is a premise of
     the theorem. The compiler refuses Mac programs of that size too, but the theorem also counts 24 bytes for each pointer in a static. So smaller programs with
     very many pointers build, and nothing here covers them.
     The theorem's own statement is still about an ELF file that Linux loads, and it has `CanLink` as a premise, which asks every
-    branch to reach across the whole image. The step from there to a loaded program needs only `IsComplete`, which doesn't.
+    branch to reach across the whole image. With the default table space no program meets that since calls became `BL`, which reaches 128 MiB, so
+    today the theorem covers only programs with a table space of less than that. The step from there to a loaded program needs only `IsComplete`, which doesn't.
     M7.6 says what a statement about Mac files takes.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
@@ -266,12 +274,66 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.
     Relate atomic operations and thread synchronization to the ARM64 memory model.
-    In [the proved baseline](../compiler/backend/arm64/README.md#what-is-assumed), the proofs let only the assembler's
-    locked instructions, `LoadAcquire` and `StoreRelease` stand for an atomic access, and lemmas show that their words
-    are SWPAL, LDADDAL, CASAL, LDAR and STLR. The final theorem doesn't say so itself: its model of the processor would
-    also let a plain LDR or STR make such an access. The order that the instructions give is assumed as a part
+    In [the proved baseline](../compiler/backend/arm64/README.md#what-is-assumed), each access that the proofs count
+    as atomic is SWPAL, LDADDAL, CASAL, LDAR or STLR: the processor's model lets no other word make one, nor an update whose
+    result goes to XZR. LLVM's O3 isn't covered. The order that those give is assumed as a part
     of the CPU model, which itself runs one thread. Still open: that a thread sees the fixed words of a shared table
     in order, and the runtime's locks.
+    **From a safe source to threads on ARM64.** [`order`](../compiler/backend/arm64/order/README.md) proves that each run that Arm's rules allow
+    is one in which the threads take turns, if no such run has a race. For x86 the original proves that a safe source never races
+    (`refinement/threads`), and its proofs take any processor. We reuse its invariant, and what it says of two plain accesses, of a
+    plain one and an atomic one, and of unmapping. Still open:
+    - [ ] The compiler's own words meet what `order` asks of a program, by the few forms that its atomics have.
+    - [x] The original's invariant also says that no two threads' next accesses race, all along a run (`threads_never_race`), and that what
+      one may read plainly stays whatever the others do. x86's final statements stay as they are.
+    - [x] Our accesses, of which LDP has two, are actions of the original's instructions. Shown however a plain load or store is cut into
+      pieces: each piece is allowed, and all of them together are the processor's one step (`piece_acts` and `last_retires` in
+      [`Acting.antt`](../compiler/backend/arm64/theorems/lemmas/Acting.antt)). An atomic access is one action (`in_one_retires` in
+      [`AtOnce.antt`](../compiler/backend/arm64/theorems/lemmas/AtOnce.antt)). A run's accesses are such pieces
+      ([`Pieces.antt`](../compiler/backend/arm64/theorems/lemmas/Pieces.antt)).
+    - [x] Each run in turns is a run of the original's process in which every store lands at once
+      ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)). So a safe source gives the premise that no run in turns has a
+      race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the two gaps below. Accepted with
+      stored results only, so far.
+    - [ ] A program that meets all premises of `never_race_in_turns` at once. None is shown, so the theorem isn't shown to say something of any
+      program. The examples in `order` meet only the premises there, for their own words. On macOS the model's kernel first needs
+      the service that ends the start (`sets_up`).
+    - [ ] **Gap: atomics of different sizes.** Our theorem says nothing of a source where two threads use the same bytes atomically in different
+      sizes in one of the two ways that MIR allows: two `SeqCst` updates, or a compare-exchange as the only one that may write. This is a premise
+      of the theorem (`never_mixes`) and not one of our assumptions, so M7.4 isn't done while it stands. For all other atomics, and for the
+      runtime's own words, it is proved that they are on the same bytes. We searched the library, the runtime and the compiler and found no such use.
+    - [ ] **Gap: calls of the system.** The same theorem takes a program that calls `munmap` or `mmap`, waits, wakes or yields, but only on the premise that the import's words reach the function with
+      the same request (`to_system`). It doesn't hold where `munmap` has a barrier on one side alone, as at a
+      thread's end.
+    - [ ] **Pages that go from one thread to another by way of the kernel.** Shown for two threads, one that unmaps a page and one that maps it:
+      no order of turns has a race, and the new owner loads 0 on ARM64 ([`Mapped.antt`](../compiler/backend/arm64/order/lemmas/Mapped.antt)).
+      The theorem above takes a program that does this: the process's calls and the kernel's table are joined (`Tabled.antt`, `InProcess.antt`). Accepted with stored results
+      only, so far. A whole ARM64 graph is shown for an unmapping, by a small kernel, and for a mapping only orders of turns.
+      It rests on two assumptions about macOS. The first: all mappings and unmappings in a process happen one at a time, each sees the table the one before
+      left, and a page is given out only if it's free there. In xnu-12377.1.9 `vm_map_enter` and `vm_map_remove_guard` take
+      `vm_map_lock(map)`. The second: an unmapping is done with the page before the table shows it as free, and a page given to a process reads as zero,
+      whatever was there before. The program's own barriers aren't enough without that, and it isn't enough without them, which is shown (`Reused.antt`).
+      The lock's acquire and release are what we found for it. We haven't followed every path there, and Apple promises none of it.
+    - [ ] The memory that the allocator hands from one thread to another without a call. [Listed](../compiler/backend/arm64/order/HANDOVERS.md)
+      with the word that should order each, by reading only.
+    - [x] What the assembler writes for each atomic instruction gives just the acquire, release or swap that the order proof uses
+      ([`Ordering.antt`](../compiler/backend/arm64/theorems/lemmas/Ordering.antt)). Accepted with stored results only, so far.
+    - [ ] **The barrier after a compare-exchange.** `DMB ISHLD` is the next word after every `CASAL` that the baseline, Quick and O3 write, and
+      it always runs. The processor's model takes no step at a `CASAL` without it (`IsFollowed` in
+      [`Chip.antt`](../compiler/backend/arm64/processor/specs/Chip.antt)), so each generator's own proof has to show it, and the theorem above gets the
+      barrier in each run in turns from that (`keeps_barriers`). Accepted with stored results only, so far. **Gap:** the theorem also asks that no
+      place that stands for a call begins with that word (`isn't_barrier`). No finished program is shown to meet that.
+    - [ ] **The atomic words of Quick and O3** have their own emitter, `performs/src/syncing.rt`. Each instruction's words give just one acquire,
+      release or swap ([`Ordered.antt`](../compiler/backend/arm64/performs/lemmas/Ordered.antt)). **Gap:** that these words stand so in a
+      finished program isn't joined to the order proof yet.
+    - [ ] **Gap: atomics in C.** The runtime's C code uses them, such as `threads.c`. The C compiler chooses the words, and no theorem of ours covers them.
+    - [ ] **Gap: the older encoder has no barrier after a compare-exchange that fails.** `--compact` and O3 without `--proved-quick` use it.
+      By Arm's rules a load before such a compare-exchange may then be ordered after what follows it. We haven't seen that happen.
+    - Wrong variants, sorted by what their refusals show. Order between threads: 183 refused, of which 50 break the code or what a word means, 98
+      show only that the proof uses a premise, and 35 show nothing. The theorem about a process: 47 refused, with 11, 35 and 1. AnTT alone
+      refused them, with stored results, on copies of the files.
+    - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
+      yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](../tools/arm64-port/M7-fetch-add/) and

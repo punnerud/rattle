@@ -15,7 +15,7 @@
 
 ghost { from Rattle.link.specs.Internal.Layout use IsLayoutOf };
 ghost { from Rattle.link.specs.Internal.Parts use CanJoin, IsBodyOf };
-ghost { from Rattle.link.specs.Link use CanLink, definitions_of, image_size };
+ghost { from Rattle.link.specs.Link use CanCross, CanLink, definitions_of, image_size };
 ghost { from Rattle.link.specs.Loading use FitsIn, IsStaticPie, WhenLoaded };
 ghost { from Rattle.link.specs.Memory use HasProgram };
 ghost { from Rattle.link.specs.Stubs use as_linked };
@@ -62,7 +62,8 @@ pub enum Error {
     /// This item's alignment isn't a power of two.
     BadAlignment(Name),
     /// This item's contents don't suit its symbol, one of its pointers is out of range, or its code
-    /// holds an address and not a distance.
+    /// holds an address and not a distance. Or an arm64 `b` or `bl` in it doesn't lie on a whole word, or goes
+    /// to a symbol that needn't start one: a marker, a thread local or an input of Linux's.
     Malformed(Name),
     /// No object defines `Runtime::Start`.
     NoStart,
@@ -83,7 +84,10 @@ pub enum Error {
 /// Makes an executable that starts at `Runtime::Start`.
 #[partial]
 pub fn link(objects: &[Object], pool: &Pool) -> Result<Rope, Error>
-    ensures succeeds { IsOk result ↔ CanLink (as_linked objects.now) }
+    ensures succeeds {
+        (IsOk result → CanLink (as_linked objects.now))
+        × (CanLink (as_linked objects.now) → CanCross (as_linked objects.now) → IsOk result)
+    }
     ensures format { IfOk result IsStaticPie }
     ensures size { IfOk result (FitsIn (image_size (as_linked objects.now))) }
     ensures loads { IfOk result (λ file. WhenLoaded file (HasProgram (as_linked objects.now))) }
@@ -101,13 +105,14 @@ pub fn link(objects: &[Object], pool: &Pool) -> Result<Rope, Error>
 fn write(objects: &[Object], layout: &Layout<'_>, pool: &Pool) -> Result<Rope, Error>
     requires laid_out { IsLayoutOf layout.now (definitions_of objects.now) }
     requires is_for_linux { layout.now.sizes.page ≡ 4096 }
-    ensures succeeds { IsOk result ↔ CanLink objects.now }
+    ensures succeeds {
+        (IsOk result → CanLink objects.now) × (CanLink objects.now → CanCross objects.now → IsOk result)
+    }
     ensures format { IfOk result IsStaticPie }
     ensures size { IfOk result (FitsIn (image_size objects.now)) }
     ensures loads { IfOk result (λ file. WhenLoaded file (HasProgram objects.now)) }
 {
     let body = body(objects, layout, pool)?;
-    reach::check_each(objects, layout)?;
     let symbols = elf::SymbolTable::new(layout, pool)?;
     let entry = layout.address(Symbol::Runtime(Runtime::Start));
     Ok(elf::write(layout.sizes(), entry, body, symbols, pool))

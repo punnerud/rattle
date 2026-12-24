@@ -1,0 +1,179 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What the assembler writes for an atomic instruction gives just the event that the order proof uses**: an acquire, a release or a swap, of
+-- the width's bytes at the address.
+--
+-- To one thread, LDUR does what LDAR does, so only this and `Orders` tell them apart.
+
+from Arm64.Decode use Instr, casal, ldaddal, richer, swpal
+use Arm64.Execute
+from Arm64.Execute use Access, access_of, reads, writes
+from Arm64.Richer use load_acquire, store_release
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use
+    is_add, is_add_update, is_compare_swap, is_expected, is_load_acquire, is_load_barrier, is_movk, is_movn, is_movz, is_short_add, is_short_sub, is_store_release, is_subs, is_swap,
+    number-lt
+from Rattle.arm64_order.specs.Lemmas.Calls use chip
+from Rattle.arm64_order.specs.Lemmas.Once use AreQuiet, IsQuiet, Once, by_code, later, no_access, no_more, now, once_after, one_more
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use does
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, loads, quiet, stores, updates
+from Rattle.arm64_processor.specs.Chip use IsNext, Orders, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Memory use same_count
+from Rattle.arm64_theory.specs.Lemmas.Ordered use same_bytes
+from Rattle.assembler.specs.Encoding use
+    address_words, atomic_word, constant_words, last_bit, number, part_word, place_word, short_sum, sign_extended, three_registers, words_of
+from Rattle.assembler.specs.Instructions use
+    Address, Bits16, Bits32, Bits64, Bits8, Instruction, LoadAcquire, Locked, LockedOp, Register, StoreRelease, Width
+use Rattle.assembler.specs.Machine as Small
+use RattleFunction.Processor
+from RattleFunction.Processor use Cpu, Image, atomic
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- What each atomic instruction is to the other threads. The address is in X16.
+abbrev pub ordered_as : Instruction → Option (Registers → Does)
+ordered_as (LoadAcquire _ w _) = some (λ s. loads true (s.x 16 % 2 ^ 64) (Small.byte_count w))
+ordered_as (StoreRelease w _ _) = some (λ s. stores true (s.x 16 % 2 ^ 64) (Small.byte_count w))
+ordered_as (Locked _ w _ _) = some (λ s. updates (s.x 16 % 2 ^ 64) (Small.byte_count w))
+ordered_as _ = none
+
+-- The words that put the address in X16 touch no memory, whichever of their forms it takes.
+constant_is_quiet : (n : ℕ) → AreQuiet (constant_words 16 n)
+constant_is_quiet n = go (ltb n (2 ^ 16)) (ltb n (2 ^ 32)) (leb (2 ^ 64 - 2 ^ 16) n) (leb (2 ^ 64 - 2 ^ 32) n)
+  where
+    zeros : IsQuiet (part_word 0xD2800000 16 n 0)
+    zeros = no_access (omega) (is_movz 16 n (omega)) (λ _. refl)
+
+    ones : IsQuiet (part_word 0x92800000 16 (2 ^ 64 - 1 - n) 0)
+    ones = no_access (omega) (is_movn 16 (2 ^ 64 - 1 - n) (omega)) (λ _. refl)
+
+    second : IsQuiet (part_word 0xF2800000 16 n 1)
+    second = no_access (omega) (is_movk 16 n 1 (omega) (omega)) (λ _. refl)
+
+    go : (a b c d : Bool)
+        → AreQuiet (cond a [ part_word 0xD2800000 16 n 0 ] (
+            cond b [ part_word 0xD2800000 16 n 0, part_word 0xF2800000 16 n 1 ] (
+              cond c [ part_word 0x92800000 16 (2 ^ 64 - 1 - n) 0 ] (
+                cond d [ part_word 0x92800000 16 (2 ^ 64 - 1 - n) 0, part_word 0xF2800000 16 n 1 ]
+                  [ part_word 0xD2800000 16 n 0, part_word 0xF2800000 16 n 1, part_word 0xF2800000 16 n 2, part_word 0xF2800000 16 n 3 ]))))
+    go true _ _ _ = one_more zeros no_more
+    go false true _ _ = one_more zeros (one_more second no_more)
+    go false false true _ = one_more ones no_more
+    go false false false true = one_more ones (one_more second no_more)
+    go false false false false =
+        one_more zeros (one_more second (
+          one_more (no_access (omega) (is_movk 16 n 2 (omega) (omega)) (λ _. refl)) (
+            one_more (no_access (omega) (is_movk 16 n 3 (omega) (omega)) (λ _. refl)) no_more)))
+
+both_quiet : {first rest : List ℕ} → AreQuiet first → AreQuiet rest → AreQuiet (first ++ rest)
+both_quiet no_more it = it
+both_quiet (one_more is more) it = one_more is (both_quiet more it)
+
+address_is_quiet : (a : Address) → AreQuiet (address_words a)
+address_is_quiet a = go (ltb n 4096) refl (ltb (2 ^ 64 - 4096) n) refl
+  where
+    n : ℕ
+    n = sign_extended a.offset
+
+    b : ℕ
+    b = number a.base
+
+    low : b < 16
+    low = number-lt a.base
+
+    go : (up : Bool) → ltb n 4096 ≡ up → (down : Bool) → ltb (2 ^ 64 - 4096) n ≡ down
+        → AreQuiet (cond up [ short_sum 0x91000000 16 b n ] (
+            cond down [ short_sum 0xD1000000 16 b (2 ^ 64 - n) ] (constant_words 16 n ++ [ three_registers 0x8B000000 16 b 16 ])))
+    go true is _ _ =
+        let small : n < 4096 = lt_of_ltb n 4096 is in
+        one_more (no_access (omega only (small, low)) (is_short_add 16 b n (omega only, omega only low, small)) (λ _. refl)) no_more
+    go false _ true is =
+        let high : 2 ^ 64 - 4096 < n = lt_of_ltb (2 ^ 64 - 4096) n is in
+        one_more (no_access (omega only (high, low)) (is_short_sub 16 b (2 ^ 64 - n) (omega only, omega only low, omega only high)) (λ _. refl)) no_more
+    go false _ false _ =
+        both_quiet (constant_is_quiet n) (one_more (no_access (omega only low) (is_add 16 b 16 (omega only low)) (λ _. refl)) no_more)
+
+after_address : {what : Registers → Does} (a : Address) {rest : List ℕ} → Once Orders what rest → Once Orders what (address_words a ++ rest)
+after_address a = once_after (address_is_quiet a)
+
+small_ordered : (w : Width) (t : ℕ) → t < 32 → (place_word 0x08DFFC00 w t < 2 ^ 32) × (place_word 0x089FFC00 w t < 2 ^ 32)
+small_ordered Bits8 t fits = omega only fits
+small_ordered Bits16 t fits = omega only fits
+small_ordered Bits32 t fits = omega only fits
+small_ordered Bits64 t fits = omega only fits
+
+small_update : (w : Width) (t : ℕ) → t < 32
+    → (atomic_word 0x38E08000 w t t < 2 ^ 32) × (atomic_word 0x38E00000 w t t < 2 ^ 32) × (atomic_word 0x08E0FC00 w 0 t < 2 ^ 32)
+small_update Bits8 t fits = omega only fits
+small_update Bits16 t fits = omega only fits
+small_update Bits32 t fits = omega only fits
+small_update Bits64 t fits = omega only fits
+
+small_aside : (w : Width) → 0xD3400011 + last_bit w * 2 ^ 10 < 2 ^ 32
+small_aside Bits8 = omega
+small_aside _ = omega
+
+not_dropped : (r : Register) → eqb (number r) 31 ≡ false
+not_dropped r = grind_qf only (number-lt r)
+
+abbrev pub IsOrdered : Instruction → Type 0
+IsOrdered i = elim (ordered_as i) [ none ↦ Unit | some what ↦ Once Orders what (words_of i) ]
+
+-- **Each atomic instruction gives its event, and touches nothing else.**
+pub is_ordered : (i : Instruction) → IsOrdered i
+is_ordered (LoadAcquire r w a) =
+    after_address a (now _ (is_load_acquire w r) tt
+      (by_code _ (small_ordered w (number r) (omega only (number-lt r))).0 (is_load_acquire w r)
+        λ s. ap (loads true (s.x 16 % 2 ^ 64)) (same_bytes w))
+      no_more)
+is_ordered (StoreRelease w a r) =
+    after_address a (now _ (is_store_release w r) tt
+      (by_code _ (small_ordered w (number r) (omega only (number-lt r))).1 (is_store_release w r)
+        λ s. ap (stores true (s.x 16 % 2 ^ 64)) (same_bytes w))
+      no_more)
+is_ordered (Locked LockedOp.Swap w a r) =
+    let low = number-lt r in
+    let is = is_swap w (number r) (number r) (omega only low) in
+    after_address a (now _ is (not_dropped r)
+      (by_code _ (small_update w (number r) (omega only low)).0 is λ s. ap (updates (s.x 16 % 2 ^ 64)) (same_count w))
+      no_more)
+is_ordered (Locked LockedOp.Add w a r) =
+    let low = number-lt r in
+    let is = is_add_update w (number r) (number r) (omega only low) in
+    after_address a (now _ is (not_dropped r)
+      (by_code _ (small_update w (number r) (omega only low)).1 is λ s. ap (updates (s.x 16 % 2 ^ 64)) (same_count w))
+      no_more)
+is_ordered (Locked LockedOp.CompareSwap w a r) =
+    let low = number-lt r in
+    let is = is_compare_swap w (number r) (omega only low) in
+    after_address a (later (no_access (small_aside w) (is_expected w) λ _. refl) (now _ is refl
+      (by_code _ (small_update w (number r) (omega only low)).2 is λ s. ap (updates (s.x 16 % 2 ^ 64)) (same_count w))
+      (one_more (no_access (omega) is_load_barrier λ _. refl) (one_more (no_access (omega) (is_subs 31 0 17 (omega)) λ _. refl) no_more))))
+is_ordered _ = tt
+
+-- What an access is to the other threads when it may be an atomic one.
+abbrev in_order : Option Access → Does
+in_order none = quiet
+in_order (some (reads address size)) = loads true address size
+in_order (some (writes address size)) = stores true address size
+in_order (some (Execute.updates address size)) = updates address size
+
+-- **Whatever wrote a word, it makes an atomic access only if it's an acquire, a release or a swap to the other threads.** So a plain LDR or
+-- STR makes none.
+pub atomic_is_ordered : (image : Image) (only : Processor.Access) (cpu : Cpu Registers)
+    → arm64_chip.MayRun image (atomic only) cpu
+    → (i : Instr) × IsNext image cpu.registers i × (does (some (chip i)) cpu.registers ≡ in_order (access_of i cpu.registers))
+atomic_is_ordered image only cpu (i, _, (next, _, may)) = (i, next, by_kind i may.0)
+  where
+    by_kind : (i : Instr) → Orders i → does (some (chip i)) cpu.registers ≡ in_order (access_of i cpu.registers)
+    by_kind (richer (load_acquire _ _ _)) _ = refl
+    by_kind (richer (store_release _ _ _)) _ = refl
+    by_kind (swpal _ _ _ _) _ = refl
+    by_kind (ldaddal _ _ _ _) _ = refl
+    by_kind (casal _ _ _ _) _ = refl
+    by_kind _ never = absurd never
