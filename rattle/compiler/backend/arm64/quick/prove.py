@@ -107,7 +107,7 @@ SCENE, SHOWN = C + "interface/specs/Scene.antt", A + "performs/specs/Shown.antt"
 LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "Internal/Selected", "Allocated"))
 SPELLING, SYMBOLS = Q + "machine/specs/Internal/Spelling.antt", A + "performs/specs/Symbols.antt"
 COVERED = Q + "emission/lemmas/Encoding/Covered.antt"
-SPREAD = Q + "emission/lemmas/Encoding/Spread.antt"
+SPREAD, SPREADING = Q + "emission/lemmas/Encoding/Spread.antt", Q + "emission/specs/Spreading.antt"
 STRAIGHT = Q + "emission/lemmas/Straight.antt"
 REACHING = Q + "emission/lemmas/Encoding/Reaching.antt"
 NAMING = "compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt"
@@ -155,9 +155,9 @@ WRONG = [
     ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "flat_emission/Leaping"),
     ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "flat_emission/Rights"),
     # x86's atomic addition sets the flags, and LDADDAL sets none.
-    ("later code may count on the flags after an atomic access", TARGET,
-     ("resting _ = record { is_read = λ _ _. false }", "flags = λ _ never. absurd (cc only never)"),
-     ("resting host = host", "flags = shown.flags"), "flat_emission/Shared"),
+    ("later code may count on the flags after an atomic access", TARGET, [
+        (TARGET, "resting _ = record { is_read = λ _ _. false }", "resting host = host"),
+        (Q + "emission/lemmas/Target.antt", "flags = λ _ never. absurd (cc only never)", "flags = shown.flags")], None, "flat_emission/Shared"),
     ("ordinary instructions may lose a flag too", COVERED, "counts (Inst.Sync _ _ _ _) _ = false", "counts (Inst.Sync _ _ _ _) _ = false\ncounts (Inst.Op _ _) _ = false", "flat_emission/Covered"),
     # Without the premise, the marker would have to do what the line does. The proof has nothing against it then.
     ("the marker counts as words", SPELLING, [(SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])"),
@@ -165,8 +165,8 @@ WRONG = [
         (COVERED, "λ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
     ("an entry that lands one word late", WITNESS, [(WITNESS, "branch_word 2", "branch_word 3"), (WITNESS, "omega 0 2 (then word_11", "omega 0 3 (then word_11")], None, "Witness"),
     ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
-    ("a constant of 64 bits in lanes of 32", SPREAD, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
-    ("a repeat that goes to V0", SPREAD, "to_all _ register = 0x4E040400 + register * 33", "to_all _ register = 0x4E040400 + register * 32", "flat_emission/Spread"),
+    ("a constant of 64 bits in lanes of 32", SPREADING, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
+    ("a repeat that goes to V0", SPREADING, "to_all _ register = 0x4E040400 + register * 33", "to_all _ register = 0x4E040400 + register * 32", "flat_emission/Spread"),
     ("a spread's line that says X0 is kept", LINES, [(LINES, "set_vec (set_gpr core 0 (bits % 2 ^ 64)) register", "set_vec core register"),
         (STRAIGHT, "IsWellFormed-set_vec (set_gpr core 0 (bits % 2 ^ 64)) register _\n        (IsWellFormed-set_gpr core 0 _ fits (omega only)) (whole-lt", "IsWellFormed-set_vec core register _\n        fits (whole-lt")], None, "flat_emission/Spread"),
     # The encoder's own code. Its functions are refused by `theorem`, or where their contracts are used.

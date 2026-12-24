@@ -13,6 +13,7 @@ DECODING, THEORY = "decoding/lemmas/Decoding.antt", "theory/lemmas/"
 TO_THEORY = ["assembler contracts", "arm64_decoding contracts", "arm64_processor contracts", "arm64_theory contracts"]
 TO_PROGRAMS = ["arm64_theorems contracts", "codegen contracts"]
 TO_THEOREMS = ["arm64_theorems contracts"]
+TO_LOADING = ["arm64_loading contracts"]
 ASSEMBLER = ["assembler contracts", "assembler theorem"]
 TABLES = ["tables contracts", "tables theorem"]
 RUNTIME = ["runtime contracts", "runtime theorem"]
@@ -80,6 +81,104 @@ pub is_linked :
          """(subst (Every UsesNone) (sym these.0) use_none) refl
               (closes limits (map code_of sides.crates.now) empty) } in"""),
     ]),
+    # What `HasCodeOf` says of the program as it was linked. The statement takes any proof of three facts, so each of them has to be there.
+    ("the pointers of the image needn't fit", "mapped_with", TO_LOADING, [
+        ("loading/specs/Mapping.antt",
+         "All (λ it. All (PointerFits (size_of it.contents)) (pointers_of it.contents)) (definitions_of objects)",
+         "All (λ it. All (λ pointer. pointer.offset ≡ pointer.offset) (pointers_of it.contents)) (definitions_of objects)"),
+        ("loading/specs/Mapping.antt",
+         "from std.List use List\n",
+         "from std.List use List\nfrom std.Path use ◌≡◌\n"),
+        ("loading/specs/Mapping.antt",
+         "pointers_fit = all_fit;",
+         "pointers_fit = λ k default inside i pointer is_pointer. omega only (all_fit k default inside i pointer is_pointer);")]),
+    ("the branches needn't reach what they name", "mapped_with", TO_LOADING, [
+        ("loading/specs/Mapping.antt",
+         """        TargetsLand (address_in image) image.top (address_in image (symbol_of it))
+          (relocations_of it.contents))""",
+         "        All (λ r. r.offset ≡ r.offset) (relocations_of it.contents))"),
+        ("loading/specs/Mapping.antt",
+         "from std.List use List\n",
+         "from std.List use List\nfrom std.Path use ◌≡◌\n"),
+        ("loading/lemmas/Mapping.antt",
+         "  pub all_land : AllLand image\n",
+         """  pub all_land : AllLand image
+  all_land _ _ _ _ _ _ = refl
+
+  they_land :
+      All
+        (λ it.
+          TargetsLand (address_in image) image.top (address_in image (symbol_of it))
+            (relocations_of it.contents))
+        (definitions_of objects)
+"""),
+        ("loading/lemmas/Mapping.antt",
+         "  all_land k default inside j other listed _ =",
+         "  they_land k default inside j other listed _ ="),
+        ("loading/lemmas/Mapping.antt",
+         "from RattleLanguage.Bytes use in_range\n",
+         "from Rattle.runtime_theory.specs.Landing use TargetsLand\nfrom RattleLanguage.Bytes use in_range\nfrom RattleLemmas.Quantifiers use All\n")]),
+    ("the statement doesn't promise that the tables are linked", "says_of_something", TO_THEOREMS, [
+        ("theorems/specs/Runs.antt",
+         "→ IsSound image ram\n        × (",
+         "→ (PointersFit objects × AllLand image)\n        × ("),
+        ("theorems/lemmas/Loading.antt",
+         "      (is_sound source choices holds fits can region image ram started,\n        λ sound.",
+         "      ((all_fit can image, all_land can image),\n        λ sound.")]),
+    ("the statement speaks of facts that needn't be there", "says_of_something", TO_THEOREMS, [
+        ("theorems/specs/Runs.antt",
+         "→ IsSound image ram\n        × (",
+         "→ (ram ≡ ram)\n        × ("),
+        ("theorems/lemmas/Loading.antt",
+         "      (is_sound source choices holds fits can region image ram started,\n        λ sound.",
+         "      (refl,\n        λ sound.")]),
+    ("an item may have any recipe, so growth isn't fixed", "same_updates", TO_THEOREMS, [
+        ("theorems/specs/Runs.antt", "≡ recipes item", "≡ is_linked.recipe_of item"),
+        ("theorems/lemmas/Loading.antt", "are_recipes = recipes_are_chosen source choices there space is_there fits holds refl;", "are_recipes = λ _. refl;"),
+        ("theorems/lemmas/Loading.antt", "use recipes_are_chosen, tables_are_linked", "use tables_are_linked")]),
+    ("another recipe for an item without one in the file", "same_recipe", TO_THEOREMS, [
+        ("theorems/specs/Runs.antt", "use Choices, FitsBackend, HoldsCode\n", """use Choices, FitsBackend, HoldsCode
+from Rattle.object.specs.Object use Definition
+from Rattle.table_linking.specs.Objects use Choices as TableChoices, HoldsTables
+from RattleDenotation.Program use Program
+from RattleTables.Recipe use of_code
+from std.Bool use Bool, false, true
+from std.Option use none
+"""),
+        ("theorems/specs/Runs.antt", """
+mod _ (source""", """
+mod _ {program : Program} (choices : TableChoices) {definitions : List Definition}
+    (holds : HoldsTables program choices definitions) where
+  abbrev pub other_if : (item : Item) (test : Bool) → (test ≡ true → choices.has_recipe item ≡ true) → Recipe
+  other_if item true exists = (holds.recipe item (exists refl)).recipe
+  other_if _ false _ = record { argument_count = 0; word_count = 1; contents = of_code 0 none none }
+
+  abbrev pub other_for : Item → Recipe
+  other_for item = other_if item (choices.has_recipe item) λ exists. exists
+
+mod _ (source"""),
+        ("theorems/specs/Runs.antt", "from std.Path use ◌≡◌", "from std.Path use refl, ◌≡◌"),
+        ("theorems/specs/Runs.antt", "from Rattle.table_linking.specs.Chosen use recipe_for\n", ""),
+        ("theorems/specs/Runs.antt", "(recipe_for choices.tables holds.tables)", "(other_for choices.tables holds.tables)"),
+        ("theorems/lemmas/Loading.antt", "use AllImplement, IsSound, WheneverLoaded", "use AllImplement, IsSound, WheneverLoaded, other_if"),
+        ("theorems/lemmas/Loading.antt", "from std.Path use refl", """from Rattle.object.specs.Object use Definition
+from Rattle.table_linking.specs.Chosen use recipe_if
+from Rattle.table_linking.specs.Objects use Choices as TableChoices, HoldsTables
+from RattleDenotation.Program use Program
+from RattleTables.Table use Item
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- The recipes that were written are the same. The one for an item without any isn't.
+pub same_recipe : {program : Program} (choices : TableChoices) {definitions : List Definition}
+    (holds : HoldsTables program choices definitions)
+    (item : Item) (test : Bool) (exists : test ≡ true → choices.has_recipe item ≡ true)
+    → recipe_if choices holds item test exists ≡ other_if choices holds item test exists
+same_recipe _ _ _ true _ = refl
+same_recipe _ _ _ false _ = refl"""),
+        ("theorems/lemmas/Loading.antt", "are_recipes = recipes_are_chosen source choices there space is_there fits holds refl;",
+         """are_recipes = λ item. recipes_are_chosen source choices there space is_there fits holds refl item
+              ∙ same_recipe choices.tables holds.tables item (choices.tables.has_recipe item) (λ exists. exists);""")]),
     ("a processor whose registers hold more than a word", "other_are_words", TO_THEOREMS, [
         ("theorems/lemmas/Linking.antt",
          """

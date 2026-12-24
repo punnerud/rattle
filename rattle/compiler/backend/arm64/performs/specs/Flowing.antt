@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What stands for the core between two words, and which flags an instruction's words have to leave right.
+-- Moved word for word from `performs/lemmas/Stepping.antt`, which passes on what it had.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Shown use Host
+from Rattle.arm64_performs.specs.Words use Origin, origin
+from Rattle.x64.specs.Flags use tested
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use AluOp, Inst, Op-Type as Op
+from native.Bool use eqb
+from package.X86.State.Control use Flag
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- All but the flags and the program counter.
+pub record Stands (core : Core) (x q bytes : ℕ → ℕ) : Type 0 where
+  pub gpr : (n : ℕ) → n < 16 → x n % 2 ^ 64 ≡ core.gpr n
+  pub vec : (n : ℕ) → n < 16 → q n % 2 ^ 128 ≡ core.vec n
+  pub same_bytes : (address : ℕ) → bytes address ≡ core.mem address
+
+abbrev pub put : (d word : ℕ) → (ℕ → ℕ) → ℕ → ℕ
+put d word x = λ other. cond (eqb other d) word (x other)
+
+-- Code reads no flag after this instruction that its words don't leave right.
+abbrev pub PassesFlags : Host → (sets : Bool) → Inst → (here next : ℕ) → Type 0
+PassesFlags host sets it here next =
+    (f : Flag) → host.is_read next f ≡ true → elim (origin sets it f) [
+      | Origin.kept ↦ host.is_read here f ≡ true
+      | Origin.set ↦ Unit
+      | Origin.lost ↦ false ≡ true
+    ]
+
+-- A return may go to any address, so also to one where code reads a flag. So may a jump or a call
+-- to an address in a register.
+abbrev pub LeavesAll : Host → (here : ℕ) → Type 0
+LeavesAll host here = (address : ℕ) (f : Flag) → host.is_read address f ≡ true → host.is_read here f ≡ true
+
+abbrev pub LeavesFlags : Host → Inst → (here : ℕ) → Type 0
+LeavesFlags host Inst.Ret here = LeavesAll host here
+LeavesFlags host (Inst.JmpTo _) here = LeavesAll host here
+LeavesFlags host (Inst.CallTo _) here = LeavesAll host here
+LeavesFlags _ _ _ = Unit
+
+-- The flags that an instruction reads.
+abbrev pub operation_consults : Op → List Flag
+operation_consults (Op.Set condition _) = tested condition
+operation_consults (Op.Cmov condition _ _ _) = tested condition
+operation_consults (Op.Alu AluOp.Adc _ _ _) = [ Flag.cf ]
+operation_consults (Op.Alu AluOp.Sbb _ _ _) = [ Flag.cf ]
+operation_consults (Op.AluTo AluOp.Adc _ _ _) = [ Flag.cf ]
+operation_consults (Op.AluTo AluOp.Sbb _ _ _) = [ Flag.cf ]
+operation_consults (Op.AluImm AluOp.Adc _ _) = [ Flag.cf ]
+operation_consults (Op.AluImm AluOp.Sbb _ _) = [ Flag.cf ]
+operation_consults _ = []
+
+abbrev pub consults : Inst → List Flag
+consults (Inst.Op _ op) = operation_consults op
+consults _ = []
+
+abbrev pub AreRead : Host → (here : ℕ) → List Flag → Type 0
+AreRead host here [] = Unit
+AreRead host here (f ∷ rest) = (host.is_read here f ≡ true) × AreRead host here rest
+
+-- An instruction's words leave the flags right that code reads later, and what they read is right before them.
+pub record Flows (host : Host) (sets : Bool) (it : Inst) (here next : ℕ) : Type 0 where
+  pub passes : PassesFlags host sets it here next
+  pub leaves : LeavesFlags host it here
+  pub reads : AreRead host here (consults it)
