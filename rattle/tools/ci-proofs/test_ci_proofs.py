@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 import ci_proofs, tools
 
 os.environ |= {"COMMIT": "c" * 40, "RUN": "1"}
+for name in ("RATTLE_STORE", "RATTLE_REAL", "COPY_LAYERS"): os.environ.pop(name, None)  # ci_proofs.py stops at these, and whoever runs this may use a store
 MAC_ONLY = "hardware"
 
 
@@ -238,7 +239,7 @@ class Steps(unittest.TestCase):
             self.assertIn("refused", its["steps"].values())
             self.assertEqual(its["commands"][0][1], 1)
 
-    @unittest.skipUnless(os.path.exists(ci_proofs.O3), "this commit has no performs/prove.py")
+    @unittest.skipUnless(ci_proofs.has_o3(), "this commit has no performs/prove.py that can be run in parts")
     def test_o3_runs_what_its_script_runs(self):
         with tempfile.TemporaryDirectory() as at:
             at = os.path.realpath(at)
@@ -428,8 +429,10 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         self.assertEqual(ci_proofs.asked("all x86-all"), [*ci_proofs.PARTS, "x86-all"])
         kept = ci_proofs.O3
         try:
-            ci_proofs.O3 = "/none"
-            with self.assertRaisesRegex(SystemExit, "no part o3"): ci_proofs.asked("all o3")
+            with tempfile.TemporaryDirectory() as at:
+                put(at + "/old.py", "\ndef check(proof, crate, step):\n")
+                for ci_proofs.O3 in ("/none", at + "/old.py"):
+                    with self.assertRaisesRegex(SystemExit, "no part o3"): ci_proofs.asked("all o3")
         finally: ci_proofs.O3 = kept
         # Two outputs of a job with one name would hide each other.
         names = [l.split("=")[0] for l in ci_proofs.fresh("plan", "x86-all").splitlines()]

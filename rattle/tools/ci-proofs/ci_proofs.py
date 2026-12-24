@@ -50,6 +50,13 @@ def load(out="/none"):
     return prove
 
 
+def has_o3():
+    """Whether performs/prove.py is here, and can be run a part at a time. Older ones can't."""
+    if not os.path.exists(O3): return False
+    with open(O3) as f: text = f.read()
+    return all(f"\ndef {name}(" in text for name in ("left_out", "crates_needed", "one_wrong"))
+
+
 def load_o3(out="/none"):
     """performs/prove.py as a module, which adds its crates to prove.py's."""
     prove = load(out)
@@ -268,7 +275,7 @@ def asked(text):
     parts = text.split()
     if parts[:1] == ["all"] and not set(parts[1:]) - set(MORE): parts[:1] = PARTS
     if not parts or set(parts) - {*PARTS, *MORE}: raise SystemExit(f"parts: some of {' '.join(PARTS + MORE)}, or `all`, which may have {' or '.join(MORE)} after it")
-    if "o3" in parts and not os.path.exists(O3): raise SystemExit("this commit has no performs/prove.py, so there is no part o3")
+    if "o3" in parts and not has_o3(): raise SystemExit("this commit has no performs/prove.py that can be run in parts, so there is no part o3")
     if "recheck" in parts and "arm64" not in parts: raise SystemExit("recheck needs arm64, whose terms it reads")
     return parts
 
@@ -817,7 +824,7 @@ def verdict(parts, folder, needs):
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. "
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
-    if os.path.exists(O3) and "o3" not in parts: said += ["**What performs/prove.py proves of the optimizer wasn't checked here**: that is part `o3`.", ""]
+    if os.path.exists(O3) and "o3" not in parts: said += ["**What performs/prove.py proves of the optimizer wasn't checked here**" + (": that is part `o3`." if has_o3() else "."), ""]
     if more := not_here(parts): said += ["What isn't in this about x86-64:", "", *("- " + m for m in more), ""]
     said += ["```", *found[:200], "```", ""] if found else []
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]
