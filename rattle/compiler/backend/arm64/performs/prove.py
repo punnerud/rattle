@@ -129,6 +129,8 @@ STEPPING = A + "performs/lemmas/Stepping.antt"
 BEHAVES, CLOBBERING = O + "emission/bytes/specs/Behaves.antt", O + "emission/theory/lemmas/Calls/Clobbering.antt"
 RELOCATED, PROCESSOR = O + "emission/bytes/specs/Relocated.antt", O + "emission/bytes/specs/Processor.antt"
 LINKING = O + "emission/bytes/lemmas/Linking.antt"
+STUBS_ARE_REFUSED = [(LINKING, "absurd (cc only stub)", "absurd (true≢false (sym stub))"),
+                     (LINKING, "from std.List use List,", "from std.Bool use true≢false\nfrom std.List use List,")]
 FLAGS = A + "performs/src/flags.rt"
 PASS, LISTING = O + "emit/src/encode.rt", O + "emit/src/relocate.rt"
 WITNESS, LOOPING = O + "emission/bytes/lemmas/Witness.antt", O + "emission/bytes/lemmas/Looping.antt"
@@ -302,8 +304,10 @@ WRONG = [
     ("a flag that was wrong before may be read after", FLAGS, "old.is_in(after.kept) && old.is_in(here)", "old.is_in(after.kept)", "arm64_performs theorem"),
     ("a flag that the words lose may be read after", FLAGS, "old.is_in(after.kept) && old.is_in(here)", "old.is_in(here)", "arm64_performs theorem"),
     # The specification and the lemma both allow it here, and what is left to refuse is that a stub is x86-64 code.
-    ("the linker may lead a distance to a symbol through a stub", RELOCATED, [(RELOCATED, "NearWord", "Near"), (LINKING, "NearWord", "Near")],
-     None, "o3_bytes contracts"),
+    # With the short proof, `cc` doesn't say what fails. The explicit one is accepted for our field, and shows it for x86's.
+    ("only another proof that no stub is on the way", LINKING, STUBS_ARE_REFUSED, None, None),
+    ("the linker may lead a distance to a symbol through a stub", RELOCATED, [
+        (RELOCATED, "NearWord", "Near"), (LINKING, "NearWord", "Near"), *STUBS_ARE_REFUSED], None, "o3_bytes contracts"),
     # The lemma says these words too, so each changes both. What memory or a flag then holds is what is left to refuse.
     ("a change of memory stores X16", CHANGED, [
         (CHANGED, "0x38000000 log 17", "0x38000000 log 16"), (CHANGED_LEMMA, "0x38000000 log 17", "0x38000000 log 16"),
@@ -438,7 +442,7 @@ def refusal(said, file):
         if file.endswith(".rt"): return place, reason, "has goals that its tactic doesn't prove" in reason
         # A tactic that gives values for which the goal fails has shown the claim false, wherever it stands.
         first = re.split(r"^.*?error: ", said, maxsplit=2, flags=re.M)[1] if at == errors[0][1] else ""
-        if re.search(r"\bthe goal fails, where it asks for\b[^\n]*\n?[^\n]* at `", first): return place, reason, True
+        if re.search(r"\bthe goal fails, (?:where it asks for\b[^\n]*\n?[^\n]* )?at `", first): return place, reason, True
         return place, reason, "/lemmas/" in file and re.search("expected type|the two types", reason) is not None
     about_text = re.search(r"in scope|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
     return place, reason, not about_text
