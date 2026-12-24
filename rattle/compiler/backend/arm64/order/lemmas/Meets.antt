@@ -10,7 +10,7 @@
 -- The bytes at 0 to 15 are LDP's, the one at 16 is CASALB's, and the one at 17 is stored to. All are 7 at first. The events 0 to 17
 -- are what these have first, 18 to 33 are LDP's loads, 34 is CASALB's, 35 the store and 36 the barrier.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌*◌
 from Arm64.Decode use decode, decode_more
 use Arm64.Richer
 use Arm64.RicherRuns
@@ -20,17 +20,23 @@ from Rattle.arm64_order.specs.Graph use
 from Rattle.arm64_order.specs.Lemmas.Example use
     all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test, none_between_test,
     none_missed_test, none_reversed_test, once_test, one_more, paired_test, rises_test, same, sources_test, test, with_load_test
-from Rattle.arm64_order.specs.Lemmas.Feels use blank
-from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, got, in_all, is_update, load_kind, may_store, store_kind
+from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, blank, place_of_q, place_of_x
+from Rattle.arm64_order.specs.Lemmas.Needed use Need, directly, itself, passed, ran, reaches_later
+from Rattle.arm64_order.specs.Lemmas.Needs use
+    LoadsInto, Needs, Reaches, Spot, by_address, by_branch, by_value, carry, counter, felt, is_other as isn't_one, kept, leaves, loaded, negative,
+    not_q, not_x1, overflow, place_of, q, stack, stored_at, x as gp, zeroed
+from Rattle.arm64_order.specs.Lemmas.Drawn use IsDrawn
+from Rattle.arm64_order.specs.Lemmas.Machine use There, drawing, is_drawn
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, gave, got, in_all, is_update, load_kind, may_store, state_is, store_kind
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
 from Rattle.arm64_order.specs.Lemmas.Places use
     accesses, acquires, all_three, apart, before, both, dec_in, either, fences, holds, is, is_true, kind_of, load_fences, loads as loads_test,
     negated, number_of, observed, overwrites, pairs, reads_from, releases, some_below, steps, stores as stores_test
-from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, does_load, does_order, loads, quiet, stores, touches, updates
+from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Parts, code, does_load, does_order, loads, quiet, state, stores, touches, updates
 from native.Bool use eqb, ltb
 from native.Decide use dec_le, dec_lt, ℕ_discrete
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## The program
@@ -59,7 +65,8 @@ graph = record {
   source = λ x. x - 18;
   version = λ x. cond (eqb x 35) 1 0;
   value = λ _. 7;
-  depends = λ load store. eqb load 18 && eqb store 35;
+  -- X3 is from the first half alone.
+  depends = λ load store. eqb (half load) 1 && eqb store 35;
   -- Each half of LDP is one single-copy atomic access.
   is_one = λ one other. eqb (half one) (half other) && not (eqb (half one) 0);
   started_by = λ _. 0;
@@ -73,14 +80,13 @@ abbrev first_of : (step : ℕ) → ℕ
 first_of zero = 0
 first_of (suc zero) = 1
 first_of (suc (suc zero)) = 1
-first_of (suc (suc (suc zero))) = 3
-first_of _ = 4
+first_of (suc (suc (suc more))) = suc (suc (suc more))
 
 abbrev step_of : (slot : ℕ) → ℕ
 step_of zero = 0
 step_of (suc zero) = 2
 step_of (suc (suc zero)) = 2
-step_of _ = 3
+step_of (suc (suc (suc more))) = suc (suc (suc more))
 
 abbrev for_one : (thread : ℕ) → (it : ℕ) → ℕ
 for_one zero it = it
@@ -90,14 +96,15 @@ abbrev pub parts : Parts
 parts = record {
   first = λ t n. for_one t (first_of n);
   number = λ t j. for_one t (step_of j);
-  offset = λ _ j. cond (eqb j 2) 8 0;
-  size = λ _ j. cond (eqb j 1) 8 (cond (eqb j 2) 8 1);
+  offset = λ t j. for_one t (cond (eqb j 2) 8 0);
+  size = λ t j. for_one t (cond (eqb j 1) 8 (cond (eqb j 2) 8 1));
   limit = 64;
   is_first = begins;
   numbers_rise = λ t i j low. rising t i j low;
   rises = λ t n. first_rises t n;
   is_begun = λ t j. begun t j;
   is_in = λ t n j from to. inside t n j from to;
+  apart = λ t j later less same. one_by_one t j later less same;
 }
   where
     begins : (t : ℕ) → for_one t 0 ≡ 0
@@ -107,26 +114,36 @@ parts = record {
     rising : (t i j : ℕ) → i ≤ j → for_one t (step_of i) ≤ for_one t (step_of j)
     rising (suc _) _ _ _ = omega
     rising zero zero _ _ = omega
-    rising zero (suc zero) zero low = absurd (omega only low)
+    rising zero (suc _) zero low = absurd (omega only low)
     rising zero (suc zero) (suc zero) _ = omega
     rising zero (suc zero) (suc (suc zero)) _ = omega
     rising zero (suc zero) (suc (suc (suc _))) _ = omega
-    rising zero (suc (suc zero)) zero low = absurd (omega only low)
-    rising zero (suc (suc zero)) (suc zero) low = absurd (omega only low)
+    rising zero (suc (suc _)) (suc zero) low = absurd (omega only low)
     rising zero (suc (suc zero)) (suc (suc zero)) _ = omega
     rising zero (suc (suc zero)) (suc (suc (suc _))) _ = omega
-    rising zero (suc (suc (suc _))) zero low = absurd (omega only low)
-    rising zero (suc (suc (suc _))) (suc zero) low = absurd (omega only low)
     rising zero (suc (suc (suc _))) (suc (suc zero)) low = absurd (omega only low)
-    rising zero (suc (suc (suc _))) (suc (suc (suc _))) _ = omega
+    rising zero (suc (suc (suc _))) (suc (suc (suc _))) low = omega only low
+
+    one_by_one : (t j later : ℕ) → j < later → for_one t (step_of j) ≡ for_one t (step_of later)
+        → for_one t (cond (eqb j 2) 8 0) + for_one t (cond (eqb j 1) 8 (cond (eqb j 2) 8 1)) ≤ for_one t (cond (eqb later 2) 8 0)
+    one_by_one (suc _) _ _ _ _ = omega
+    one_by_one zero _ zero less _ = absurd (omega only less)
+    one_by_one zero zero (suc zero) _ same = absurd (omega only same)
+    one_by_one zero zero (suc (suc zero)) _ same = absurd (omega only same)
+    one_by_one zero zero (suc (suc (suc _))) _ same = absurd (omega only same)
+    one_by_one zero (suc _) (suc zero) less _ = absurd (omega only less)
+    one_by_one zero (suc zero) (suc (suc zero)) _ _ = omega
+    one_by_one zero (suc zero) (suc (suc (suc _))) _ same = absurd (omega only same)
+    one_by_one zero (suc (suc _)) (suc (suc zero)) less _ = absurd (omega only less)
+    one_by_one zero (suc (suc zero)) (suc (suc (suc _))) _ same = absurd (omega only same)
+    one_by_one zero (suc (suc (suc _))) (suc (suc (suc _))) less same = absurd (omega only (less, same))
 
     first_rises : (t n : ℕ) → for_one t (first_of n) ≤ for_one t (first_of (suc n))
     first_rises (suc _) _ = omega
     first_rises zero zero = omega
     first_rises zero (suc zero) = omega
     first_rises zero (suc (suc zero)) = omega
-    first_rises zero (suc (suc (suc zero))) = omega
-    first_rises zero (suc (suc (suc (suc _)))) = omega
+    first_rises zero (suc (suc (suc _))) = omega
 
     begun : (t j : ℕ) → for_one t (first_of (for_one t (step_of j))) ≤ j
     begun (suc _) _ = omega
@@ -144,12 +161,10 @@ parts = record {
     inside zero (suc (suc zero)) (suc zero) _ _ = refl
     inside zero (suc (suc zero)) (suc (suc zero)) _ _ = refl
     inside zero (suc (suc zero)) (suc (suc (suc _))) _ to = absurd (omega only to)
-    inside zero (suc (suc (suc zero))) zero from _ = absurd (omega only from)
-    inside zero (suc (suc (suc zero))) (suc zero) from _ = absurd (omega only from)
-    inside zero (suc (suc (suc zero))) (suc (suc zero)) from _ = absurd (omega only from)
-    inside zero (suc (suc (suc zero))) (suc (suc (suc zero))) _ _ = refl
-    inside zero (suc (suc (suc zero))) (suc (suc (suc (suc _)))) _ to = absurd (omega only to)
-    inside zero (suc (suc (suc (suc _)))) _ from to = absurd (omega only (from, to))
+    inside zero (suc (suc (suc _))) zero from _ = absurd (omega only from)
+    inside zero (suc (suc (suc _))) (suc zero) from _ = absurd (omega only from)
+    inside zero (suc (suc (suc _))) (suc (suc zero)) from _ = absurd (omega only from)
+    inside zero (suc (suc (suc _))) (suc (suc (suc _))) from to = omega only (from, to)
 
 abbrev load_of : (step address : ℕ) → ℕ
 load_of n a = cond (eqb n 0) 34 (18 + a)
@@ -323,20 +338,20 @@ at_zero : (P : (t : ℕ) → Type 0) → P 0 → (t : ℕ) → t ≡ 0 → P t
 at_zero P it t is_zero = subst⁻¹ P is_zero it
 
 pub is_run : IsRun (arm64 word_at) start parts graph the_run
-unfolding state_of parts
+unfolding state_of
 is_run = record {
   begins = λ _. refl;
   goes_on = λ _ _ _. refl;
   from_the_start = λ t n low ran under. (ran.0, omega only (ran.1, under));
   has_all = λ t n a ran.
       at_zero (λ t. in_all 64 (here t n) a ≡ true
-          → (parts.first t n ≤ piece n a) × (piece n a < parts.first t (suc n)) × Has n (piece n a) (here t n) a)
+          → (parts.first t n ≤ piece n a) × (piece n a < parts.first t (suc n)) × (touches parts.limit (here t n) (parts.offset t (piece n a)) (parts.size t (piece n a)) a ≡ true))
         (all_of 0 n (refl, ran.1) a) t ran.0;
   has_once = λ t n j a ran.
-      at_zero (λ t. parts.first t n ≤ j → j < parts.first t (suc n) → Has n j (here t n) a → j ≡ piece n a)
+      at_zero (λ t. parts.first t n ≤ j → j < parts.first t (suc n) → (touches parts.limit (here t n) (parts.offset t j) (parts.size t j) a ≡ true) → j ≡ piece n a)
         (once_of 0 n (refl, ran.1) j a) t ran.0;
   not_empty = λ t n j ran.
-      at_zero (λ t. parts.first t n ≤ j → j < parts.first t (suc n) → (a : ℕ) × Has n j (here t n) a)
+      at_zero (λ t. parts.first t n ≤ j → j < parts.first t (suc n) → (a : ℕ) × (touches parts.limit (here t n) (parts.offset t j) (parts.size t j) a ≡ true))
         (some_of 0 n (refl, ran.1) j) t ran.0;
   orders_alone = λ t n ran.
       at_zero (λ t. does_order (here t n) ≡ true → parts.first t (suc n) ≡ suc (parts.first t n))
@@ -504,3 +519,279 @@ has_events = record {
             kinds false one false two true three = stores_nothing x swap_load (rw (one, two, three) refl) refl stores_x
             kinds false one false two false three =
                 stores_nothing x load_fence (rw (one, two, three, last) refl) refl stores_x
+
+-- ## The store needs the half that gives X3, and nothing else
+
+abbrev NoneFound : (thread load store : ℕ) → Type 0
+NoneFound _ _ _ = ⊥
+
+abbrev its_words : (step : ℕ) → ℕ
+its_words = ran word_at start parts (gave (arm64 word_at) start parts graph the_run) NoneFound 0
+
+abbrev program_of : (step : ℕ) → ℕ
+program_of n = word_at (4 * n)
+
+counted : (n : ℕ) → n < 4 → (state_of 0 n).pc ≡ 4 * n
+unfolding decode decode_more Richer.decode_richer state_of
+counted zero _ = refl
+counted (suc zero) _ = refl
+counted (suc (suc zero)) _ = refl
+counted (suc (suc (suc zero))) _ = refl
+counted (suc (suc (suc (suc _)))) high = absurd (omega only high)
+
+is_word : (n : ℕ) → n < 4 → its_words n ≡ program_of n
+is_word n low =
+    ap (λ (s : Registers). word_at s.pc)
+      (state_is (arm64 word_at) start parts graph the_run is_run 0 n (λ _ less. (refl, omega only (less, low))))
+    ∙ ap word_at (counted n low)
+
+same_loaded : (count from : ℕ) (one other : ℕ → ℕ) → ((n : ℕ) → n < count → one (from + n) ≡ other (from + n))
+    → Arm64.RicherRuns.load_bytes count from one ≡ Arm64.RicherRuns.load_bytes count from other
+unfolding Arm64.RicherRuns.load_bytes
+same_loaded zero _ _ _ _ = refl
+same_loaded (suc count) from one other same_byte =
+    ap (λ byte. byte % 256 + 256 * Arm64.RicherRuns.load_bytes count (from + 1) one)
+      (subst (λ a. one a ≡ other a) (omega) (same_byte 0 omega))
+    ∙ ap (λ more. other from % 256 + 256 * more)
+      (same_loaded count (from + 1) one other
+        (λ n less. subst (λ a. one a ≡ other a) (moved n) (same_byte (suc n) (omega only less))))
+  where
+    moved : (n : ℕ) → from + suc n ≡ from + 1 + n
+    moved n = omega
+
+isn't_four : (number : ℕ) → ¬ (number ≡ 4) → eqb number 4 ≡ false
+isn't_four number other = grind_qf only other
+
+abbrev Gets : (load step : ℕ) → Spot → Type 0
+Gets = Reaches parts 0 its_words (NoneFound 0)
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer
+
+  casalb_loads : (spot : Spot) → LoadsInto (program_of 0) 64 0 1 spot → spot ≡ gp 1
+  casalb_loads (gp number) it = go (ℕ_discrete number 1)
+    where
+      go : Dec (number ≡ 1) → gp number ≡ gp 1
+      go (yes same_one) = ap gp same_one
+      go (no other) = absurd (it.differs (rw (isn't_one number other) refl))
+  casalb_loads (q _) it = absurd (it.differs refl)
+  casalb_loads stack it = absurd (it.differs refl)
+  casalb_loads counter it = absurd (it.differs refl)
+  casalb_loads negative it = absurd (it.differs refl)
+  casalb_loads zeroed it = absurd (it.differs refl)
+  casalb_loads carry it = absurd (it.differs refl)
+  casalb_loads overflow it = absurd (it.differs refl)
+
+  ldp_second : (spot : Spot) → LoadsInto (program_of 2) 64 8 8 spot → spot ≡ gp 4
+  ldp_second (gp number) it = go (ℕ_discrete number 4)
+    where
+      low : (n : ℕ) → n < 8 → it.one ((address_in (program_of 2) (λ _. 0) it.registers) + n) ≡ it.other ((address_in (program_of 2) (λ _. 0) it.registers) + n)
+      low n less = it.elsewhere ((address_in (program_of 2) (λ _. 0) it.registers) + n) (below (address_in (program_of 2) (λ _. 0) it.registers) n less)
+        where
+          below : (from n : ℕ) → n < 8 → touches 64 (loads false from 16) 8 8 (from + n) ≡ false
+          below from n less = grind_qf only less
+
+      go : Dec (number ≡ 4) → gp number ≡ gp 4
+      go (yes same_one) = ap gp same_one
+      go (no other) =
+          absurd (it.differs (rw (isn't_four number other)
+            (ap (λ word. cond (eqb number 3) word (it.registers.x number)) (same_loaded 8 (address_in (program_of 2) (λ _. 0) it.registers) it.one it.other low))))
+  ldp_second (q _) it = absurd (it.differs refl)
+  ldp_second stack it = absurd (it.differs refl)
+  ldp_second counter it = absurd (it.differs refl)
+  ldp_second negative it = absurd (it.differs refl)
+  ldp_second zeroed it = absurd (it.differs refl)
+  ldp_second carry it = absurd (it.differs refl)
+  ldp_second overflow it = absurd (it.differs refl)
+
+  -- Neither word between takes X1 anywhere.
+  dmb_keeps : (bytes : ℕ → ℕ) (to : Spot) → Feels (leaves (program_of 1) bytes to) 1 → to ≡ gp 1
+  dmb_keeps bytes (gp number) it = go (ℕ_discrete number 1)
+    where
+      go : Dec (number ≡ 1) → gp number ≡ gp 1
+      go (yes same_one) = ap gp same_one
+      go (no other) = absurd (it.differs ((it.same (place_of_x number) (not_x1 number other)).x number refl))
+  dmb_keeps _ (q number) it = absurd (it.differs ((it.same (place_of_q number) (not_q number)).q number refl))
+  dmb_keeps _ stack it = absurd (it.differs ((it.same 64 omega).sp refl))
+  dmb_keeps _ counter it = absurd (it.differs (rw ((it.same 65 omega).pc refl) refl))
+  dmb_keeps _ negative it = absurd (it.differs (rw ((it.same 66 omega).n refl) refl))
+  dmb_keeps _ zeroed it = absurd (it.differs (rw ((it.same 67 omega).z refl) refl))
+  dmb_keeps _ carry it = absurd (it.differs (rw ((it.same 68 omega).c refl) refl))
+  dmb_keeps _ overflow it = absurd (it.differs (rw ((it.same 69 omega).v refl) refl))
+
+  ldp_keeps : (bytes : ℕ → ℕ) (to : Spot) → Feels (leaves (program_of 2) bytes to) 1 → to ≡ gp 1
+  ldp_keeps bytes (gp number) it = go (ℕ_discrete number 1)
+    where
+      go : Dec (number ≡ 1) → gp number ≡ gp 1
+      go (yes same_one) = ap gp same_one
+      go (no other) =
+          absurd (it.differs (rw ((it.same 5 omega).x 5 refl, (it.same (place_of_x number) (not_x1 number other)).x number refl) refl))
+  ldp_keeps _ (q number) it = absurd (it.differs ((it.same (place_of_q number) (not_q number)).q number refl))
+  ldp_keeps _ stack it = absurd (it.differs ((it.same 64 omega).sp refl))
+  ldp_keeps _ counter it = absurd (it.differs (rw ((it.same 65 omega).pc refl) refl))
+  ldp_keeps _ negative it = absurd (it.differs (rw ((it.same 66 omega).n refl) refl))
+  ldp_keeps _ zeroed it = absurd (it.differs (rw ((it.same 67 omega).z refl) refl))
+  ldp_keeps _ carry it = absurd (it.differs (rw ((it.same 68 omega).c refl) refl))
+  ldp_keeps _ overflow it = absurd (it.differs (rw ((it.same 69 omega).v refl) refl))
+
+  -- The store feels X3 and X6 only.
+  store_feels_others : (bytes : ℕ → ℕ) (place : ℕ) → (place ≡ 1) ⊎ (place ≡ 4) → Feels (stored_at (program_of 3) bytes 0) place → ⊥
+  unfolding Arm64.Execute.stored
+  store_feels_others bytes place is_it it =
+      it.differs (rw ((it.same 3 (elim is_it [ | inl one ↦ omega only one | inr other ↦ omega only other ])).x 3 refl,
+        (it.same 6 (elim is_it [ | inl one ↦ omega only one | inr other ↦ omega only other ])).x 6 refl) refl)
+
+  address_feels_others : (n : ℕ) → n < 4 → 0 < n → (bytes : ℕ → ℕ) (place : ℕ) → (place ≡ 1) ⊎ (place ≡ 4)
+      → Feels (address_in (program_of n) bytes) place → ⊥
+  address_feels_others zero _ none_yet _ _ _ _ = absurd (omega only none_yet)
+  address_feels_others (suc zero) _ _ _ _ _ it = it.differs refl
+  address_feels_others (suc (suc zero)) _ _ _ _ is_it it =
+      it.differs (rw ((it.same 5 (elim is_it [ | inl one ↦ omega only one | inr other ↦ omega only other ])).x 5 refl) refl)
+  address_feels_others (suc (suc (suc zero))) _ _ _ _ is_it it =
+      it.differs (rw ((it.same 6 (elim is_it [ | inl one ↦ omega only one | inr other ↦ omega only other ])).x 6 refl) refl)
+  address_feels_others (suc (suc (suc (suc _)))) high _ _ _ _ _ = absurd (omega only high)
+
+-- Where what the CASALB loads is, and what the second half of LDP does.
+abbrev IsIn : (load : ℕ) → Spot → Type 0
+IsIn load spot = (load ≡ 1) ⊎ ((load ≡ 0) × (spot ≡ gp 1)) ⊎ ((load ≡ 2) × (spot ≡ gp 4))
+
+is_in : (load step : ℕ) (spot : Spot) → step < 4 → Gets load step spot → (0 < step) × IsIn load spot
+is_in zero _ spot low (loaded it) =
+    (omega, inr (inl (refl, casalb_loads spot (subst (λ w. LoadsInto w 64 0 1 spot) (is_word 0 omega) it))))
+is_in (suc zero) _ _ _ (loaded _) = (omega, inl refl)
+is_in (suc (suc zero)) _ spot low (loaded it) =
+    (omega, inr (inr (refl, ldp_second spot (subst (λ w. LoadsInto w 64 8 8 spot) (is_word 2 omega) it))))
+is_in (suc (suc (suc _))) _ _ low (loaded _) = absurd (omega only low)
+is_in load _ to low (felt {step = step} {from = from} bytes before feels) =
+    let was = is_in load step from (omega only low) before in
+    let feels_it = subst (λ w. Feels (leaves w bytes to) (place_of from)) (is_word step (omega only low)) feels in
+    (omega, elim was.1 [
+      | inl it ↦ inl it
+      | inr (inl it) ↦ inr (inl (it.0, passes step (omega only low) was.0 (subst (λ s. Feels (leaves (program_of step) bytes to) (place_of s)) it.1 feels_it)))
+      | inr (inr it) ↦ absurd (too_late step (omega only low) (subst (λ l. Gets l step from) it.0 before))
+    ])
+  where
+    passes : (n : ℕ) → n < 3 → 0 < n → Feels (leaves (program_of n) bytes to) 1 → to ≡ gp 1
+    passes zero _ none_yet _ = absurd (omega only none_yet)
+    passes (suc zero) _ _ it = dmb_keeps bytes to it
+    passes (suc (suc zero)) _ _ it = ldp_keeps bytes to it
+    passes (suc (suc (suc _))) high _ _ = absurd (omega only high)
+
+    too_late : (n : ℕ) → n < 3 → Gets 2 n from → ⊥
+    too_late n less it = omega only (less, reaches_later it)
+is_in _ _ _ _ (kept _ _ never _ _) = absurd never
+
+pub needs_first_half : (load : ℕ) → Needs parts 0 its_words (NoneFound 0) load 3 → load ≡ 1
+needs_first_half load (by_value {from = from} reaches takes) =
+    elim (is_in load 3 from omega reaches).1 [
+      | inl it ↦ it
+      | inr (inl it) ↦ absurd (store_feels_others takes.bytes 1 (inl refl) (its_byte (gp 1) it.1))
+      | inr (inr it) ↦ absurd (store_feels_others takes.bytes 4 (inr refl) (its_byte (gp 4) it.1))
+    ]
+  where
+    its_byte : (spot : Spot) → from ≡ spot → Feels (stored_at (program_of 3) takes.bytes 0) (place_of spot)
+    its_byte spot is_spot =
+        subst (λ far. Feels (stored_at (program_of 3) takes.bytes far) (place_of spot)) (omega only takes.not_after)
+          (subst (λ s. Feels (stored_at (program_of 3) takes.bytes takes.far) (place_of s)) is_spot
+            (subst (λ w. Feels (stored_at w takes.bytes takes.far) (place_of from)) (is_word 3 omega) takes.feels))
+needs_first_half load (by_address {step = step} {from = from} bytes low reaches feels) =
+    let was = is_in load step from (omega only low) reaches in
+    let feels_it = subst (λ w. Feels (address_in w bytes) (place_of from)) (is_word step (omega only low)) feels in
+    elim was.1 [
+      | inl it ↦ it
+      | inr (inl it) ↦ absurd (address_feels_others step (omega only low) was.0 bytes 1 (inl refl)
+          (subst (λ s. Feels (address_in (program_of step) bytes) (place_of s)) it.1 feels_it))
+      | inr (inr it) ↦ absurd (address_feels_others step (omega only low) was.0 bytes 4 (inr refl)
+          (subst (λ s. Feels (address_in (program_of step) bytes) (place_of s)) it.1 feels_it))
+    ]
+needs_first_half load (by_branch {step = step} low reaches) =
+    elim (is_in load step counter (omega only low) reaches).1 [
+      | inl it ↦ it
+      | inr (inl it) ↦ absurd (is_no_register 1 it.1)
+      | inr (inr it) ↦ absurd (is_no_register 4 it.1)
+    ]
+  where
+    is_no_register : (n : ℕ) → counter ≡ gp n → ⊥
+    is_no_register n it = subst (λ s. elim s [ | counter ↦ Unit | _ ↦ ⊥ ]) it tt
+
+-- ## So it is drawn
+
+abbrev IsThere : (thread access : ℕ) → Type 0
+IsThere = There (arm64 word_at) start parts graph the_run is_run (λ _. 7) has_events
+
+pub is_known : (t j : ℕ) → Dec (IsThere t j)
+is_known t j =
+    elim (dec_lt j (parts.first t (suc (parts.number t j)))) [
+      | no isn't ↦ no (λ it. isn't it.0)
+      | yes is_one ↦ elim (ℕ_discrete t 0) [
+        | no isn't ↦ no (λ it. isn't it.1.0)
+        | yes is_first ↦ elim (dec_lt (parts.number t j) 4) [
+          | no isn't ↦ no (λ it. isn't it.1.1)
+          | yes low ↦ yes (is_one, (is_first, low))
+        ]
+      ]
+    ]
+
+abbrev Uses : (thread load store : ℕ) → Type 0
+Uses t = Need word_at start parts (gave (arm64 word_at) start parts graph the_run) NoneFound NoneFound t
+
+-- The first half loads the first eight bytes.
+abbrev Loaded : (address : ℕ) → Type 0
+Loaded a = (code (arm64 word_at) start parts).reads 0 1 (gave (arm64 word_at) start parts graph the_run 0) a ≡ true
+
+abbrev LoadedBy : (address : ℕ) → Registers → Type 0
+LoadedBy a s = does_load ((arm64 word_at).does s) && touches 64 ((arm64 word_at).does s) 0 8 a ≡ true
+
+is_state : state (arm64 word_at) start parts 0 2 (gave (arm64 word_at) start parts graph the_run 0) ≡ state_of 0 2
+is_state = state_is (arm64 word_at) start parts graph the_run is_run 0 2 (λ _ less. (refl, omega only less))
+
+is_low : (a : ℕ) → Loaded a → a < 8
+is_low a it = low (subst (λ d. does_load d && touches 64 d 0 8 a ≡ true) loads_here (subst (LoadedBy a) is_state it))
+  where
+    low : does_load (loads false 0 16) && touches 64 (loads false 0 16) 0 8 a ≡ true → a < 8
+    low it = grind_qf only it
+
+loads_one : Loaded 0
+loads_one = subst⁻¹ (LoadedBy 0) is_state (subst⁻¹ (λ d. does_load d && touches 64 d 0 8 0 ≡ true) loads_here refl)
+
+-- **What the theorem asks of a run is met by this one**, with a dependency only where Arm has one.
+pub is_drawn_too :
+    IsDrawn (drawing (arm64 word_at) start parts graph the_run is_run (λ _. 7) has_events is_known Uses) (λ _. 7)
+is_drawn_too =
+    is_drawn (arm64 word_at) start parts graph the_run is_run (λ _. 7) has_events is_known Uses
+      λ t i j is_there stores_too needs less.
+        inl (go t i j is_there.0 is_there.1 stores_too needs less)
+  where
+    Goal : (t i j : ℕ) → Type 0
+    Goal t i j =
+        (parts.number t i < parts.number t j)
+        × ((a : ℕ) × ((code (arm64 word_at) start parts).reads t i (gave (arm64 word_at) start parts graph the_run t) a ≡ true))
+        × ((a b : ℕ) → (code (arm64 word_at) start parts).reads t i (gave (arm64 word_at) start parts graph the_run t) a ≡ true
+          → (code (arm64 word_at) start parts).covers t j (gave (arm64 word_at) start parts graph the_run t) b ≡ true
+          → graph.depends (load_of (parts.number t i) a) 35 ≡ true)
+
+    first_half : Goal 0 1 3
+    first_half = (omega, (0, loads_one), λ a _ loads_it _. first_only a (is_low a loads_it))
+      where
+        first_only : (a : ℕ) → a < 8 → graph.depends (18 + a) 35 ≡ true
+        first_only a low =
+            let above : ltb (18 + a) 18 ≡ false = grind_qf in
+            let below : ltb (18 + a) 26 ≡ true = grind_qf only low in
+            rw (above, below) refl
+
+    is_last : (j : ℕ) → eqb (step_of j) 3 ≡ true → j ≡ 3
+    is_last zero wrong = grind only wrong
+    is_last (suc zero) wrong = grind only wrong
+    is_last (suc (suc zero)) wrong = grind only wrong
+    is_last (suc (suc (suc more))) it = grind_qf only it
+
+    by_need : (i : ℕ) → Uses 0 i 3 → i < 3 → Goal 0 i 3
+    by_need i (directly it) _ = subst⁻¹ (λ i. Goal 0 i 3) (needs_first_half i it) first_half
+    by_need i (itself is_it) less = absurd (omega only (is_it, less))
+    by_need i (passed _ _ _ _ never _) _ = absurd never
+
+    go : (t i j : ℕ) → j < parts.first t (suc (parts.number t j)) → Ran t (parts.number t j) → eqb (parts.number t j) 3 ≡ true
+        → Uses t i j → i < j → Goal t i j
+    go (suc _) _ _ _ ran_it _ _ _ = absurd (omega only ran_it.0)
+    go zero i j _ _ stores_too needs less =
+        subst⁻¹ (λ j. Uses 0 i j → i < j → Goal 0 i j) (is_last j stores_too) (by_need i) needs less

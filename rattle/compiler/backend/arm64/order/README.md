@@ -134,6 +134,12 @@ only, `M7-arm-events`.
 | `Settled`, `Needed` | A write depends only on the loads it needs, from `acts_alike` of `Needs` |
 | `OfRun` | What a run on several processors is: steps of the model, with an event for each byte that they load or store |
 | `Machine` | Such a run gives what `Drawn` asks of accesses (`is_drawn`), with what a store needs as a premise |
+| `Meets` | A run that meets all of it: a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
+
+A store needs an access and not a whole step. The second half of an LDP gives the second register only, and the second half
+of an STP stores the second register only, so Arm promises no dependency by way of the other half. `Needs` first went by the
+step, and so asked for dependencies that Arm doesn't promise. `Meets` showed it: `needs_first_half` says that its store needs
+the first half of the LDP, and nothing else.
 
 `OfRun` is trusted in the same way as `Graph`: it says what we take a run to be. Two of its conditions are about the code
 and not about the processor. A failed CASAL has a `DMB ISHLD` after it, and LDAR, STLR and the updates are of aligned words.
@@ -158,13 +164,15 @@ and not about the processor. A failed CASAL has a `DMB ISHLD` after it, and LDAR
     thread, `way_of` and `is_drawn` have it. But a load can also get its thread's own store back by way of an update that
     left the value as it was, also one of another thread. No dependency of Arm's covers that. The order holds there too,
     as each step on that way is in `Ob`, but this isn't proved.
-  - a run that meets `IsRun` and `HasEvents`, so that they are shown not to be empty.
+  - that the graph's fences are the program's `DMB` words. `is_fenced` asks for a `DMB ISHLD` event after a failed CASAL, but
+    nothing ties that event to a word of the program.
+  - a run of several threads that meets it all. `Meets` has one thread.
   - system calls, as updates of words of the system, which macOS doesn't promise.
 - The model has no LDXR or STXR, no DMB of other kinds, and no LDADDAL or SWPAL whose result goes to XZR, which isn't an acquire. Neither encoder writes those.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 105 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 112 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
 already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with
