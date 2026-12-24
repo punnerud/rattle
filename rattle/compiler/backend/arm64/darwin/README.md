@@ -9,7 +9,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `specs/Dyld.antt` | `IsLoaded file process`: the process at the entry point | yes |
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
 | `specs/Freed.antt` | `freed_on_darwin`: which pages of a range macOS is asked to unmap | yes |
-| `specs/Threads.antt` | `HasThreads`: waiting, waking, giving up time, unmapping, and starting a thread. No kernel is shown to have it | yes |
+| `specs/Threads.antt` | `HasThreads`: waiting, waking, giving up time, unmapping, and starting a thread. `lemmas/ThreadExample.antt` has a kernel that keeps it | yes |
 | `lemmas/Library.antt`, `Stub.antt` | A routine's way from compiled code to libSystem, through the linker's code for the import, and back | proved |
 | `lemmas/Sleeping.antt` | `runs_wait`, `runs_yield`, `runs_wake`: the routines `wait` and `wake`, word by word | proved |
 | `lemmas/Answering.antt` | `does_wait`, `does_wake` and `does_unmap`: they keep what the thread model asks of them | proved |
@@ -47,6 +47,8 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Lifting.antt` | A processor whose registers keep a promise, and what a run of it says of the plain one | proved |
 | `lemmas/Kept.antt` | `follows_with_promise`: the original's theorem about threads, where every routine may count on such a promise | proved |
 | `lemmas/Mapping.antt`, `Granted.antt`, `Remapping.antt` | `does_kept_map` and `does_kept_remap`: the words of `map_pages` and `remap_pages` do what the original asks of them | proved |
+| `lemmas/Spawns.antt`, `Spawned.antt` | `does_kept_spawn`: the words of `spawn`, for the thread that calls it and for the new one, do what the thread model asks of them | proved |
+| `lemmas/SpawnHosted.antt` | `has_spawn`: a linked program with that routine has all that `does_kept_spawn` asks of the link | proved |
 | `lemmas/ToldThreads.antt` | `threads_told`: what `HasThreads` promises holds too once failures have Linux's numbers | proved |
 | `lemmas/Threading.antt` | `serves_threads`: a linked program with the six routines for pages and threads has what the original asks of each | proved |
 | `lemmas/Serving.antt` | `has_stubs`: a linked program with these routines has all the stubs that the original's theorem asks for | proved |
@@ -181,8 +183,9 @@ table in a loop that calls `add`, and returns 42. It makes no system call.
 - `threaded_program_follows` takes any kernel with both `IsDarwin` and `HasThreads`.
 - `threaded_program_runs` names a file, a process and a kernel (`ThreadSystem.antt`), and has no premise. So the premises
   don't contradict each other. Its `main` calls none of the six, so it says nothing of a thread that starts.
-- `threaded_ends_with_42`: whatever steps the process and the kernel take, if it has ended with a status, that is 42. It has
-  no premise about SP. **It doesn't say that the process gets to its end**: it may run out of stack, as the source allows.
+- `threaded_ends_with_42`: whatever steps the process and the kernel take, if it has ended with a status, that is 42. Its one
+  premise about the kernel is that the process follows the source, which `threaded_program_follows` gives for any kernel with
+  `IsDarwin` and `HasThreads`. It has no premise about SP. **It doesn't say that the process gets to its end**: it may run out of stack, as the source allows.
 
 `Saying.antt` has a fourth, which does make them: `write(1, &TABLE, 3)`, then `exit_group(42)`. `saying_program_follows` and
 `saying_program_runs` (`SayingWhole.antt`) say the same of it as the two above, and the second has no premise either. Its
@@ -259,6 +262,10 @@ for a program that has them. What that takes for granted:
   each function needs at most a number of bytes below SP, 64 KiB or less (`has_numbers`). That SP has this room at each
   routine is no longer taken for granted: threads keep it (`Promise.antt`), and the theorem about
   threads that do is carried over to the plain process (`Lifting.antt`).
+- **How large the new thread's stack in libSystem is isn't said.** `does_kept_spawn` says that the thread's region for MIR's stack
+  is as large as the thread model asks for the number that the program gave, and that a page below it is closed. Of
+  libSystem's own stack for that thread it takes only `new_stack_has_room`: that the few calls which the routine makes there have
+  room. C that a thread calls needs more, and no theorem here covers such a program.
 - **Where libSystem's stacks are** (`KeepsStacks`): `pthread_create` gives a new thread a stack where the program has
   nothing mapped, and `mmap` gives none of it away while the thread lives. This is asked of each step of the run that macOS
   makes. Of every step that the model allows it would be false, since the model's `mmap` may give any free pages
@@ -370,7 +377,8 @@ refused at its own step.
 A change that can't even be read counts as a surprise, and each line ends with the checker's first error.
 It also lets `grind` look for a contradiction in the premises, and in one case where there is one.
 `tests/threads.py OUT` does the same for a change to `refinement/threads`: a process may now start with a stack, as on
-macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). No process here is shown to start so yet.
+macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). `starts_inside` in `Kept.antt` shows it of the process
+that `program_follows` is about.
 
 The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. On x86 they
 have only had a trial: 46 of 47 crates checked with `--trial`, with these changes and without them, on a tree that was
