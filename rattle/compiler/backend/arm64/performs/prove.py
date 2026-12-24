@@ -197,7 +197,7 @@ WRONG = [
     ], None, "arm64_performs contracts"),
     ("the encoder leaves out the last CFINV of ADC", CARRY_CODE, "(false, true) => three(FLIP, word, FLIP)", "(false, true) => two(FLIP, word)", "arm64_performs theorem"),
     ("the encoder writes SBCS of 64 bits for one of 32", CARRY_CODE, "(false, true) => 0x7A000000", "(false, true) => 0xFA000000", "arm64_performs theorem"),
-    ("RET X17", RETURNS, "[ pop_word, 0xD65F0200 ]", "[ pop_word, 0xD65F0220 ]", "arm64_performs contracts"),
+    ("a return through X17", RETURNS, "[ pop_word, 0xD61F0200 ]", "[ pop_word, 0xD61F0220 ]", "arm64_performs contracts"),
     ("what is only writable may be read", SHOWN, "permission_for true _ true = Permission.writable", "permission_for true _ _ = Permission.writable", "arm64_performs contracts"),
     ("the last register isn't shown", SHOWN, "pub gpr : (n : ℕ) → n < 16", "pub gpr : (n : ℕ) → n < 15", "arm64_performs contracts"),
     ("the encoder writes SUB for ADD", INTEGER_CODE, "one(onto(wide, 0x8B000000, d, m))", "one(onto(wide, 0xCB000000, d, m))", "arm64_performs theorem"),
