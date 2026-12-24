@@ -9,15 +9,14 @@ from Arm64.State use Registers, reg, with_pc, with_reg
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_processor.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_division, is_msub, is_orr, is_udiv, number-lt
-from Rattle.arm64_theory.specs.Lemmas.Vectors use done
 from Rattle.arm64_theory.specs.Lemmas.More use aside, goes_aside, goes_setting
 from native.Bits use zero-bit_or
 from Rattle.arm64_theory.specs.Lemmas.Registers use DoesIn, Site, after_write, sets
 use Rattle.arm64_processor.specs.Lemmas.Steps
 from Rattle.arm64_processor.specs.Lemmas.Steps use
-    Goes, HasWords, Stands, first_step, is_no_hole, no_hole, on, reads_register, register-lt, word_at
+    Goes, HasWords, Stands, first_step, is_no_hole, no_hole, on, reads_register, register-lt, shows, word_at
 from Rattle.assembler.specs.Encoding use number, three_registers, words_of
-from Rattle.assembler.specs.Follows use Allows, HasExecuted, Runs
+from Rattle.assembler.specs.Follows use Runs, arrives
 from Rattle.assembler.specs.Instructions use Div, Instruction, Rax, Rdx, Register
 use Rattle.assembler.specs.Machine as Small
 from Rattle.assembler.specs.Machine use Core, Flags, set_flags, set_register
@@ -154,7 +153,7 @@ bit-le true = omega only
 bit-le false = omega only
 
 mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu Registers → Type 0} (s : Core) (b : ℕ)
-    (b_fits : b < 2 ^ 64) where
+    (b_fits : b < 2 ^ 64) (held : ℕ → ℕ) where
   -- What our registers are in the loop.
   abbrev within : (x left : ℕ) → Core
   within x left = set_flags Flags.unknown_flags (set_register Rax x (set_register Rdx left s))
@@ -163,6 +162,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu
     counter : now.registers.x 16 % 2 ^ 64 ≡ count
     divisor : now.registers.x 17 % 2 ^ 64 ≡ b
     carries : now.registers.c ≡ carry
+    vectors : now.registers.q ≡ held  -- all 128 bits of each, of which a core has fewer
     stands : Stands no_hole (within x left) at now
 
   abbrev Goal : Cpu Registers → Type 0
@@ -191,6 +191,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu
           counter = it.counter;
           divisor = it.divisor;
           carries = λ i. tops (same i + same i + bit (it.carries i));
+          vectors = it.vectors;
           stands = record {
             is_at = omega only (it.stands.is_at, sizes);
             register = λ r is_ours. low_set (eqb (number r) 0) sum_is (it.stands.register r is_ours);
@@ -219,6 +220,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu
           counter = it.counter;
           divisor = it.divisor;
           carries = λ i. tops (same i + same i + bit (it.carries i));
+          vectors = it.vectors;
           stands = record {
             is_at = omega only (it.stands.is_at, sizes);
             register = λ r is_ours.
@@ -260,6 +262,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu
         counter = it.counter;
         divisor = it.divisor;
         carries = rw (← is_so) refl;
+        vectors = it.vectors;
         stands = record {
           is_at = omega only (it.stands.is_at, sizes);
           register = it.stands.register;
@@ -274,6 +277,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu
         divisor = it.divisor;
         carries = rw (← is_so) (
             (λ i. tops (total (its_left i) (invert (it.divisor i)) 1)) ∙ grind_qf only (b_fits, small));
+        vectors = it.vectors;
         stands = record {
           is_at = omega only (it.stands.is_at, sizes);
           register = it.stands.register;
@@ -310,6 +314,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu
         counter = it.counter;
         divisor = it.divisor;
         carries = it.carries;
+        vectors = it.vectors;
         stands = record {
           is_at = omega only (it.stands.is_at, sizes);
           register = rw (← is_so) it.stands.register;
@@ -325,6 +330,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu
             counter = it.counter;
             divisor = it.divisor;
             carries = it.carries;
+            vectors = it.vectors;
             stands = record {
               is_at = omega only (it.stands.is_at, sizes);
               register = λ r is_ours.
@@ -384,6 +390,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu
         counter = is_count;
         divisor = it.divisor;
         carries = it.carries;
+        vectors = it.vectors;
         stands = record {
           is_at = rw (← is_so) (lands is_last);
           register = λ r is_ours. rw (not_ours r) (it.stands.register r is_ours);
@@ -504,26 +511,28 @@ its_own s Rax = refl
 its_own s Rdx = refl
 its_own s _ = refl
 
-mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
-  abbrev Does : (i : Instruction) (to : ℕ) (s : Core) → Cpu Registers → Type 0
-  Does = DoesIn image readable writable
+-- What a division of `whole` by the register leaves.
+abbrev pub divided_core : (r : Register) → Core → Core
+divided_core r s =
+    let whole = s.register Rdx * 2 ^ 64 + s.register Rax in
+    set_flags Flags.unknown_flags
+      (set_register Rax (whole / s.register r) (set_register Rdx (whole % s.register r) s))
 
-  -- The registers hold the quotient and what is left.
-  finishes : (r : Register) {pc to q rest : ℕ} {s : Core} {now : Cpu Registers}
-      → (q ≡ (s.register Rdx * 2 ^ 64 + s.register Rax) / s.register r)
-        × (rest ≡ (s.register Rdx * 2 ^ 64 + s.register Rax) % s.register r)
-      → pc ≡ to
-      → Stands no_hole (set_flags Flags.unknown_flags (set_register Rax q (set_register Rdx rest s))) pc now
-      → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
-  finishes r {q = q} {rest = rest} {s = s} {now = now} same is_end stands =
-      done (Div r) _ s 0 tt (refl, refl) (sym is_end)
-        (subst₂ (λ q rest. Stands no_hole (set_flags Flags.unknown_flags (set_register Rax q (set_register Rdx rest s))) _ now)
-          same.0 same.1 stands)
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {Then : Cpu Registers → Type 0} where
+  -- They also leave the vector registers alone, all 128 bits of each. So whoever has more in them than a core of ours can
+  -- use this too.
+  abbrev pub Ending : (r : Register) (to : ℕ) (s : Core) → Cpu Registers → Type 0
+  Ending r to s now =
+      (after : Cpu Registers) → after.registers.q ≡ now.registers.q → Stands no_hole (divided_core r s) to after → Then after
 
-  pub does_divide_long : (r : Register) (pc to : ℕ) (s : Core) (now : Cpu Registers)
-      → Site image readable writable (Div r) pc to s now
-      → Does (Div r) to s now
-  does_divide_long r pc to s now site = by_words site.words
+  pub divides_long : (r : Register) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → HasWords image pc (words_of (Div r))
+      → (to ≡ pc + 60) × (pc % 4 ≡ 0) × (to < 2 ^ 47)
+      → s.register Rdx < s.register r
+      → Stands no_hole s pc now
+      → Ending r to s now
+      → Goes image (plain readable writable) Then now
+  divides_long r pc to s start has_words sizes is_less stands_first ends = by_words has_words
     where
       a : ℕ
       a = s.register Rax
@@ -535,10 +544,23 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
       high = s.register Rdx
 
       is_some : 0 < b
-      is_some = omega only site.can_execute
+      is_some = omega only is_less
 
-      sizes : (to ≡ pc + 60) × (pc % 4 ≡ 0) × (to < 2 ^ 47)
-      sizes = omega only (site.ends, site.sizes)
+      held : ℕ → ℕ
+      held = start.registers.q
+
+      -- The registers hold the quotient and what is left.
+      finishes : {at q rest : ℕ} {now : Cpu Registers}
+          → (q ≡ (high * 2 ^ 64 + a) / b) × (rest ≡ (high * 2 ^ 64 + a) % b)
+          → at ≡ to
+          → now.registers.q ≡ held
+          → Stands no_hole (set_flags Flags.unknown_flags (set_register Rax q (set_register Rdx rest s))) at now
+          → Runs arm64_chip image (plain readable writable) Then now
+      finishes {now = now} same is_end vectors stands =
+          arrives (ends now vectors (
+            subst (λ at. Stands no_hole (divided_core r s) at now) is_end (
+              subst₂ (λ q rest. Stands no_hole (set_flags Flags.unknown_flags (set_register Rax q (set_register Rdx rest s))) _ now)
+                same.0 same.1 stands)))
 
       slow_words : List ℕ
       slow_words =
@@ -547,12 +569,13 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
 
       quickly : {now : Cpu Registers}
           → high ≡ 0
+          → now.registers.q ≡ held
           → HasWords image (pc + 4)
               (three_registers 0x9AC00800 16 0 (number r) ∷ three_registers 0x9B008000 2 16 (number r) ∷ 0xAA1003E0
                 ∷ 0x1400000B ∷ slow_words)
           → Stands no_hole s (pc + 4) now
-          → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
-      quickly {now} is_zero words stands =
+          → Runs arm64_chip image (plain readable writable) Then now
+      quickly {now} is_zero vectors words stands =
           let parts = short_parts a b (register-lt Rax stands) is_some in
           let whole : high * 2 ^ 64 + a ≡ a = omega only is_zero in
           let first = quotient (reg now.registers 0) (reg now.registers (number r)) in
@@ -571,16 +594,17 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
             (rw (zero-bit_or (first % 2 ^ 64))
               ((λ i. quotient (reads_register Rax refl stands i) (reads_register r (is_no_hole r) stands i) % 2 ^ 64 % 2 ^ 64)
                 ∙ omega only parts.0))
-            (omega only sizes) words later λ words later. leaves words later)))
+            (omega only sizes) words later λ words later. leaves vectors words later)))
         where
           leaves : {now : Cpu Registers}
+              → now.registers.q ≡ held
               → HasWords image (pc + 4 + 4 + 4 + 4) (0x1400000B ∷ slow_words)
               → Stands no_hole (set_register Rax (a / b) (set_register Rdx (a % b) s)) (pc + 4 + 4 + 4 + 4) now
-              → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
-          leaves {now} (Steps.then word _) stands =
+              → Runs arm64_chip image (plain readable writable) Then now
+          leaves {now} vectors (Steps.then word _) stands =
               let whole : high * 2 ^ 64 + a ≡ a = omega only is_zero in
               on (first_step (word_at stands.is_at word) (omega only (stands.is_at, sizes)) is_division.1 refl tt
-                (finishes r {s = s} (ap (◌/ b) (sym whole), ap (◌% b) (sym whole)) refl (record {
+                (finishes (ap (◌/ b) (sym whole), ap (◌% b) (sym whole)) refl vectors (record {
                   is_at = omega only (stands.is_at, sizes);
                   register = stands.register;
                   xmm = stands.xmm;
@@ -590,10 +614,11 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
                 })))
 
       slowly : {now : Cpu Registers}
+          → now.registers.q ≡ held
           → HasWords image (pc + 20) slow_words
           → Stands no_hole s (pc + 20) now
-          → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
-      slowly {now} words stands =
+          → Runs arm64_chip image (plain readable writable) Then now
+      slowly {now} vectors words stands =
           on (goes_aside 17 (bit_or 0 (reg now.registers (number r))) (omega only)
             (is_orr 17 31 (number r) (omega only (number-lt r))) (refl, refl) refl (omega only sizes) words stands
             λ words later.
@@ -603,6 +628,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
               divisor = rw (zero-bit_or (reg now.registers (number r)), reads_register r (is_no_hole r) stands)
                 (omega only b_fits);
               carries = refl;
+              vectors = vectors;
               stands = record {
                 is_at = later.is_at;
                 register = λ r is_ours. later.register r is_ours ∙ its_own s r;
@@ -622,13 +648,13 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
           rounds : {now : Cpu Registers} {c : Bool}
               → HasWords image (pc + 20 + 4 + 4)
                   [ 0xBA000000, 0xBA020042, 0xFA513042, 0x54000043, 0xCB110042, 0xD1000610, 0xB5FFFF50, 0xBA000000 ]
-              → Loop {image = image} {readable = readable} {writable = writable} {Then = HasExecuted arm64_chip (Div r) to s} s b b_fits 64 a high c
+              → Loop {image = image} {readable = readable} {writable = writable} {Then = Then} s b b_fits held 64 a high c
                   (pc + 20 + 4 + 4) now
-              → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) now
+              → Runs arm64_chip image (plain readable writable) Then now
           rounds {c = c} (Steps.then c0 (Steps.then c1 (Steps.then c2 (Steps.then c3 (Steps.then c4 (
               Steps.then c5 (Steps.then c6 (Steps.then last _)))))))) it =
               let start = pc + 20 + 4 + 4 in
-              all_rounds s b b_fits start
+              all_rounds s b b_fits held start
                 (c0, c1, word_at (omega only) c2, word_at (omega only) c3, word_at (omega only) c4,
                   word_at (omega only) c5, word_at (omega only) c6)
                 (omega only sizes) 63 {x = a} {left = high} {bits = a} {low = bit c} (omega only) it
@@ -636,42 +662,42 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
                   is_split = omega only;
                   bits_fit = omega only a_fits;
                   low_fits = omega only (bit-le c);
-                  is_less = site.can_execute;
+                  is_less = is_less;
                 })
                 λ q rest x d after it divided.
                   let parts = parts_of (high * 2 ^ 64 + a) b q rest divided.is_whole divided.is_less in
                   let is_word : q < 2 ^ 64 =
                     omega only (parts.0, (div-lt_iff_lt-mul {k = b} {x = high * 2 ^ 64 + a} {y = 2 ^ 64} is_some).1
-                      (omega only (site.can_execute, a_fits))) in
-                  low_step s b b_fits (omega only sizes) (word_at (omega only) last) it λ _ it.
-                    finishes r {s = s} (omega only (divided.is_twice, is_word) ∙ parts.0, parts.1) (omega only sizes) it.stands
+                      (omega only (is_less, a_fits))) in
+                  low_step s b b_fits held (omega only sizes) (word_at (omega only) last) it λ _ it.
+                    finishes (omega only (divided.is_twice, is_word) ∙ parts.0, parts.1) (omega only sizes) it.vectors it.stands
 
-      by_words : HasWords image pc (words_of (Div r)) → Does (Div r) to s now
+      by_words : HasWords image pc (words_of (Div r)) → Goes image (plain readable writable) Then start
       by_words (Steps.then w0 rest) =
-          first_step (word_at site.stands.is_at w0) (omega only (site.stands.is_at, sizes)) is_division.0 refl tt
-            (by_high (eqb (reg now.registers 2) 0)
-              (ap (λ n. eqb n 0) (reads_register Rdx refl site.stands)) rest)
+          first_step (word_at stands_first.is_at w0) (omega only (stands_first.is_at, sizes)) is_division.0 refl tt
+            (by_high (eqb (reg start.registers 2) 0)
+              (ap (λ n. eqb n 0) (reads_register Rdx refl stands_first)) rest)
         where
           branched : Bool → Cpu Registers
           branched is_zero = record {
             registers = with_pc
-              (cond is_zero (wrap (now.registers.pc + 4)) (wrap (now.registers.pc + signed 21 (4 * 5)))) now.registers;
-            bytes = now.bytes;
+              (cond is_zero (wrap (start.registers.pc + 4)) (wrap (start.registers.pc + signed 21 (4 * 5)))) start.registers;
+            bytes = start.bytes;
           }
 
-          here : (now.registers.pc ≡ pc) × (to ≡ pc + 60) × (to < 2 ^ 47)
-          here = (site.stands.is_at, sizes.0, sizes.2)
+          here : (start.registers.pc ≡ pc) × (to ≡ pc + 60) × (to < 2 ^ 47)
+          here = (stands_first.is_at, sizes.0, sizes.2)
 
           arrives : (at : ℕ) {next : ℕ}
               → next ≡ at
-              → Stands no_hole s at (record { registers = with_pc next now.registers; bytes = now.bytes })
+              → Stands no_hole s at (record { registers = with_pc next start.registers; bytes = start.bytes })
           arrives at is_at = record {
             is_at = is_at;
-            register = site.stands.register;
-            xmm = site.stands.xmm;
-            wide = site.stands.wide;
-            flags = site.stands.flags;
-            bytes = site.stands.bytes;
+            register = stands_first.register;
+            xmm = stands_first.xmm;
+            wide = stands_first.wide;
+            flags = stands_first.flags;
+            bytes = stands_first.bytes;
           }
 
           by_high : (is_zero : Bool)
@@ -679,8 +705,16 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
               → HasWords image (pc + 4)
                   (three_registers 0x9AC00800 16 0 (number r) ∷ three_registers 0x9B008000 2 16 (number r) ∷ 0xAA1003E0
                     ∷ 0x1400000B ∷ slow_words)
-              → Runs arm64_chip image (plain readable writable) (HasExecuted arm64_chip (Div r) to s) (branched is_zero)
-          by_high true is_so words = quickly (grind_qf only is_so) words (arrives (pc + 4) (omega only here))
+              → Runs arm64_chip image (plain readable writable) Then (branched is_zero)
+          by_high true is_so words = quickly (grind_qf only is_so) refl words (arrives (pc + 4) (omega only here))
           by_high false is_so (Steps.then _ (Steps.then _ (Steps.then _ (Steps.then _ words)))) =
-              slowly (subst (λ at. HasWords image at slow_words) {x = pc + 4 + 4 + 4 + 4 + 4} {y = pc + 20} (omega only) words)
+              slowly refl (subst (λ at. HasWords image at slow_words) {x = pc + 4 + 4 + 4 + 4 + 4} {y = pc + 20} (omega only) words)
                 (arrives (pc + 20) (omega only here))
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} where
+  pub does_divide_long : (r : Register) (pc to : ℕ) (s : Core) (now : Cpu Registers)
+      → Site image readable writable (Div r) pc to s now
+      → DoesIn image readable writable (Div r) to s now
+  does_divide_long r pc to s now site =
+      divides_long r pc to s now site.words (omega only (site.ends, site.sizes)) site.can_execute site.stands
+        λ after _ stands. (0, tt, shows stands, stands.bytes)

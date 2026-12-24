@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What threads synchronize by.
+
+ghost { from Rattle.arm64_performs.specs.Forms.Memory use way_to };
+ghost { from Rattle.arm64_performs.specs.Forms.Syncing use by_name, exchange_words, sync_words };
+ghost { from Rattle.arm64_performs.specs.Spelled use AreAll, AreListed, IsAddress };
+
+use crate::integers::short;
+use crate::memory;
+use crate::spell::{Long, NONE, Twice, Words, once};
+use machine::{Reg, Width};
+use x64::{Mem, SyncOp};
+
+pub(crate) fn words(op: SyncOp, w: Width, place: &Mem, r: Reg) -> Option<Twice>
+    ensures { AreAll result (sync_words op w place.now r) }
+{
+    if r.n >= 16 {
+        return None;
+    }
+    let log = match w {
+        Width::W8 => 0,
+        Width::W16 => 1,
+        Width::W32 => 2,
+        Width::W64 => 3,
+    };
+    match op {
+        // `LDAR`: an acquire.
+        SyncOp::Load => once(named(place, 0x08DFFE00 + log * 0x40000000 + r.n)),
+        // `STLR`: a release.
+        SyncOp::Store => once(named(place, 0x089FFE00 + log * 0x40000000 + r.n)),
+        // `SWPAL` and `LDADDAL`, which clear what is above a narrow number.
+        SyncOp::Swap if log >= 2 => once(named(place, 0x38E08200 + log * 0x40000000 + r.n * 0x10000 + r.n)),
+        SyncOp::Add if log >= 2 => once(named(place, 0x38E00200 + log * 0x40000000 + r.n * 0x10000 + r.n)),
+        SyncOp::CompareSwap if log >= 2 => exchange(place, log == 3, r.n),
+        _ => None,
+    }
+}
+
+/// What puts the address in X16.
+fn address(place: &Mem) -> Option<Words>
+    ensures { IsAddress result (way_to place.now) }
+{
+    let way = memory::way(place)?;
+    let is_up = way.offset < 256;
+    let by = if is_up { way.offset } else { 512 - way.offset };
+    let last = short(true, !is_up, false, 16, way.from, by);
+    Some(match way.count {
+        0 => Words { count: 1, a: last, b: 0, c: 0, d: 0 },
+        1 => Words { count: 2, a: way.a, b: last, c: 0, d: 0 },
+        2 => Words { count: 3, a: way.a, b: way.b, c: last, d: 0 },
+        _ => Words { count: 4, a: way.a, b: way.b, c: way.c, d: last },
+    })
+}
+
+fn named(place: &Mem, access: u32) -> Option<Long>
+    ensures { AreListed result (by_name (way_to place.now) (access ∷ [])) }
+{
+    Some(Long { head: address(place)?, tail: Words { count: 1, a: access, b: 0, c: 0, d: 0 } })
+}
+
+/// `CASAL`, and what to do where the numbers differ.
+fn exchange(place: &Mem, wide: bool, t: u32) -> Option<Twice>
+    requires { t < 16 }
+    ensures { AreAll result (by_name (way_to place.now) (exchange_words wide t)) }
+{
+    let swap = if wide { 0xC8F1FE00 } else { 0x88F1FE00 };
+    let compare = if wide { 0xEB11001F } else { 0x6B11001F };
+    let head = address(place)?;
+    Some(Twice {
+        low: Long { head, tail: Words { count: 4, a: 0xAA0003F1, b: swap + t, c: compare, d: 0x54000060 } },
+        high: Long { head: Words { count: 2, a: 0xD50339BF, b: 0xAA1103E0, c: 0, d: 0 }, tail: NONE },
+    })
+}

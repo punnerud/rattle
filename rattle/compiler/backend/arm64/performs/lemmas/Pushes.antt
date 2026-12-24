@@ -1,0 +1,139 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `PUSH` and `POP` of a register. The two effects are after `push_effect` and `pop_effect` of the quick back end's `Own.antt`.
+
+from Arm64.Decode use logic, orr
+use Arm64.Execute
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Pushes use copy_word, pop_words, push_words
+from Rattle.arm64_performs.specs.Lemmas.Memory use reads_at
+from Rattle.arm64_performs.specs.Lemmas.Returns use loads_alike
+from Rattle.arm64_performs.specs.Lemmas.Sites use Does, Site, Sound, goes
+from Rattle.arm64_performs.specs.Lemmas.Stack use pushed, pushes, top_of
+from Rattle.arm64_performs.specs.Lemmas.Stepping use aside, sets as sets_register, shows, stands
+from Rattle.arm64_performs.specs.Shown use Host, Shows, permissions, shown_under
+from Rattle.arm64_theory.specs.Lemmas.Decoding use is_orr, is_pop
+from Rattle.arm64_theory.specs.Lemmas.Steps use and_word, ends, first_step, no_words, on, then, word_at
+from Rattle.assembler.specs.Encoding use pop_word, push_word
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.machine.types use Reg
+from Rattle.x64.specs.Exec use exec
+from Rattle.x64.specs.State use Core, State, rsp
+from Rattle.x64.types use Inst
+from RattleFunction.Processor use Image, plain
+from RattleLemmas.Memory use allowed, can_read, can_write, load_bytes
+from RattleLemmas.Processor use at, set_gpr
+from RattleLemmas.Proofs.Memory use load_bytes-lt
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLists.Cases use by_test, guarded, same_some
+from native.Bits use zero-bit_or
+from native.Bool use eqb
+from std.Bool use Bool, false, true
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- What `MOV` puts in a register.
+copied : (s : Registers) (n value : ℕ) → n < 31 → s.x n % 2 ^ 64 ≡ value → bit_or 0 (reg s n) ≡ value
+copied s n value small is =
+    let is_no_zero : eqb n 31 ≡ false = grind_qf only small in rw (is_no_zero, is) (zero-bit_or value)
+
+abbrev popped : Core → (r : ℕ) → Core
+popped core r =
+    set_gpr (set_gpr core rsp ((core.gpr rsp + 8) % 2 ^ 64)) r (load_bytes core.mem 8 (core.gpr rsp))
+
+mod _ (host : Host) (image : Image) (here next : ℕ) where
+  push_effect : (r : Reg) (core : Core) (after : State)
+      → exec (Inst.Push r) next core ≡ some after
+      → (allowed can_write core.perm 8 (top_of core) ≡ true) × (at next (pushed core (core.gpr r.n)) ≡ after)
+  unfolding exec
+  push_effect r core after =
+      by_test (allowed can_write core.perm 8 (top_of core))
+        (λ may. rw may λ ran. (refl, same_some ran))
+        λ may_not. rw may_not λ never. absurd (cc only never)
+
+  pop_effect : (r : Reg) (core : Core) (after : State)
+      → exec (Inst.Pop r) next core ≡ some after
+      → (allowed can_read core.perm 8 (core.gpr rsp) ≡ true) × (at next (popped core r.n) ≡ after)
+  unfolding exec
+  pop_effect r core after =
+      by_test (allowed can_read core.perm 8 (core.gpr rsp))
+        (λ may. rw may λ ran. (refl, same_some ran))
+        λ may_not. rw may_not λ never. absurd (cc only never)
+
+  does_push : (sets : Bool) (r : Reg)
+      → r.n < 16
+      → Site host image here next sets (Inst.Push r) [ copy_word 16 r.n, push_word ]
+      → Does host image here next (Inst.Push r)
+  does_push sets r small site readable writable low core cpu after well shown ran = elim site.has_words [
+    | then first (then second ends) ↦
+        let (may, is_after) = push_effect r _ after ran in
+        let held = shown.gpr r.n small in
+        goes (logic orr 16 31 r.n) first (is_orr 16 31 r.n (omega only small)) refl refl shown.rip site.is_aligned (on (
+          pushes low (under core) _ (core.gpr r.n) (here + 4) (omega only (shown.rip, sizes)) (omega only sizes)
+            (aside 16 _ omega (stands (shown_under shown (permissions image (plain readable writable)))))
+            (ap (λ (n : ℕ). n % 2 ^ 64) (copied cpu.registers r.n (core.gpr r.n) (omega only small) held) ∙ omega only (well.0 r.n))
+            may second
+            λ later is_at has_pushed same_flags. arrives (
+              subst (λ (last : State). Shows host last.core last.pc _) is_after
+                (shows (omega only (is_at, sizes))
+                  (λ f is_read. rw (same_flags f) (shown.flags f (site.flags.passes f is_read)))
+                  has_pushed))))
+  ]
+    where
+      under : Core → Core
+      under core = record core { perm = permissions image (plain readable writable) }
+
+      sizes : (here % 4 ≡ 0) × (next ≡ here + 8) × (next < 2 ^ 47)
+      sizes = omega only (site.is_aligned, site.ends_at, site.is_low)
+
+  does_pop : (sets : Bool) (r : Reg)
+      → r.n < 16
+      → Site host image here next sets (Inst.Pop r) [ pop_word, copy_word r.n 16 ]
+      → Does host image here next (Inst.Pop r)
+  does_pop sets r small site readable writable low core cpu after well shown ran = elim site.has_words [
+    | then first (then second ends) ↦
+        let (may, is_after) = pop_effect r _ after ran in
+        let stack = shown.gpr 4 omega in
+        let value = load_bytes core.mem 8 (core.gpr rsp) in
+        let loaded : Arm64.Execute.load 8 (cpu.registers.x 4 % 2 ^ 64) cpu.bytes ≡ value =
+          rw stack (loads_alike cpu.bytes core.mem shown.bytes well.2 8 (core.gpr rsp)) in
+        let is_word = load_bytes-lt core.mem well.2 8 (core.gpr rsp) in
+        first_step (word_at shown.rip first) (omega only (shown.rip, sizes)) is_pop refl
+          (rw stack (reads_at image readable writable low 8 (core.gpr rsp) omega may)) (on (
+            goes (logic orr r.n 31 16) second (is_orr r.n 31 16 (omega only small)) refl refl (omega only (shown.rip, sizes))
+              (omega only sizes) (arrives (
+                subst (λ (last : State). Shows host last.core last.pc _) is_after
+                  (shows (omega only (shown.rip, sizes))
+                    (λ f is_read. shown.flags f (site.flags.passes f is_read))
+                    (sets_register r.n _ value
+                      (ap (λ (n : ℕ). bit_or 0 n % 2 ^ 64) (ap (λ (n : ℕ). n % 2 ^ 64) loaded ∙ omega only is_word)
+                        ∙ ap (λ (n : ℕ). n % 2 ^ 64) (zero-bit_or value) ∙ omega only is_word)
+                      (aside 16 _ omega (sets_register 4 _ ((core.gpr rsp + 8) % 2 ^ 64) (omega only stack)
+                        (stands (shown_under shown (permissions image (plain readable writable))))))))))))
+  ]
+    where
+      sizes : (here % 4 ≡ 0) × (next ≡ here + 8) × (next < 2 ^ 47)
+      sizes = omega only (site.is_aligned, site.ends_at, site.is_low)
+
+pub pushes_are_sound : (sets : Bool) (r : Reg) → Sound sets (Inst.Push r) (push_words r)
+pushes_are_sound sets r = record {
+  does = λ host image here next code same site.
+      let (fits, is) = guarded _ _ code same in
+      does_push host image here next sets r (lt_of_ltb r.n 16 fits) (rw (same_some is) site);
+  fits = λ code same.
+      let (fits, is) = guarded _ _ code same in
+      let small = lt_of_ltb r.n 16 fits in rw (← same_some is) (and_word (omega only small) (and_word omega no_words));
+}
+
+pub pops_are_sound : (sets : Bool) (r : Reg) → Sound sets (Inst.Pop r) (pop_words r)
+pops_are_sound sets r = record {
+  does = λ host image here next code same site.
+      let (fits, is) = guarded _ _ code same in
+      does_pop host image here next sets r (lt_of_ltb r.n 16 fits) (rw (same_some is) site);
+  fits = λ code same.
+      let (fits, is) = guarded _ _ code same in
+      let small = lt_of_ltb r.n 16 fits in rw (← same_some is) (and_word omega (and_word (omega only small) no_words));
+}

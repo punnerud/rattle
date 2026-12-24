@@ -10,8 +10,8 @@ from Arm64.Decode use
     udiv, umov_d, umulh, unscaled, richer
 from Arm64.Floats use
     binary_result, converted, fused_result, lane, of_word, other, to_word, unary_result
-from Arm64.Richer use Transfer, load_acquire, moves, moves_vector, store_release
-from Arm64.RicherRuns use address_of, bytes_after, is_settled, next_richer, set_richer
+from Arm64.Richer use Transfer, load_acquire, moves, moves_vector, pair, pair_vector, store_release
+from Arm64.RicherRuns use address_of, bytes_after, has_stack_base, is_settled, next_richer, set_richer
 from Arm64.State use
     Registers, base, reg, vector, with_base, with_pc, with_reg, with_vector
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
@@ -329,18 +329,43 @@ access_of (richer (moves_vector true log place _)) s = some (reads (address_of p
 access_of (richer (moves_vector false log place _)) s = some (writes (address_of place s) (2 ^ log))
 access_of (richer (load_acquire log _ n)) s = some (reads (base s n) (2 ^ log))
 access_of (richer (store_release log _ n)) s = some (writes (base s n) (2 ^ log))
+access_of (richer (pair true place _ _)) s = some (reads (address_of place s) 16)
+access_of (richer (pair false place _ _)) s = some (writes (address_of place s) 16)
+access_of (richer (pair_vector true place _ _)) s = some (reads (address_of place s) 32)
+access_of (richer (pair_vector false place _ _)) s = some (writes (address_of place s) 32)
 access_of _ _ = none
 
 -- A load or a store that changes its base can't also use that register for its data: the manual leaves the
 -- result open. Nor is a field of 64 bits or more one that `UBFM` with no rotation has.
+abbrev pub is_defined : Instr → Bool
+is_defined (ldr _ index t n _) = elim index [
+  | unscaled ↦ true
+  | _ ↦ not (eqb t n && not (eqb n 31))
+]
+is_defined (str _ index t n _) = elim index [
+  | unscaled ↦ true
+  | _ ↦ not (eqb t n && not (eqb n 31))
+]
+is_defined (richer it) = is_settled it
+is_defined _ = true
+
+-- Its access has the stack pointer as its base.
+abbrev pub uses_stack : Instr → Bool
+uses_stack (ldr _ _ _ n _) = eqb n 31
+uses_stack (str _ _ _ n _) = eqb n 31
+uses_stack (ldur_q _ n _) = eqb n 31
+uses_stack (stur_q _ n _) = eqb n 31
+uses_stack (swpal _ _ _ n) = eqb n 31
+uses_stack (ldaddal _ _ _ n) = eqb n 31
+uses_stack (casal _ _ _ n) = eqb n 31
+uses_stack (richer it) = has_stack_base it
+uses_stack _ = false
+
+-- An access whose base is the stack pointer faults unless that is a multiple of 16 (`CheckSPAlignment`), so the
+-- processor does nothing there that a proof could rely on.
+abbrev pub runs : Instr → Registers → Bool
+runs i s = is_defined i && (not (uses_stack i) || eqb (s.sp % 16) 0)
+
+-- It runs whatever the stack pointer is.
 abbrev pub is_predictable : Instr → Bool
-is_predictable (ldr _ index t n _) = elim index [
-  | unscaled ↦ true
-  | _ ↦ not (eqb t n && not (eqb n 31))
-]
-is_predictable (str _ index t n _) = elim index [
-  | unscaled ↦ true
-  | _ ↦ not (eqb t n && not (eqb n 31))
-]
-is_predictable (richer it) = is_settled it
-is_predictable _ = true
+is_predictable i = is_defined i && not (uses_stack i)

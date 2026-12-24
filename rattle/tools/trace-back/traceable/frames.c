@@ -5,10 +5,15 @@
 #include <stdint.h>
 #include <string.h>
 
-// Baseline and Quick code both keep x29 as a chain of frame records, which ends in 0.
+// Our code keeps x5 as a chain of frame records, which ends in 0. It calls C through the runtime's `_call_c`, whose own
+// frame has x29 and x30, and then x3 and x5 as they were (compiler/backend/runtime/src/macos_arm64/pushed.rt).
+enum { KEPT_X5 = 3 };
+
 __attribute__((noinline)) void trace_back_frames(uint64_t *out) {
     uint64_t *frame = __builtin_frame_address(0);
-    for (int i = 0; i < 24 && frame; i++) {
+    out[0] = frame[1] - (uint64_t)&_mh_execute_header;
+    frame = (uint64_t *)((uint64_t *)frame[0])[KEPT_X5];
+    for (int i = 1; i < 24 && frame; i++) {
         out[i] = frame[1] - (uint64_t)&_mh_execute_header;
         frame = (uint64_t *)frame[0];
     }

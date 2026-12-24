@@ -33,10 +33,10 @@ GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 1
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "codegen": 210}
 # The changes that prove.py tries one at a time, each in a function of its own.
-SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord",
+SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "a stub for a NearWord", "field_with_stub": "a reference that may get a stub",
           "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
 # Those that try several, with the lists that name them. A name comes with what it is about, as the first of each list is a comment.
-SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE"))}
+SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")), "wrong_routines": ("the runtime", ("WRONG_ROUTINES",))}
 
 
 def load(out="/none"):
@@ -48,6 +48,13 @@ def load(out="/none"):
     try: import prove
     finally: sys.argv = old
     return prove
+
+
+def has_o3():
+    """Whether performs/prove.py is here, and can be run a part at a time. Older ones can't."""
+    if not os.path.exists(O3): return False
+    with open(O3) as f: text = f.read()
+    return all(f"\ndef {name}(" in text for name in ("left_out", "crates_needed", "one_wrong"))
 
 
 def load_o3(out="/none"):
@@ -269,7 +276,7 @@ def asked(text):
     parts = text.split()
     if parts[:1] == ["all"] and not set(parts[1:]) - set(MORE): parts[:1] = PARTS
     if not parts or set(parts) - {*PARTS, *MORE}: raise SystemExit(f"parts: some of {' '.join(PARTS + MORE)}, or `all`, which may have {' or '.join(MORE)} after it")
-    if "o3" in parts and not os.path.exists(O3): raise SystemExit("this commit has no performs/prove.py, so there is no part o3")
+    if "o3" in parts and not has_o3(): raise SystemExit("this commit has no performs/prove.py that can be run in parts, so there is no part o3")
     if "recheck" in parts and "arm64" not in parts: raise SystemExit("recheck needs arm64, whose terms it reads")
     return parts
 
@@ -818,7 +825,7 @@ def verdict(parts, folder, needs):
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. "
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
-    if os.path.exists(O3) and "o3" not in parts: said += ["**What performs/prove.py proves of the optimizer wasn't checked here**: that is part `o3`.", ""]
+    if os.path.exists(O3) and "o3" not in parts: said += ["**What performs/prove.py proves of the optimizer wasn't checked here**" + (": that is part `o3`." if has_o3() else "."), ""]
     if more := not_here(parts): said += ["What isn't in this about x86-64:", "", *("- " + m for m in more), ""]
     said += ["```", *found[:200], "```", ""] if found else []
     if in_part: said += ["Modules that no step here was given:", "", "```", *(load().parts.told(l) for l in lists if any(g for _, g in l.values())), "```", ""]

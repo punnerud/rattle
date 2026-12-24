@@ -1,0 +1,190 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `SHLX` and `SHRX` of a register by another one.
+
+from Arm64.Decode use Instr, decode, decode_more, lslv, lsrv, richer, shift_by
+use Arm64.Execute as Execute
+use Arm64.Richer as Richer
+use Arm64.RicherRuns as RicherRuns
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_shift
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.ShiftsBy use shift_by_word, shift_by_words
+from Rattle.arm64_performs.specs.Lemmas.Alone use IsQuiet, later, tested_word_is_sound
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, reads, sets as sets_register
+from Rattle.machine.specs.Sizes use size
+from Rattle.machine.types use Reg, Size
+from Rattle.x64.specs.Bitwise use three_flags, three_val
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Inst, Op-Type as Op, Rm, ThreeOp
+from Rattle.x64_theory.specs.Lemmas.Shifts use three_shlx, three_shrx
+from RattleFunction.Processor use Cpu
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use at, set_gpr
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use Width
+from RattleLemmas.Words use low_part
+from RattleLists.Cases use both_true
+from native.Nat use div-le_self
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- ## The word
+
+abbrev AreFields : (d n m : ℕ) → Type 0
+AreFields d n m = (d < 32) × (n < 32) × (m < 32)
+
+abbrev way : (goes_up : Bool) → Richer.Shift
+way goes_up = cond goes_up Richer.lsl Richer.lsr
+
+abbrev shifting : (wide goes_up : Bool) → (d n m : ℕ) → Instr
+shifting true goes_up d n m = shift_by (cond goes_up lslv lsrv) d n m
+shifting false goes_up d n m = richer (Richer.shift_by false (way goes_up) d n m)
+
+mod _ (goes_up : Bool) (d n m : ℕ) where
+  abbrev narrow : ℕ
+  narrow = shift_by_word false goes_up d n m
+
+  mod _ where
+    unfolding decode
+
+    narrow_passes : AreFields d n m → decode narrow ≡ decode_more narrow
+    narrow_passes small = elim goes_up [ | true ↦ grind_qf only small | false ↦ grind_qf only small ]
+
+  mod _ where
+    unfolding decode_more
+
+    narrow_follows : AreFields d n m → (it : Richer.Richer)
+        → Richer.decode_richer narrow ≡ some it
+        → decode_more narrow ≡ some (richer it)
+    narrow_follows small it is = elim goes_up [ | true ↦ grind_qf only (small, is) | false ↦ grind_qf only (small, is) ]
+
+mod _ where
+  unfolding Richer.decode_richer
+
+  is_narrow_by : (goes_up : Bool) (d n m w : ℕ)
+      → (w / 2 ^ 24 % 2 ^ 5 ≡ 0b11010) × (w / 2 ^ 23 % 2 ^ 6 ≡ 0b110101) × (w / 2 ^ 23 % 2 ^ 8 ≡ 0b00110101)
+        × (w / 2 ^ 21 % 2 ^ 8 ≡ 0b11010110)
+      → (w / 2 ^ 21 % 2 ^ 10 ≡ 0b0011010110) × (w / 2 ^ 12 % 2 ^ 4 ≡ 2) × (w / 2 ^ 10 % 2 ^ 2 ≡ cond goes_up 0 1)
+        × (w / 2 ^ 31 % 2 ^ 1 ≡ 0)
+      → (w / 2 ^ 0 % 2 ^ 5 ≡ d) × (w / 2 ^ 5 % 2 ^ 5 ≡ n) × (w / 2 ^ 16 % 2 ^ 5 ≡ m)
+      → Richer.decode_richer w ≡ some (Richer.shift_by false (way goes_up) d n m)
+  is_narrow_by true d n m w group own registers =
+      rw (group.0, group.1, group.2, group.3, own.0, own.1, own.2, own.3, registers.0, registers.1, registers.2) refl
+  is_narrow_by false d n m w group own registers =
+      rw (group.0, group.1, group.2, group.3, own.0, own.1, own.2, own.3, registers.0, registers.1, registers.2) refl
+
+is_shifting : (wide goes_up : Bool) (d n m : ℕ) → AreFields d n m
+    → decode (shift_by_word wide goes_up d n m) ≡ some (shifting wide goes_up d n m)
+is_shifting true true d n m small = (is_shift d n m small).0
+is_shifting true false d n m small = (is_shift d n m small).1
+is_shifting false true d n m small =
+    narrow_passes true d n m small ∙ narrow_follows true d n m small _ (
+      is_narrow_by true d n m _ (omega only small, omega only small, omega only small, omega only small)
+        (omega only small, omega only small, omega only small, omega only small)
+        (omega only small, omega only small, omega only small))
+is_shifting false false d n m small =
+    narrow_passes false d n m small ∙ narrow_follows false d n m small _ (
+      is_narrow_by false d n m _ (omega only small, omega only small, omega only small, omega only small)
+        (omega only small, omega only small, omega only small, omega only small)
+        (omega only small, omega only small, omega only small))
+
+word_fits : (wide goes_up : Bool) (d n m : ℕ) → AreFields d n m → shift_by_word wide goes_up d n m < 2 ^ 32
+word_fits true true _ _ _ small = omega only small
+word_fits true false _ _ _ small = omega only small
+word_fits false true _ _ _ small = omega only small
+word_fits false false _ _ _ small = omega only small
+
+-- ## The number
+
+-- What the word leaves, and what x86's instruction says of the same two registers.
+abbrev moved : (wide goes_up : Bool) → (a by : ℕ) → ℕ
+moved true goes_up a by = Execute.shifted (cond goes_up lslv lsrv) a (by % 64)
+moved false goes_up a by = RicherRuns.shifted (way goes_up) 32 (a % 2 ^ 32) (by % 2 ^ 32 % 32) % 2 ^ 32
+
+abbrev as_size : Bool → Size
+as_size wide = cond wide Size.S64 Size.S32
+
+abbrev operation : (goes_up : Bool) → ThreeOp
+operation goes_up = cond goes_up ThreeOp.Shlx ThreeOp.Shrx
+
+abbrev asked : (wide goes_up : Bool) → (a by : ℕ) → ℕ
+asked wide goes_up a by =
+    three_val (operation goes_up) (size (as_size wide)) (low_part (size (as_size wide)) a) (low_part (size (as_size wide)) by)
+
+is_asked : (wide goes_up : Bool) (a by : ℕ) → (a < 2 ^ 64) × (by < 2 ^ 64)
+    → moved wide goes_up a by % 2 ^ 64 ≡ asked wide goes_up a by
+is_asked true true a by fits =
+    omega only fits ∙ sym (three_shlx Width.w64 a by (omega only fits) (omega only fits))
+is_asked true false a by fits =
+    omega only (div-le_self a (2 ^ (by % 64)), fits) ∙ sym (three_shrx Width.w64 a by (omega only fits) (omega only fits))
+is_asked false true a by fits =
+    omega only ∙ sym (three_shlx Width.w32 (a % 2 ^ 32) (by % 2 ^ 32) (omega only) (omega only))
+is_asked false false a by fits =
+    omega only (div-le_self (a % 2 ^ 32) (2 ^ (by % 2 ^ 32 % 32)))
+      ∙ sym (three_shrx Width.w32 (a % 2 ^ 32) (by % 2 ^ 32) (omega only) (omega only))
+
+-- ## The instruction
+
+abbrev shifts : (wide goes_up : Bool) → (d n by : Reg) → Inst
+shifts wide goes_up d n by = plain_op (Op.Three (operation goes_up) (as_size wide) d (Rm.Reg n) by)
+
+abbrev becoming : (wide goes_up : Bool) → (d n by : Reg) → Core → Core
+becoming wide goes_up d n by core = set_gpr core d.n (asked wide goes_up (core.gpr n.n) (core.gpr by.n))
+
+mod _ (d n by : Reg) (core : Core) (next : ℕ) where
+  unfolding exec perform meaning three_flags
+
+  does_shift : (wide goes_up : Bool) → exec (shifts wide goes_up d n by) next core ≡ some (at next (becoming wide goes_up d n by core))
+  does_shift true true = refl
+  does_shift true false = refl
+  does_shift false true = refl
+  does_shift false false = refl
+
+is_quiet : (wide goes_up : Bool) (d n m : ℕ) → IsQuiet (shifting wide goes_up d n m)
+is_quiet true true d n m = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+is_quiet true false d n m = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+is_quiet false true d n m = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+is_quiet false false d n m = (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+
+leaves : (wide goes_up : Bool) (d n m : ℕ) (core : Core) (value : ℕ) (cpu : Cpu Registers)
+    → moved wide goes_up (reg cpu.registers n) (reg cpu.registers m) % 2 ^ 64 ≡ value
+    → Stands core cpu.registers.x cpu.registers.q cpu.bytes
+    → let now = later (shifting wide goes_up d n m) cpu in
+      Stands (set_gpr core d value) now.registers.x now.registers.q now.bytes
+leaves true true d n m core value cpu is = sets_register d (moved true true (reg cpu.registers n) (reg cpu.registers m)) value is
+leaves true false d n m core value cpu is = sets_register d (moved true false (reg cpu.registers n) (reg cpu.registers m)) value is
+leaves false true d n m core value cpu is = sets_register d (moved false true (reg cpu.registers n) (reg cpu.registers m)) value is
+leaves false false d n m core value cpu is = sets_register d (moved false false (reg cpu.registers n) (reg cpu.registers m)) value is
+
+shift_is_sound : (sets wide goes_up : Bool) (d n by : Reg)
+    → Sound sets (shifts wide goes_up d n by)
+      (cond (is_ours d.n && (is_ours n.n && is_ours by.n)) (some [ shift_by_word wide goes_up d.n n.n by.n ]) none)
+shift_is_sound sets wide goes_up d n by =
+    tested_word_is_sound sets _ _ ((d.n < 16) × (n.n < 16) × (by.n < 16))
+      (λ all. let (own, others) = both_true (is_ours d.n) _ all in
+        let (one, two) = both_true (is_ours n.n) _ others in
+        (lt_of_ltb d.n 16 own, lt_of_ltb n.n 16 one, lt_of_ltb by.n 16 two))
+      _ (shifting wide goes_up d.n n.n by.n) (becoming wide goes_up d n by)
+      (λ _. refl) (is_quiet wide goes_up d.n n.n by.n)
+      (λ small. (is_shifting wide goes_up d.n n.n by.n (omega only small), word_fits wide goes_up d.n n.n by.n (omega only small)))
+      (λ core next. does_shift d n by core next wide goes_up) (λ _. refl)
+      λ core cpu small well stands.
+        leaves wide goes_up d.n n.n by.n core _ cpu
+          (rw (reads {s = cpu.registers} n.n small.1 stands, reads {s = cpu.registers} by.n small.2 stands)
+            (is_asked wide goes_up (core.gpr n.n) (core.gpr by.n) (well.0 n.n, well.0 by.n)))
+          stands
+
+pub shifts_by_are_sound : (sets : Bool) (op : ThreeOp) (s : Size) (d : Reg) (src : Rm) (by : Reg)
+    → Sound sets (plain_op (Op.Three op s d src by)) (shift_by_words op s d src by)
+shifts_by_are_sound sets ThreeOp.Shlx Size.S64 d (Rm.Reg n) by = shift_is_sound sets true true d n by
+shifts_by_are_sound sets ThreeOp.Shlx Size.S32 d (Rm.Reg n) by = shift_is_sound sets false true d n by
+shifts_by_are_sound sets ThreeOp.Shrx Size.S64 d (Rm.Reg n) by = shift_is_sound sets true false d n by
+shifts_by_are_sound sets ThreeOp.Shrx Size.S32 d (Rm.Reg n) by = shift_is_sound sets false false d n by
+shifts_by_are_sound _ _ _ _ _ _ = refused

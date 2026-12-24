@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 import ci_proofs, tools
 
 os.environ |= {"COMMIT": "c" * 40, "RUN": "1"}
+for name in ("RATTLE_STORE", "RATTLE_REAL", "COPY_LAYERS"): os.environ.pop(name, None)  # ci_proofs.py stops at these, and whoever runs this may use a store
 MAC_ONLY = "hardware"
 
 
@@ -40,6 +41,7 @@ def stand_in(prove, seen, out):
             return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
         if differs(tree, prove.WRITER) and (crate, step) == ("assembler", "theorem"): return "assembler-not_loadable"
         if differs(tree, prove.FIELDS) and (crate, step) == ("object", "contracts"): return "--> x/object/lemmas/Stubs.antt"
+        if differs(tree, prove.REFERENCES) and (crate, step) == ("assembler", "contracts"): return "--> x/assembler/lemmas/Symbols.antt"
         if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns"
         if (crate, step) == ("first_value", "typing") and "pos 1" in text_of(f"{tree}/{prove.CRATES[crate][0]}/proofs/Invariants.antt"):
             return "COUNT doesn't have the type and first value"
@@ -52,6 +54,8 @@ def stand_in(prove, seen, out):
                 if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
             if step == "theorem" and all(differs(tree, file) for _, file, *_ in prove.WRONG_CODE):
                 return "".join(f"\nerror: {claim}" for *_, claim in prove.WRONG_CODE)
+        for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
+            if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: {why}"
         for _, file, old, new, where in prove.O3_WRONG:
             at, own = f"{tree}/{file}", f"{prove.HERE}/over/{file}"
             if where == f"{crate} {step}" and not os.path.islink(at) and text_of(at) == text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}").replace(old, new, 1):
@@ -235,7 +239,7 @@ class Steps(unittest.TestCase):
             self.assertIn("refused", its["steps"].values())
             self.assertEqual(its["commands"][0][1], 1)
 
-    @unittest.skipUnless(os.path.exists(ci_proofs.O3), "this commit has no performs/prove.py")
+    @unittest.skipUnless(ci_proofs.has_o3(), "this commit has no performs/prove.py that can be run in parts")
     def test_o3_runs_what_its_script_runs(self):
         with tempfile.TemporaryDirectory() as at:
             at = os.path.realpath(at)
@@ -430,8 +434,10 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         self.assertEqual(ci_proofs.asked("all x86-all"), [*ci_proofs.PARTS, "x86-all"])
         kept = ci_proofs.O3
         try:
-            ci_proofs.O3 = "/none"
-            with self.assertRaisesRegex(SystemExit, "no part o3"): ci_proofs.asked("all o3")
+            with tempfile.TemporaryDirectory() as at:
+                put(at + "/old.py", "\ndef check(proof, crate, step):\n")
+                for ci_proofs.O3 in ("/none", at + "/old.py"):
+                    with self.assertRaisesRegex(SystemExit, "no part o3"): ci_proofs.asked("all o3")
         finally: ci_proofs.O3 = kept
         # Two outputs of a job with one name would hide each other.
         names = [l.split("=")[0] for l in ci_proofs.fresh("plan", "x86-all").splitlines()]

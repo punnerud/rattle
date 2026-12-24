@@ -23,12 +23,13 @@ from Rattle.link.specs.Lemmas.Alignment use aligned-add, aligned_for_less, is_pa
 from Rattle.link.specs.Lemmas.Bytes use HasAt-left, HasAt-move, HasAt-right, HasAt-self, HasAt-trans
 from Rattle.link.specs.Lemmas.Contents use contents_have_item, contents_size
 from Rattle.link.specs.Lemmas.Lists use zeros-index
-from Rattle.link.specs.Lemmas.References use AllTargets-weaken, all_reach-item, has_near-item
+from Rattle.link.specs.Lemmas.References use
+    AllTargets-weaken, all_land_in-item, all_land_in-reach, all_reach-item, has_near-item
 from Rattle.link.specs.Lemmas.Sections use
-    are_linux_pages, first_local-aligned, first_local-near, in_pages-whole, inside_or_apart, is_cache-section, is_code-section,
+    are_linux_pages, end_of-last, first_local-aligned, first_local-near, in_pages-whole, inside_or_apart, is_cache-section, is_code-section,
     is_thread_local-section, rights_in-own, same_section-iff, start_of-first, starts_a_page
 from Rattle.link.specs.Link use
-    CanLink, Defines, FitsPages, MayUse, all_relocations, declared_symbols, definitions_of,
+    CanLink, Defines, FitsPages, IsComplete, MayUse, all_relocations, declared_symbols, definitions_of,
     image_size, image_size_in_pages, is_cache, is_code, is_from_runtime, locals_footprint, name_size, slot_size
 from Rattle.link.specs.Memory use HasProgram, bytes_at, initial_bytes
 from Rattle.link.specs.Placement use AreTogether, IsInRange
@@ -36,14 +37,14 @@ from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.types use
     Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
 from Rattle.object.specs.Code use has_near
-from Rattle.object.specs.Contents use size_of
-from Rattle.object.specs.Lemmas.Relocate use all_reach-less
+from Rattle.object.specs.Contents use relocations_of, size_of
+from Rattle.object.specs.Lemmas.Relocate use all_land-item, all_reach-less, branch_is_within
 from Rattle.object.specs.Object use Definition, Object, symbol_of
-from Rattle.object.specs.Stubs use all_reach
+from Rattle.object.specs.Stubs use all_reach, is_branch, is_within
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
     Cache, Code, Constant, LocalsEnd, LocalsStart, Marker, PointersEnd, Runtime, Start, Static, ThreadLocal,
-    Variable, Zeroed, symbol-Symbol as Symbol
+    Variable, Zeroed, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from RattleLemmas.Lists use get_or_zero, sum_by
 from RattleLemmas.Options use IsSome
 from RattleLemmas.Quantifiers use All, Contains
@@ -56,6 +57,14 @@ from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
 from std.Path use refl, sym, ◌∙◌, ◌≡◌
 
 -- ## When the link succeeds
+
+pub is_complete : {objects : List Object} → CanLink objects → IsComplete objects
+is_complete can = record {
+  can_lay_out = can.can_lay_out;
+  has_start = can.has_start;
+  has_imports = can.has_imports;
+  has_targets = can.has_targets;
+}
 
 mod _ {layout : Layout} (objects : List Object)
     (is_layout : IsLayoutOf layout (definitions_of objects)) where
@@ -76,7 +85,7 @@ mod _ {layout : Layout} (objects : List Object)
           ]
   MayUse-iff _ _ = (λ it. it, λ it. it)
 
-  pub has_references : CanLink objects → All (HasReferences layout) objects
+  pub has_references : IsComplete objects → All (HasReferences layout) objects
   has_references can k d inside =
       let object = get_or objects k d in
       record {
@@ -87,17 +96,9 @@ mod _ {layout : Layout} (objects : List Object)
               (λ it. (MayUse-iff object it).1) object.definitions (can.has_targets k d inside);
       }
 
-  pub can_link :
-      layout.sizes.page ≡ 4096
-      → CanJoin layout objects
-      → sum_by name_size (definitions_of objects) < MAX_NAME_BYTES
-      → CanLink objects
-  can_link is_for_linux can names_fit = record {
-    names_fit = names_fit;
-    reaches = λ near. omega only (can.reaches near, is_for_linux, is_layout.sizes_of.in_total);
-    each_reaches =
-        all_reach-less (padded_total layout.sizes) (image_size objects) _
-          (omega only (is_for_linux, is_layout.sizes_of.in_total)) can.each_reaches;
+  -- Whatever the pages, and however far a branch reaches.
+  pub joined_is_complete : CanJoin layout objects → IsComplete objects
+  joined_is_complete can = record {
     can_lay_out = is_layout.can_lay_out;
     has_start = (find-iff is_layout (Runtime Start)).0 can.has_start;
     has_imports = λ k d inside j e within.
@@ -108,6 +109,24 @@ mod _ {layout : Layout} (objects : List Object)
           (λ it. (MayUse-iff object it).0) object.definitions (can.has_references k d inside).has_targets;
   }
 
+  pub can_link :
+      layout.sizes.page ≡ 4096
+      → CanJoin layout objects
+      → all_reach (padded_total layout.sizes) (all_relocations (definitions_of objects)) ≡ true
+      → sum_by name_size (definitions_of objects) < MAX_NAME_BYTES
+      → CanLink objects
+  can_link is_for_linux can each_reaches names_fit = record {
+    names_fit = names_fit;
+    reaches = λ near. omega only (can.reaches near, is_for_linux, is_layout.sizes_of.in_total);
+    each_reaches =
+        all_reach-less (padded_total layout.sizes) (image_size objects) _
+          (omega only (is_for_linux, is_layout.sizes_of.in_total)) each_reaches;
+    can_lay_out = is_layout.can_lay_out;
+    has_start = (joined_is_complete can).has_start;
+    has_imports = (joined_is_complete can).has_imports;
+    has_targets = (joined_is_complete can).has_targets;
+  }
+
   -- So the sections can be written, beside the names.
   pub can_join : layout.sizes.page ≡ 4096 → CanLink objects → CanJoin layout objects
   can_join is_for_linux can =
@@ -115,10 +134,51 @@ mod _ {layout : Layout} (objects : List Object)
         omega only (is_for_linux, is_layout.sizes_of.in_total) in
       record {
         has_start = (find-iff is_layout (Runtime Start)).1 can.has_start;
-        has_references = has_references can;
+        has_references = has_references (is_complete can);
         reaches = λ near. omega only (can.reaches near, same);
-        each_reaches = rw same can.each_reaches;
+        each_lands = all_land_in-reach layout (definitions_of objects) (rw same can.each_reaches);
       }
+
+  -- What the check of each branch gives: it reaches its target in the finished layout, and so wherever
+  -- the image is loaded.
+  pub branch_arrives : CanJoin layout objects
+      → (k : ℕ) (d : Definition)
+      → k < length (definitions_of objects)
+      → let it = get_or (definitions_of objects) k d in
+        (j : ℕ) (default : Relocation Symbol)
+        → j < length (relocations_of it.contents)
+        → let r = get_or (relocations_of it.contents) j default in
+          r.offset ≤ size_of it.contents
+          → is_branch r.field ≡ true
+          → is_within r.field (address_in layout (symbol_of it) + r.offset) (address_in layout r.target)
+            ≡ true
+  branch_arrives can k d inside j default within early is =
+      let it = get_or (definitions_of objects) k d in
+      let r = get_or (relocations_of it.contents) j default in
+      let place = item_is_in_section is_layout k d inside in
+      let last = end_of-last layout.sizes (section_of it.contents) in
+      branch_is_within {Target = Symbol} (padded_total layout.sizes) r.field
+        (address_in layout (symbol_of it) + r.offset) (address_in layout r.target) is
+        (omega only (place.1, last, early, layout.sizes.pages))
+        (omega only (address_in-last is_layout r.target, layout.sizes.pages))
+        (all_land-item (padded_total layout.sizes) (address_in layout) (address_in layout (symbol_of it))
+          (relocations_of it.contents) j default within
+          (all_land_in-item layout (definitions_of objects) k d inside can.each_lands))
+
+  -- So one branch that doesn't is enough for the linker to refuse the program.
+  pub far_branch_is_refused : (k : ℕ) (d : Definition)
+      → k < length (definitions_of objects)
+      → let it = get_or (definitions_of objects) k d in
+        (j : ℕ) (default : Relocation Symbol)
+        → j < length (relocations_of it.contents)
+        → let r = get_or (relocations_of it.contents) j default in
+          r.offset ≤ size_of it.contents
+          → is_branch r.field ≡ true
+          → is_within r.field (address_in layout (symbol_of it) + r.offset) (address_in layout r.target)
+            ≡ false
+          → ¬ CanJoin layout objects
+  far_branch_is_refused k d inside j default within early is far can =
+      absurd (cc only (far, branch_arrives can k d inside j default within early is))
 
   -- What `CanJoin` checks in the layout's own pages, said of the objects.
   pub fits_pages :
@@ -129,7 +189,6 @@ mod _ {layout : Layout} (objects : List Object)
       record {
         fits = omega only (is_page, layout.sizes.fits, is_layout.sizes_of.in_total);
         reaches = λ near. omega only (can.reaches near, same);
-        each_reaches = rw same at can.each_reaches;
       }
 
 -- What fits in macOS's pages fits in Linux's.
@@ -137,9 +196,6 @@ pub fits_smaller_pages : (objects : List Object) → FitsPages objects 16384 →
 fits_smaller_pages objects it = record {
   fits = omega only it.fits;
   reaches = λ near. omega only (it.reaches near);
-  each_reaches =
-      all_reach-less (image_size_in_pages 16384 objects) (image_size_in_pages 4096 objects) _ omega
-        it.each_reaches;
 }
 
 -- ## The loaded program

@@ -1,0 +1,216 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- When an ARM64 processor stands for a core of the optimizer's instructions.
+--
+-- X0 to X15 are the general registers and V0 to V15 the vector registers. Nothing stands for the upper halves of wide
+-- vectors or for masks, since no instruction with words of A64 reads them.
+
+from Arm64.State use Registers as Registers'
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use range_of
+from Rattle.assembler.specs.Loaded use IsUserAddress
+from Rattle.machine.types use Reg, Width
+from Rattle.x64.specs.Flags use Flags, Is, flag
+from Rattle.x64.specs.Operand use sz
+from Rattle.x64.specs.State use Core, address
+from Rattle.x64.types use Coding, Inst, Mem-Type as Mem, Op-Type as Op, SyncOp
+from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain, reads, updates, writes
+from RattleLanguage.Bytes use Range, end_of, in_range, range
+from RattleLemmas.Memory use Permission, can_read, can_write
+from RattleLemmas.Processor use set_mem
+from RattleLemmas.Tests use Passes
+from package.X86.Base.Size use Size, bytes as Size-bytes
+from package.X86.State.Control use Flag
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub Registers : Type 0
+Registers = Registers'
+
+-- Which flags the code from an address on may read.
+abbrev pub Reads : Type 0
+Reads = (address : ℕ) → Flag → Bool
+
+pub record Host : Type 0 where
+  pub is_read : Reads
+
+-- What the scene and an atomic access's premises say of the addresses.
+abbrev pub AreLow : Rights → Type 0
+AreLow (plain readable writable) =
+    (address : ℕ) → readable address || writable address ≡ true → (4096 ≤ address) × (address + 4096 < 2 ^ 47)
+AreLow (atomic access) =
+    ((range_of access).start % (range_of access).size ≡ 0) × IsUserAddress (end_of (range_of access))
+
+-- What the scene gives an instruction beside its rights: that, and that plain code may read the image, which memory
+-- holds. Code that has a distance or a constant among its instructions needs it.
+abbrev pub Assumes : Image → Rights → (bytes : ℕ → ℕ) → Type 0
+Assumes image (plain readable writable) bytes =
+    AreLow (plain readable writable)
+    × ((address n : ℕ) → image.bytes address ≡ some n → readable address ≡ true)
+    × ((address n : ℕ) → image.bytes address ≡ some n → bytes address ≡ n)
+Assumes _ (atomic access) _ = AreLow (atomic access)
+
+-- The chip makes an access only below 2^47, so an instruction is shown to run only where the rights are to such bytes.
+abbrev pub MayRun : Host → Image → Rights → Cpu Registers → Type 0
+MayRun _ image rights cpu = Assumes image rights cpu.bytes → arm64_chip.MayRun image rights cpu
+
+abbrev pub Step : Host → Image → Rights → (before after : Cpu Registers) → Type 0
+Step _ image rights before after = Assumes image rights before.bytes × arm64_chip.Step image rights before after
+
+mod _ (host : Host) (image : Image) (rights : Rights) (cpu : Cpu Registers) (given : Assumes image rights cpu.bytes) where
+  pub chip_may_run : MayRun host image rights cpu → arm64_chip.MayRun image rights cpu
+  chip_may_run may = may given
+
+  pub has_stepped :
+      (later : Cpu Registers) → arm64_chip.Step image rights cpu later → Step host image rights cpu later
+  has_stepped _ step = (given, step)
+
+-- C is the opposite of CF, and V is OF, or PF after floats are compared.
+abbrev pub shown_flag : Registers → Flag → Bool
+shown_flag r Flag.cf = not r.c
+shown_flag r Flag.pf = r.v
+shown_flag r Flag.af = false
+shown_flag r Flag.zf = r.z
+shown_flag r Flag.sf = r.n
+shown_flag r Flag.of = r.v
+
+pub record Shows (host : Host) (core : Core) (pc : ℕ) (cpu : Cpu Registers) : Type 0 where
+  pub rip : cpu.registers.pc ≡ pc
+  pub gpr : (n : ℕ) → n < 16 → cpu.registers.x n % 2 ^ 64 ≡ core.gpr n
+  pub flags : (f : Flag) → host.is_read pc f ≡ true → Is (shown_flag cpu.registers f) (flag core.flags f)
+  pub vec : (n : ℕ) → n < 16 → cpu.registers.q n % 2 ^ 128 ≡ core.vec n
+  pub bytes : (address : ℕ) → cpu.bytes address ≡ core.mem address
+
+abbrev pub core_of : Cpu Registers → Core
+core_of cpu = record {
+  gpr = λ n. cpu.registers.x n % 2 ^ 64;
+  vec = λ n. cpu.registers.q n % 2 ^ 128;
+  high = λ _. 0;
+  mask = λ _. 0;
+  flags = record {
+    cf = some (not cpu.registers.c);
+    pf = some cpu.registers.v;
+    zf = some cpu.registers.z;
+    sf = some cpu.registers.n;
+    of = some cpu.registers.v;
+  };
+  mem = cpu.bytes;
+  perm = λ _. Permission.unmapped;
+}
+
+pub shows_its_core : (host : Host) (cpu : Cpu Registers) → Shows host (core_of cpu) cpu.registers.pc cpu
+shows_its_core host cpu = record {
+  rip = refl;
+  gpr = λ _ _. refl;
+  flags = λ f _. shown f;
+  vec = λ _ _. refl;
+  bytes = λ _. refl;
+}
+  where
+    shown : (f : Flag) → Is (shown_flag cpu.registers f) (flag (core_of cpu).flags f)
+    shown Flag.cf = refl
+    shown Flag.pf = refl
+    shown Flag.af = tt
+    shown Flag.zf = refl
+    shown Flag.sf = refl
+    shown Flag.of = refl
+
+pub register_fits : (cpu : Cpu Registers) (n : ℕ) → (core_of cpu).gpr n < 2 ^ 64
+register_fits _ _ = omega
+
+mod _ {host : Host} {core : Core} {pc : ℕ} {cpu : Cpu Registers} (shown : Shows host core pc cpu)
+    where
+  pub shown_low : (n : ℕ) → n < 16 → (core_of cpu).vec n % 2 ^ 64 ≡ core.vec n % 2 ^ 64
+  shown_low n is_ours = ap (λ (it : ℕ). it % 2 ^ 64) (shown.vec n is_ours)
+
+  -- The processor shows no permissions.
+  pub shown_under : (rights : ℕ → Permission) → Shows host (record core { perm = rights }) pc cpu
+  shown_under _ = record {
+    rip = shown.rip;
+    gpr = shown.gpr;
+    flags = shown.flags;
+    vec = shown.vec;
+    bytes = shown.bytes;
+  }
+
+  -- Other threads change bytes and no register.
+  pub shown_with_bytes : (later : Cpu Registers)
+      → later.registers ≡ cpu.registers
+      → Shows host (set_mem core later.bytes) pc later
+  shown_with_bytes later same = record {
+    rip = rw same shown.rip;
+    gpr = rw same shown.gpr;
+    flags = rw same shown.flags;
+    vec = rw same shown.vec;
+    bytes = λ _. refl;
+  }
+
+-- ## Accesses
+
+-- It reads the word and writes it.
+abbrev pub IsUpdate : SyncOp → Type 0
+IsUpdate o = ¬ (o ≡ SyncOp.Load) × ¬ (o ≡ SyncOp.Store)
+
+mod _ (gpr : ℕ → ℕ) where
+  abbrev pub word_at : Mem → Size → Range
+  word_at operand size = range (address gpr operand) (Size-bytes size)
+
+  -- The instructions that make one indivisible access. Words before it may put the address in a register. A plain store
+  -- isn't here, since its words give no order: the chip says nothing of the order of memory, so no proof would notice.
+  pub data Accesses : Inst → Access → Type 0 where
+    by_release : {w : Width} {r : Reg} {m : Mem}
+        → address gpr m % Size-bytes (sz w) ≡ 0
+        → Accesses (Inst.Sync SyncOp.Store w m r) (writes (word_at m (sz w)))
+    by_update : {o : SyncOp} {w : Width} {r : Reg} {m : Mem}
+        → IsUpdate o
+        → address gpr m % Size-bytes (sz w) ≡ 0
+        → Accesses (Inst.Sync o w m r) (updates (word_at m (sz w)))
+
+-- ## Rights
+
+-- The chip lets code read only what the rights say, and an image's code isn't in them by itself.
+unfoldable pub is_code : Image → (address : ℕ) → Bool
+is_code _ _ = false
+
+abbrev pub grants_write : Rights → (address : ℕ) → Bool
+grants_write (plain _ writable) = writable
+grants_write (atomic (reads _)) = λ _. false
+grants_write (atomic (writes word)) = in_range word
+grants_write (atomic (updates word)) = in_range word
+
+abbrev pub grants_read : Rights → (address : ℕ) → Bool
+grants_read (plain readable _) = readable
+grants_read (atomic (reads word)) = in_range word
+grants_read (atomic (writes word)) = in_range word
+grants_read (atomic (updates word)) = in_range word
+
+-- A store needs both rights. The chip lets code write a byte that it can't read, but no core of the optimizer has
+-- such a byte, and with one a load would have no step.
+abbrev pub permission_for : (may_write may_fetch may_read : Bool) → Permission
+permission_for true _ true = Permission.writable
+permission_for false _ true = Permission.readable
+permission_for _ _ false = Permission.unmapped
+
+abbrev pub permissions : Image → Rights → ℕ → Permission
+permissions image rights address =
+    permission_for (grants_write rights address) (is_code image address) (grants_read rights address)
+
+mod _ (may_write may_fetch may_read : Bool) where
+  pub allows_reading :
+      may_read ≡ true → Passes (can_read (permission_for may_write may_fetch may_read))
+  allows_reading = grind_qf
+
+  pub allows_writing : may_read && may_write ≡ true
+      → Passes (can_write (permission_for may_write may_fetch may_read))
+  allows_writing = grind_qf
+
+  -- And only then.
+  pub reads_allowed :
+      can_read (permission_for may_write may_fetch may_read) ≡ true → may_read ≡ true
+  reads_allowed = grind_qf
+
+  pub writes_allowed :
+      can_write (permission_for may_write may_fetch may_read) ≡ true → may_write ≡ true
+  writes_allowed = grind_qf
