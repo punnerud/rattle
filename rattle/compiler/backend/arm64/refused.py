@@ -30,6 +30,17 @@ def last_part(text):
     return text
 
 
+def another_instruction(flat, want, got):
+    """Whether two types `decode W ≡ I` that spell the same word in two ways differ only in the instruction. The text has to
+    say that they differ nowhere else once computed, and what differs may not be found in either word."""
+    only = re.search(r"computed as far as they go, the two types differ only where one has `([^`]*)` \(expected\) and the other has `([^`]*)` \(found\)", flat)
+    if not only or only[1] == only[2]: return False
+    (word, _), (other, found) = (it.split(" ≡ ", 1) for it in (want, got))
+    has = lambda text, it: re.search(rf"(?<![\w.]){re.escape(it)}(?![\w.])", text)
+    parts = [it[1:-1] if it.startswith("(") and it.endswith(")") else it for it in only.groups()]
+    return bool(has(found, parts[1])) and not any("decode" in it or "three_registers" in it or has(word, it) or has(other, it) for it in parts)
+
+
 def shows(error):
     """Whether one error is about a claim that the change made false."""
     first, flat = error.split("\n")[0], re.sub(r"\s+", " ", error)
@@ -45,7 +56,11 @@ def shows(error):
     if re.search(NOT_PROVED, first): return True
     want, got = re.search(r"expected type `(.*?)`(?: |,|\.|$)", flat), re.search(r"but this has type `(.*?)`(?: |\.|$)", flat)
     # Two values, as the solver compared them.
-    sides = re.search(r"`([^`]*)` ≟ `([^`]*)` does not hold", flat) or re.search(r"error: `([^`]*)` --> .*? ≟ `([^`]*)` does not hold", "error: " + flat)
+    sides = re.search(r"`([^`]*)` ≟ `([^`]*)`:? does not hold", flat) or re.search(r"error: `([^`]*)` --> .*? ≟ `([^`]*)`:? does not hold", "error: " + flat)
+    if sides and not (want and got) and any("decode" in it for it in sides.groups()):
+        # As below: which instruction the word is has to be said, and not only that the two aren't the same.
+        values = re.search(r"the two sides are `(.*?)` \(left\) and `(.*?)` \(right\)", flat)
+        return bool(values) and values[1] != values[2] and "decode" not in values[0]
     if sides and not (want and got): return not any(re.match(OF_WORDS + r"|decode\b|HasWords?\b|AreWords\b", it) for it in sides.groups())
     if not (want and got): return any(f"{it} `" in first for it in ("the two sides are", "the two types are", "one side reads"))
     want, got = want[1], got[1]
@@ -58,7 +73,7 @@ def shows(error):
     computed = re.search(r"the two types are `(.*?)` \(expected\) and `(.*?)` \(found\)", flat)
     named = computed and computed[1] != computed[2] and "decode" not in computed[0]
     if any(decoded) and first.startswith("expected type") and re.match(r"(.*) ≡ \1$", got) and not named: return False
-    if any(decoded): return all(decoded) and decoded[0][1] == decoded[1][1]
+    if any(decoded): return all(decoded) and (decoded[0][1] == decoded[1][1] or another_instruction(flat, want, got))
     return not re.match(OF_WORDS, want)
 
 
