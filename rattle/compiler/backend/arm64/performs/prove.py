@@ -221,7 +221,7 @@ WRONG = [
     ("ANDN is AND", BITS, "0x8A200000) d n m", "0x8A000000) d n m", "arm64_performs contracts"),
     ("ANDN keeps the flags", BITS, "after_three ThreeOp.Andn _ = Origin.lost", "after_three ThreeOp.Andn _ = Origin.kept", "arm64_performs contracts"),
     # The specification and the lemma both allow it here, and what is left to refuse is that a stub is x86-64 code.
-    ("the linker may lead a distance to a symbol through a stub", LINKING, [(RELOCATED, "NearWord", "Near"), (LINKING, "NearWord", "Near")],
+    ("the linker may lead a distance to a symbol through a stub", RELOCATED, [(RELOCATED, "NearWord", "Near"), (LINKING, "NearWord", "Near")],
      None, "o3_bytes contracts"),
     # The lemma says these words too, so each changes both. What memory or a flag then holds is what is left to refuse.
     ("a change of memory stores X16", CHANGED, [
