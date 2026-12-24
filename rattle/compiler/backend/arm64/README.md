@@ -166,6 +166,8 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   LDADDAL, SWPAL or CASAL loads and stores with no other thread's store to that address in between. Nothing is
   assumed about two plain accesses. `Suits` in `Follows.antt` lets only these instructions stand for an access that
   the proofs count as atomic, and `arm64_follows` covers the words of each.
+  The final theorem doesn't say so itself: `MayRun` in the processor's model would also let a plain LDR or STR make
+  such an access.
 - **The loader** is the original's model of Linux on x86, with an ELF file.
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.

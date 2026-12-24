@@ -125,8 +125,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.
     Relate atomic operations and thread synchronization to the ARM64 memory model.
-    In [the proved baseline](../compiler/backend/arm64/README.md#what-is-assumed), each access that the proofs count
-    as atomic is an instruction that ARM64 orders, such as LDAR or STLR. The order that those give is assumed as a part
+    In [the proved baseline](../compiler/backend/arm64/README.md#what-is-assumed), the proofs let only the assembler's
+    locked instructions, `LoadAcquire` and `StoreRelease` stand for an atomic access, and lemmas show that their words
+    are SWPAL, LDADDAL, CASAL, LDAR and STLR. The final theorem doesn't say so itself: its model of the processor would
+    also let a plain LDR or STR make such an access. The order that the instructions give is assumed as a part
     of the CPU model, which itself runs one thread. Still open: that a thread sees the fixed words of a shared table
     in order, and the runtime's locks.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
