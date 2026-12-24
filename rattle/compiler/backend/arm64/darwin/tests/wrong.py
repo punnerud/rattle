@@ -313,6 +313,12 @@ def refused(said, texts):
 
 def read(file): return open(source(file)).read()
 
+def keep(name, said):
+    """The whole text of a refusal, to be read: it shows something only where it's about what the code does, or what a word
+    means, and not where a lemma spells the old word, a name is missing or types no longer fit."""
+    os.makedirs(f"{prove.OUT}/refusals", exist_ok=True)
+    open(f"{prove.OUT}/refusals/{re.sub(r'[^A-Za-z0-9]+', '-', name).strip('-')}.txt", "w").write(said)
+
 for name, (path, old, *_) in {**wrong, **controls}.items():
     for file in path.split():
         if old not in read(file): sys.exit(f"{name}: not found in {file}: {old!r}")
@@ -320,6 +326,7 @@ bad = 0
 for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not names else [])]:
     path, old, new, *step = controls.get(name) or wrong[name]
     code, said, found = check({file: read(file).replace(old, new) for file in path.split()})
+    keep(name, said)
     if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
     else:
         # A change that can't even be read shows nothing, as where it names what no `use` line brings in.
@@ -331,6 +338,7 @@ for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not na
     bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
 if not names or "alarms" in names:
     code, said, found = check({"lemmas/Alarm.antt": read("tests/Alarm.antt"), "specs/Lemmas.antt": read("specs/Lemmas.antt") + "pub mod Alarm\n"})
+    keep("alarms", said)
     # It must be `grind` that gives up at each, and nothing else that is refused.
     errors = re.split(r"(?m)^error: ", said)[1:]
     good = set(found) == set(alarms) and len(errors) == len(alarms) and all("`grind`" in e for e in errors)
