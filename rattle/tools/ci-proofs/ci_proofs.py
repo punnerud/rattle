@@ -763,6 +763,13 @@ def pack(job, out, archive):
     else: print(f"{job} didn't finish, so no job of this run may use this", file=sys.stderr)
 
 
+def on_main(run, repo):
+    """Whether the run was started on main. A branch's run is made by that branch's own workflow, which could note anything, so its steps don't count.
+    This isn't in tools.py, since the tools' key has that file."""
+    import tools
+    return json.loads(tools.gh("api", f"repos/{repo}/actions/runs/{run}"))["head_branch"] == "main"
+
+
 def earlier(job, folder):
     """What the newest run with this very compiler left of the job. To put a check together it is the run with the most steps that count.
     A fault here only means that all steps run."""
@@ -776,8 +783,7 @@ def earlier(job, folder):
         if (said["job"], said["run"], said["used"].get("rattle")) != (job, run, own) or not said.get("kept") or not said["made"].get(job + ".tar.zst"): return None
         return said
     def found():
-        # A branch's run is made by that branch's own workflow, which could note anything. So only main's have steps that count.
-        runs = (run for run in tools.runs_with(f"result-{job}", repo, "main" if TOGETHER else None) if run != os.environ["RUN"])
+        runs = (run for run in tools.runs_with(f"result-{job}", repo) if run != os.environ["RUN"])
         if not TOGETHER:
             for run in runs:
                 if said := said_by(run): yield said
@@ -785,6 +791,7 @@ def earlier(job, folder):
         old = []
         for run in dict.fromkeys([pin.pin()["run"], *runs]):  # the pin's own first, as many runs may have come after it
             try:
+                if run != pin.pin()["run"] and not on_main(run, repo): continue
                 if (said := said_by(run)) and (n := sum(counts({"run": run, **it}) for it in said["kept"].values())): old.append((n, said))
             except (OSError, subprocess.SubprocessError) as e: print(f"  run {run} has no result to read any more: {e}")
         for _, said in sorted(old, key=lambda it: -it[0]): yield said

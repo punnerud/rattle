@@ -496,6 +496,27 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertTrue(heard.getvalue().startswith("## ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: 1 of 2 steps ran now, and 1 are from runs 1"), heard.getvalue()[:300])
             self.assertIn("Whether the new one accepts them is said by the next full run", heard.getvalue())
 
+    def test_whose_steps_count(self):
+        """To put a check together, `earlier` takes the run with the most steps that count: the pin's own, or one that was started on main."""
+        with tempfile.TemporaryDirectory() as at:
+            put(at + "/rattle", "r"); own = ci_proofs.sum_of(at + "/rattle")
+            entry = {"key": "k", "exact": "e", "said": False, "files": {}, "from_nothing": True}
+            branch = {"1": "work", "2": "work", "3": "main", "4": "main"}
+            has = {"1": {"a": entry}, "2": dict.fromkeys("abcd", entry), "3": dict.fromkeys("ab", entry), "4": {n: entry | {"from_nothing": n == "a"} for n in "abc"}}
+            taken = []
+            def download(run, name, folder, repo):
+                os.makedirs(folder, exist_ok=True)
+                if name.startswith("result-"): put(f"{folder}/x86-ground.json", json.dumps({"job": "x86-ground", "run": run, "commit": "c", "used": {"rattle": own}, "made": {"x86-ground.tar.zst": "s"}, "kept": {n: {"run": run, **it} for n, it in has[run].items()}}))
+                else: taken.append(run)
+            def which(runs):
+                taken.clear()
+                with (unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, unpack=lambda *_: None), unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: {"run": "1", "seed_step": ""}),
+                      unittest.mock.patch.multiple(tools, download=download, runs_with=lambda *_: iter(runs), gh=lambda _, path: json.dumps({"head_branch": branch[path.split("/")[-1]]})),
+                      unittest.mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "a/b", "RATTLE": at + "/rattle", "RUN": "9"}), contextlib.redirect_stdout(io.StringIO())): ci_proofs.earlier("x86-ground", at + "/earlier")
+                return taken
+            self.assertEqual(which(["4", "3", "2"]), ["3"])
+            self.assertEqual(which(["2"]), ["1"])  # the pin's own is on a branch here, and pin.json names it
+
     def test_preflight(self):
         """Each kind of reference is broken once, in the texts that it reads and not on the disk. Then a result in a small repository of its own."""
         import preflight
