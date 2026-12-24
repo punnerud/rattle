@@ -5,7 +5,7 @@
 It takes a stand-in for the compiler, so it needs no prover and checks no proof. The stand-in accepts every step, but for the
 wrong variants, which it refuses where prove.py asks for that. Then the commands of `prove.py OUT --slow` are compared
 with those of the jobs, word for word."""
-import collections, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, unittest, unittest.mock
+import collections, concurrent.futures, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, time, unittest, unittest.mock
 sys.dont_write_bytecode = True
 # The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
 for name in ("PUT_TOGETHER", "FROM_NOTHING", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
@@ -1150,6 +1150,39 @@ class Build(unittest.TestCase):
                 given = given or "=" in word
                 self.assertFalse(given and word.startswith("-"), " ".join(words))
 
+# The tests that take minutes are started first, so that none of them is left to run alone at the end.
+SLOW = ("test_o3_runs_what_its_script_runs", "test_the_jobs_run_what_check_sh_runs", "test_quick_runs_what_its_script_runs")
+
+
+def every_test(tests):
+    for it in tests: yield from every_test(it) if isinstance(it, unittest.TestSuite) else [it]
+
+
+def side_by_side(at_once):
+    """Each test in a process of its own, `at_once` at a time. What one says comes out in one piece, when it has ended."""
+    names = [it.id().removeprefix("__main__.") for it in every_test(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))]
+    names.sort(key=lambda name: name.split(".")[-1] not in SLOW)
+    def one(name):
+        start = time.monotonic()
+        r = subprocess.run([sys.executable, "-B", os.path.realpath(__file__), name], capture_output=True, text=True)
+        return name, r, time.monotonic() - start
+    start, failed, skipped = time.monotonic(), [], 0
+    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+        for done in concurrent.futures.as_completed([pool.submit(one, name) for name in names]):
+            name, r, took = done.result()
+            # A test that did not run at all, or a process that died without a word, must not count as one that passed.
+            ran = re.search(r"^Ran 1 test in ", r.stderr, re.M)
+            how = "ok" if r.returncode == 0 and ran else "FAILED"
+            if how == "FAILED": failed.append(name)
+            elif more := re.search(r"^OK \(skipped=(\d+)\)", r.stderr, re.M): skipped += int(more[1]); how = "skipped"
+            print(f"{how} {name} ({took:.0f} s)\n{r.stdout}" + (r.stderr if how == "FAILED" else ""), end="", flush=True)
+    print(f"Ran {len(names)} tests in {time.monotonic() - start:.0f} s, {at_once} at a time; {skipped} skipped")
+    if failed: sys.exit("".join(f"FAILED: {name}\n" for name in sorted(failed)) + f"{len(failed)} of {len(names)} tests failed")
+    print("OK")
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["play"]: play(*sys.argv[2:])
-    else: unittest.main()
+    elif sys.argv[1:]: unittest.main()
+    # A Mac that is used for other things too gets two processes, and a runner all its processors.
+    else: side_by_side(int(os.environ.get("TEST_JOBS") or (2 if sys.platform == "darwin" else os.cpu_count())))

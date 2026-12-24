@@ -303,7 +303,8 @@ the linker's id of its own program in what it writes, and refuses another's. So 
 
 ## What is tested
 
-`python3 test_ci_proofs.py` takes about a minute and needs no compiler. A stand-in answers in the compiler's place, so it checks no
+`python3 test_ci_proofs.py` needs no compiler, and takes many minutes. It runs each test in a process of its own, two at a time on
+a Mac and as many as there are processors elsewhere; `TEST_JOBS` sets another number. A stand-in answers in the compiler's place, so it checks no
 proof. It sees that
 
 - `prove.py OUT --slow` and the jobs run the same commands, word for word. Only the control with a changed comment runs
