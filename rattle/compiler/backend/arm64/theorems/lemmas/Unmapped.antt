@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What is mapped lies apart from what is loaded, all along the process. So a page that is unmapped isn't the program's own either.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, goes_twice
+from RattleFunction.Processor use Processor
+use RattleLanguage.Bytes
+from RattleLanguage.Bytes use in_range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use Service, whole_pages
+use RattleThreads.Machine
+from RattleThreads.Machine use
+    Host, KernelStep, Label, Phase, Process, ProcessStep, UserStep, abandons, acts, begins, by_kernel, by_user, clobbers, clobbers_early, copies,
+    ends, enters, flushes, flushes_early, gathers, grants_pages, grants_stack, grants_thread, has_advised, has_copied, has_discarded,
+    has_set_up, has_told, has_yielded, in_kernel, keeps_pages, leaves, moves_pages, refuses_move, refuses_pages, refuses_stack,
+    refuses_thread, removes_pages, replies, reserves_pages, resumes, retires, retries, sends, set_up, settles, skips_sleep, sleeps,
+    starts_discard, stops_sleeping, takes_advice, tells_size, uses_stack, wakes_some, withdraws
+from RattleThreads.Runs use IsSound, ProcessSteps, stays, then_steps
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+mod _ {processor : Processor} (host : Host processor) where
+  -- `leaving` pages are out of use, but the system hasn't got them back yet.
+  abbrev pub IsApart : Process processor → Type 0
+  IsApart now = (address : ℕ) → now.mapped address || now.leaving address ≡ true → host.is_loaded address ≡ false
+
+  mod _ (now : Process processor) (id : ThreadId) (apart : IsApart now) where
+    by_user_step : {task : _} {label : Label} {next : Process processor} → UserStep host now id task label next → IsApart next
+    by_user_step (begins _) = apart
+    by_user_step (acts _ _ _) = apart
+    by_user_step (retires _ _ _ _) = apart
+    by_user_step (enters _) = apart
+    by_user_step (resumes _) = apart
+    by_user_step leaves = apart
+
+    by_kernel_step : {registers : processor.Registers} {service : Service} {phase after : Phase} {next : Process processor}
+        → IsSound host now id
+        → now.tasks id ≡ in_kernel registers service phase
+        → KernelStep host now id registers service phase after next
+        → IsApart next
+    by_kernel_step _ _ reserves_pages = apart
+    by_kernel_step _ _ (grants_pages {size = size} start _ _ _ free) = λ a is.
+        by_range (in_range (whole_pages (RattleLanguage.Bytes.range start size)) a) refl is
+      where
+        by_range : {a : ℕ} (b : Bool) → in_range (whole_pages (RattleLanguage.Bytes.range start size)) a ≡ b
+            → (in_range (whole_pages (RattleLanguage.Bytes.range start size)) a || now.mapped a) || now.leaving a ≡ true
+            → host.is_loaded a ≡ false
+        by_range {a} true here _ = grind_qf only (free a here)
+        by_range {a} false here is = apart a (grind_qf only (here, is))
+    by_kernel_step _ _ (refuses_pages _) = apart
+    by_kernel_step _ _ (removes_pages _ _) = λ a is. apart a (grind_qf only is)
+    by_kernel_step _ _ (keeps_pages _ _) = apart
+    by_kernel_step _ _ (moves_pages {part = part} {size = size} start _ _ _ free) = λ a is.
+        by_range (in_range (whole_pages (RattleLanguage.Bytes.range start size)) a) refl is
+      where
+        by_range : {a : ℕ} (b : Bool) → in_range (whole_pages (RattleLanguage.Bytes.range start size)) a ≡ b
+            → (in_range (whole_pages (RattleLanguage.Bytes.range start size)) a || not (in_range (whole_pages part) a) && now.mapped a)
+                || now.leaving a ≡ true
+            → host.is_loaded a ≡ false
+        by_range {a} true here _ = grind_qf only (free a here)
+        by_range {a} false here is = apart a (grind_qf only (here, is))
+    by_kernel_step _ _ (refuses_move _) = apart
+    by_kernel_step _ _ takes_advice = apart
+    by_kernel_step _ _ (has_advised _) = apart
+    -- The pages that it discards were mapped, as the original's theorem says.
+    by_kernel_step {registers} sound is_at (starts_discard {part = part} _) = λ a is.
+        by_range (in_range (whole_pages part) a) refl is
+      where
+        by_range : {a : ℕ} (b : Bool) → in_range (whole_pages part) a ≡ b
+            → (not (in_range (whole_pages part) a) && now.mapped a) || (in_range (whole_pages part) a || now.leaving a) ≡ true
+            → host.is_loaded a ≡ false
+        by_range {a} true here _ = apart a (grind_qf only (sound.discarding registers part a is_at here))
+        by_range {a} false here is = apart a (grind_qf only (here, is))
+    by_kernel_step _ _ (has_discarded _) = apart
+    by_kernel_step _ _ (grants_thread _ _ _ _) = apart
+    by_kernel_step _ _ (refuses_thread _) = apart
+    by_kernel_step _ _ set_up = apart
+    by_kernel_step _ _ (has_set_up _) = apart
+    by_kernel_step _ _ (tells_size _ _) = apart
+    by_kernel_step _ _ (has_told _) = apart
+    by_kernel_step _ _ (grants_stack {probe = probe} _ outside) = λ a is.
+        by_range (in_range (RattleThreads.Machine.stack_above host probe) a) refl is
+      where
+        by_range : {a : ℕ} (b : Bool) → in_range (RattleThreads.Machine.stack_above host probe) a ≡ b
+            → in_range (RattleThreads.Machine.stack_above host probe) a || now.leaving a ≡ true
+            → host.is_loaded a ≡ false
+        by_range {a} true here _ = (outside a here).0
+        by_range {a} false here is = apart a (grind_qf only (here, is))
+    by_kernel_step _ _ refuses_stack = apart
+    by_kernel_step _ _ ends = apart
+    by_kernel_step _ _ (sleeps _ _) = apart
+    by_kernel_step _ _ retries = apart
+    by_kernel_step _ _ settles = apart
+    by_kernel_step _ _ (skips_sleep _) = apart
+    by_kernel_step _ _ (stops_sleeping _) = apart
+    by_kernel_step _ _ (has_yielded _) = apart
+    by_kernel_step _ _ (wakes_some _ _ _ _ _) = apart
+    by_kernel_step _ _ gathers = apart
+    by_kernel_step _ _ (uses_stack _ _ _) = apart
+    by_kernel_step _ _ sends = apart
+    by_kernel_step _ _ (replies _ _ _ _ _ _ _ _ _) = apart
+    by_kernel_step _ _ (copies _ _ _) = apart
+    by_kernel_step _ _ (has_copied _) = apart
+    by_kernel_step _ _ abandons = apart
+    by_kernel_step _ _ (clobbers _ _ _) = apart
+    by_kernel_step _ _ withdraws = apart
+    by_kernel_step _ _ (clobbers_early _ _ _) = apart
+
+    one_more : {label : Label} {next : Process processor} → IsSound host now id → ProcessStep host now id label next → IsApart next
+    one_more _ (by_user _ step) = by_user_step step
+    one_more sound (by_kernel is_at step) = by_kernel_step sound is_at step
+    one_more _ (flushes _ _ _) = apart
+    one_more _ (flushes_early _ _ _ _ _ _) = apart
+
+  mod _ (first : Process processor)
+      (sound : (now : Process processor) → Goes host first now → now.ended ≡ none → (id : ThreadId) → IsSound host now id) where
+    pub stays_apart : {now last : Process processor} → Goes host first now → IsApart now → Goes host now last → IsApart last
+    stays_apart _ apart ([], stays) = apart
+    stays_apart {now} from apart (label ∷ labels, then_steps {next = next} id goes_on step rest) =
+        stays_apart {now = next} (goes_twice host from ([ label ], then_steps id goes_on step stays))
+          (one_more now id apart (sound now from goes_on id) step) (labels, rest)
