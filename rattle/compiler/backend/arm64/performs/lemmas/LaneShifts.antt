@@ -1,0 +1,269 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Shifts of each lane by a constant.
+
+from Arm64.Decode use decode, richer
+use Arm64.Richer as Richer
+from Arm64.RicherRuns use shifted
+from Arm64.State use Registers, vector
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.LaneShifts use
+    lane_shift_opcode, lane_shift_part, lane_shift_words, shifted_lane, shifts_lanes
+from Rattle.arm64_performs.specs.Lemmas.Alone use tested_word_is_sound
+from Rattle.arm64_performs.specs.Lemmas.Gathered use are_lanes, in_lanes, log_of
+from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
+from Rattle.arm64_performs.specs.Lemmas.LaneShiftWords use
+    is_shl_16, is_shl_32, is_shl_64, is_sshr_16, is_sshr_32, is_sshr_64, is_ushr_16, is_ushr_32, is_ushr_64
+from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, are_ours, refused
+from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, sets_vector
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.machine.specs.Sizes use width
+from Rattle.machine.types use Vreg, Width
+from Rattle.x64.specs.Bitwise use shift_val
+from Rattle.x64.specs.Exec use exec, meaning
+from Rattle.x64.specs.State use Core
+from Rattle.x64.types use Op-Type as Op, ShiftOp
+from Rattle.x64_theory.specs.Lemmas.Shifts use shift_sar, shift_shl, shift_shr
+from RattleFunction.Processor use Cpu
+from RattleIntegers.Integer use floor_div
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Lanes use map_lanes
+from RattleLemmas.Memory use update
+from RattleLemmas.Processor use at
+from RattleLemmas.Proofs.Lanes.Joining use map_lanes-lt
+from RattleLemmas.Proofs.Tests use lt_of_ltb
+from RattleLemmas.Widths use bits, of_ℤ, sign_place, to_ℤ
+from RattleLemmas.Words use shift_right_signed
+from RattleLists.Cases use both_true, by_test
+from RattleX86Arithmetic.Proofs.Lanes use map_lanes-eq-lanewise
+from native.Bool use ltb
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌
+from std.List use List
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## One lane
+
+abbrev size : Width → ℕ
+size w = 8 * 2 ^ log_of w
+
+-- What A64's word does to a lane.
+abbrev one_lane : ShiftOp → Width → (count a : ℕ) → ℕ
+one_lane ShiftOp.Shr _ count a = a / 2 ^ count
+one_lane ShiftOp.Sar w count a = shifted Richer.asr (size w) a count
+one_lane _ _ count a = a * 2 ^ count
+
+twice_cut : (w : Width) (a : ℕ) → a % 2 ^ bits (width w) ≡ a % 2 ^ bits (width w) % 2 ^ bits (width w)
+twice_cut Width.W8 _ = omega
+twice_cut Width.W16 _ = omega
+twice_cut Width.W32 _ = omega
+twice_cut Width.W64 _ = omega
+
+-- `below` is what is left of a lane whose sign isn't set, and `above` of the others' opposite.
+signed_alike : (w : Width) (a count : ℕ) → a < 2 ^ bits (width w)
+    → shifted Richer.asr (size w) a count ≡ shift_right_signed (width w) a count
+unfolding floor_div
+signed_alike Width.W8 a count small = grind_qf
+signed_alike Width.W16 a count small = grind_qf
+signed_alike Width.W32 a count small = grind_qf
+signed_alike Width.W64 a count small = grind_qf
+
+lane_alike : (op : ShiftOp) (w : Width) (count a : ℕ) → a < 2 ^ bits (width w)
+    → shifts_lanes op (shifted_lane w) count ≡ true
+    → one_lane op w count a % 2 ^ bits (width w) ≡ shift_val op (width w) a count % 2 ^ bits (width w)
+lane_alike ShiftOp.Shl w count a small _ = rw (shift_shl (width w) a small count) (twice_cut w (a * 2 ^ count))
+lane_alike ShiftOp.Shr w count a small _ = rw (shift_shr (width w) a small count) refl
+lane_alike ShiftOp.Sar w count a small _ =
+    ap (◌% 2 ^ bits (width w)) (signed_alike w a count small ∙ sym (shift_sar (width w) a small count))
+lane_alike ShiftOp.Rol _ _ _ _ never = absurd (true≢false (sym never))
+
+-- ## All of them
+
+abbrev given : ShiftOp → Width → (count a : ℕ) → ℕ
+given op w count = map_lanes 16 (width w) λ a. shift_val op (width w) a count
+
+all_lanes : (op : ShiftOp) (w : Width) (count a : ℕ)
+    → shifts_lanes op (shifted_lane w) count ≡ true
+    → in_lanes w (λ x _. one_lane op w count x) a a % 2 ^ 128 ≡ given op w count (a % 2 ^ 128)
+all_lanes op w count a fits =
+    let same : in_lanes w (λ _ y. one_lane op w count y) a a ≡ given op w count (a % 2 ^ 128) =
+      are_lanes w (λ _ y. one_lane op w count y) (λ _ y. shift_val op (width w) y count) a a
+        (λ _ y _ small. lane_alike op w count y small fits)
+      ∙ sym (map_lanes-eq-lanewise 16 (width w) (λ y. shift_val op (width w) y count) (a % 2 ^ 128) (a % 2 ^ 128)) in
+    rw same (mod-eq_of_lt (is_small w))
+  where
+    is_small : (w : Width) → given op w count (a % 2 ^ 128) < 2 ^ 128
+    is_small w = map_lanes-lt 16 (width w) _ _
+
+abbrev becomes : ShiftOp → Width → (d x : Vreg) → (count : ℕ) → Core → Core
+becomes op w d x count core = record core { vec = update core.vec d.n (given op w count (core.vec x.n)) }
+
+mod _ where
+  unfolding exec perform meaning
+  shifts : (op : ShiftOp) (w : Width) (d x : Vreg) (count : ℕ) (core : Core) (next : ℕ)
+      → exec (plain_op (Op.ShiftLanes op w d x count)) next core ≡ some (at next (becomes op w d x count core))
+  shifts _ _ _ _ _ _ _ = refl
+
+abbrev instruction : ShiftOp → (log count d n : ℕ) → Richer.Richer
+instruction ShiftOp.Shr = Richer.shift_right
+instruction ShiftOp.Sar = Richer.shift_right_signed
+instruction _ = Richer.shift_left
+
+abbrev word : ShiftOp → Width → (d n count : ℕ) → ℕ
+word op w d n count = three_registers (lane_shift_opcode op) d n (lane_shift_part op (shifted_lane w) count)
+
+abbrev IsRead : ShiftOp → Width → Type 0
+IsRead op w = (d n count : ℕ) → (0 < count) × (count < shifted_lane w) × (d < 16) × (n < 16)
+    → decode (word op w d n count) ≡ some (richer (instruction op (log_of w) count d n))
+
+counted : (lane count : ℕ) → ltb 0 count && ltb count lane ≡ true → (0 < count) × (count < lane)
+counted lane count is =
+    let (one, two) = both_true (ltb 0 count) _ is in (lt_of_ltb 0 count one, lt_of_ltb count lane two)
+
+left_count : (lane count : ℕ) → lane + count - lane ≡ count
+left_count lane count = omega
+
+right_count : (lane count : ℕ) → count < lane → 2 * lane - (2 * lane - count) ≡ count
+right_count lane count small = omega
+
+mod _ (d n count : ℕ) where
+  reads_shl_16 : (0 < count) × (count < 16) × (d < 16) × (n < 16) → decode (word ShiftOp.Shl Width.W16 d n count) ≡ some (richer (Richer.shift_left 1 count d n))
+  reads_shl_16 it = is_shl_16 (16 + count) d n omega omega ∙ rw (left_count 16 count) refl
+
+  reads_shl_32 : (0 < count) × (count < 32) × (d < 16) × (n < 16) → decode (word ShiftOp.Shl Width.W32 d n count) ≡ some (richer (Richer.shift_left 2 count d n))
+  reads_shl_32 it = is_shl_32 (32 + count) d n omega omega ∙ rw (left_count 32 count) refl
+
+  reads_shl_64 : (0 < count) × (count < 64) × (d < 16) × (n < 16) → decode (word ShiftOp.Shl Width.W64 d n count) ≡ some (richer (Richer.shift_left 3 count d n))
+  reads_shl_64 it = is_shl_64 (64 + count) d n omega omega ∙ rw (left_count 64 count) refl
+
+  reads_ushr_16 : (0 < count) × (count < 16) × (d < 16) × (n < 16) → decode (word ShiftOp.Shr Width.W16 d n count) ≡ some (richer (Richer.shift_right 1 count d n))
+  reads_ushr_16 it = is_ushr_16 (32 - count) d n omega omega ∙ rw (right_count 16 count it.1) refl
+
+  reads_ushr_32 : (0 < count) × (count < 32) × (d < 16) × (n < 16) → decode (word ShiftOp.Shr Width.W32 d n count) ≡ some (richer (Richer.shift_right 2 count d n))
+  reads_ushr_32 it = is_ushr_32 (64 - count) d n omega omega ∙ rw (right_count 32 count it.1) refl
+
+  reads_ushr_64 : (0 < count) × (count < 64) × (d < 16) × (n < 16) → decode (word ShiftOp.Shr Width.W64 d n count) ≡ some (richer (Richer.shift_right 3 count d n))
+  reads_ushr_64 it = is_ushr_64 (128 - count) d n omega omega ∙ rw (right_count 64 count it.1) refl
+
+  reads_sshr_16 : (0 < count) × (count < 16) × (d < 16) × (n < 16) → decode (word ShiftOp.Sar Width.W16 d n count) ≡ some (richer (Richer.shift_right_signed 1 count d n))
+  reads_sshr_16 it = is_sshr_16 (32 - count) d n omega omega ∙ rw (right_count 16 count it.1) refl
+
+  reads_sshr_32 : (0 < count) × (count < 32) × (d < 16) × (n < 16) → decode (word ShiftOp.Sar Width.W32 d n count) ≡ some (richer (Richer.shift_right_signed 2 count d n))
+  reads_sshr_32 it = is_sshr_32 (64 - count) d n omega omega ∙ rw (right_count 32 count it.1) refl
+
+  reads_sshr_64 : (0 < count) × (count < 64) × (d < 16) × (n < 16) → decode (word ShiftOp.Sar Width.W64 d n count) ≡ some (richer (Richer.shift_right_signed 3 count d n))
+  reads_sshr_64 it = is_sshr_64 (128 - count) d n omega omega ∙ rw (right_count 64 count it.1) refl
+
+part_fits : (op : ShiftOp) (w : Width) (d n count : ℕ) → (0 < count) × (count < shifted_lane w) × (d < 16) × (n < 16)
+    → word op w d n count < 2 ^ 32
+part_fits ShiftOp.Shl Width.W8 _ _ _ it = omega
+part_fits ShiftOp.Shl Width.W16 _ _ _ it = omega
+part_fits ShiftOp.Shl Width.W32 _ _ _ it = omega
+part_fits ShiftOp.Shl Width.W64 _ _ _ it = omega
+part_fits ShiftOp.Rol Width.W8 _ _ _ it = omega
+part_fits ShiftOp.Rol Width.W16 _ _ _ it = omega
+part_fits ShiftOp.Rol Width.W32 _ _ _ it = omega
+part_fits ShiftOp.Rol Width.W64 _ _ _ it = omega
+part_fits ShiftOp.Shr Width.W8 _ _ _ it = omega
+part_fits ShiftOp.Shr Width.W16 _ _ _ it = omega
+part_fits ShiftOp.Shr Width.W32 _ _ _ it = omega
+part_fits ShiftOp.Shr Width.W64 _ _ _ it = omega
+part_fits ShiftOp.Sar Width.W8 _ _ _ it = omega
+part_fits ShiftOp.Sar Width.W16 _ _ _ it = omega
+part_fits ShiftOp.Sar Width.W32 _ _ _ it = omega
+part_fits ShiftOp.Sar Width.W64 _ _ _ it = omega
+
+abbrev Shifts : (sets : Bool) → ShiftOp → Width → Type 0
+Shifts sets op w =
+    (d x : Vreg) (count : ℕ) → Sound sets (plain_op (Op.ShiftLanes op w d x count)) (lane_shift_words op w d x count)
+
+abbrev Fit : ShiftOp → Width → (d x : Vreg) → (count : ℕ) → Type 0
+Fit op w d x count =
+    ((0 < count) × (count < shifted_lane w) × (d.n < 16) × (x.n < 16)) × (shifts_lanes op (shifted_lane w) count ≡ true)
+
+fit_shl : (w : Width) (d x : Vreg) (count : ℕ)
+    → shifts_lanes ShiftOp.Shl (shifted_lane w) count && (is_ours d.n && is_ours x.n) ≡ true
+    → Fit ShiftOp.Shl w d x count
+fit_shl w d x count all =
+    let (fits, ours) = both_true (shifts_lanes ShiftOp.Shl (shifted_lane w) count) _ all in
+    let (one, two) = counted (shifted_lane w) count fits in
+    let (own, other) = are_ours d.n x.n ours in ((one, two, own, other), fits)
+
+by_shl : (sets : Bool) (w : Width) → IsRead ShiftOp.Shl w → Shifts sets ShiftOp.Shl w
+by_shl sets w reads d x count =
+    tested_word_is_sound sets _ _ (Fit ShiftOp.Shl w d x count) (fit_shl w d x count)
+      _ (richer (Richer.shift_left (log_of w) count d.n x.n)) (becomes ShiftOp.Shl w d x count)
+      (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+      (λ fit. (reads d.n x.n count fit.0, part_fits ShiftOp.Shl w d.n x.n count fit.0))
+      (shifts ShiftOp.Shl w d x count) (λ _. refl)
+      λ core cpu fit well stands.
+        sets_vector d.n _ _
+          (all_lanes ShiftOp.Shl w count (vector cpu.registers x.n) fit.1
+            ∙ ap (given ShiftOp.Shl w count) (omega only (stands.vec x.n fit.0.3))) stands
+
+fit_shr : (w : Width) (d x : Vreg) (count : ℕ)
+    → shifts_lanes ShiftOp.Shr (shifted_lane w) count && (is_ours d.n && is_ours x.n) ≡ true
+    → Fit ShiftOp.Shr w d x count
+fit_shr w d x count all =
+    let (fits, ours) = both_true (shifts_lanes ShiftOp.Shr (shifted_lane w) count) _ all in
+    let (one, two) = counted (shifted_lane w) count fits in
+    let (own, other) = are_ours d.n x.n ours in ((one, two, own, other), fits)
+
+by_shr : (sets : Bool) (w : Width) → IsRead ShiftOp.Shr w → Shifts sets ShiftOp.Shr w
+by_shr sets w reads d x count =
+    tested_word_is_sound sets _ _ (Fit ShiftOp.Shr w d x count) (fit_shr w d x count)
+      _ (richer (Richer.shift_right (log_of w) count d.n x.n)) (becomes ShiftOp.Shr w d x count)
+      (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+      (λ fit. (reads d.n x.n count fit.0, part_fits ShiftOp.Shr w d.n x.n count fit.0))
+      (shifts ShiftOp.Shr w d x count) (λ _. refl)
+      λ core cpu fit well stands.
+        sets_vector d.n _ _
+          (all_lanes ShiftOp.Shr w count (vector cpu.registers x.n) fit.1
+            ∙ ap (given ShiftOp.Shr w count) (omega only (stands.vec x.n fit.0.3))) stands
+
+fit_sar : (w : Width) (d x : Vreg) (count : ℕ)
+    → shifts_lanes ShiftOp.Sar (shifted_lane w) count && (is_ours d.n && is_ours x.n) ≡ true
+    → Fit ShiftOp.Sar w d x count
+fit_sar w d x count all =
+    let (fits, ours) = both_true (shifts_lanes ShiftOp.Sar (shifted_lane w) count) _ all in
+    let (one, two) = counted (shifted_lane w) count fits in
+    let (own, other) = are_ours d.n x.n ours in ((one, two, own, other), fits)
+
+by_sar : (sets : Bool) (w : Width) → IsRead ShiftOp.Sar w → Shifts sets ShiftOp.Sar w
+by_sar sets w reads d x count =
+    tested_word_is_sound sets _ _ (Fit ShiftOp.Sar w d x count) (fit_sar w d x count)
+      _ (richer (Richer.shift_right_signed (log_of w) count d.n x.n)) (becomes ShiftOp.Sar w d x count)
+      (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+      (λ fit. (reads d.n x.n count fit.0, part_fits ShiftOp.Sar w d.n x.n count fit.0))
+      (shifts ShiftOp.Sar w d x count) (λ _. refl)
+      λ core cpu fit well stands.
+        sets_vector d.n _ _
+          (all_lanes ShiftOp.Sar w count (vector cpu.registers x.n) fit.1
+            ∙ ap (given ShiftOp.Sar w count) (omega only (stands.vec x.n fit.0.3))) stands
+
+no_bytes : (count : ℕ) → ltb 0 count && ltb count 0 ≡ false
+no_bytes count = grind_qf
+
+never_by_bytes : (sets : Bool) (op : ShiftOp) → Shifts sets op Width.W8
+never_by_bytes sets ShiftOp.Rol _ _ _ = refused
+never_by_bytes sets ShiftOp.Shl _ _ count = rw (no_bytes count) refused
+never_by_bytes sets ShiftOp.Shr _ _ count = rw (no_bytes count) refused
+never_by_bytes sets ShiftOp.Sar _ _ count = rw (no_bytes count) refused
+
+pub lane_shifts_are_sound : (sets : Bool) (op : ShiftOp) (w : Width) (d x : Vreg) (count : ℕ)
+    → Sound sets (plain_op (Op.ShiftLanes op w d x count)) (lane_shift_words op w d x count)
+lane_shifts_are_sound sets ShiftOp.Rol _ _ _ _ = refused
+lane_shifts_are_sound sets ShiftOp.Shl Width.W8 d x count = never_by_bytes sets ShiftOp.Shl d x count
+lane_shifts_are_sound sets ShiftOp.Shl Width.W16 d x count = by_shl sets Width.W16 reads_shl_16 d x count
+lane_shifts_are_sound sets ShiftOp.Shl Width.W32 d x count = by_shl sets Width.W32 reads_shl_32 d x count
+lane_shifts_are_sound sets ShiftOp.Shl Width.W64 d x count = by_shl sets Width.W64 reads_shl_64 d x count
+lane_shifts_are_sound sets ShiftOp.Shr Width.W8 d x count = never_by_bytes sets ShiftOp.Shr d x count
+lane_shifts_are_sound sets ShiftOp.Shr Width.W16 d x count = by_shr sets Width.W16 reads_ushr_16 d x count
+lane_shifts_are_sound sets ShiftOp.Shr Width.W32 d x count = by_shr sets Width.W32 reads_ushr_32 d x count
+lane_shifts_are_sound sets ShiftOp.Shr Width.W64 d x count = by_shr sets Width.W64 reads_ushr_64 d x count
+lane_shifts_are_sound sets ShiftOp.Sar Width.W8 d x count = never_by_bytes sets ShiftOp.Sar d x count
+lane_shifts_are_sound sets ShiftOp.Sar Width.W16 d x count = by_sar sets Width.W16 reads_sshr_16 d x count
+lane_shifts_are_sound sets ShiftOp.Sar Width.W32 d x count = by_sar sets Width.W32 reads_sshr_32 d x count
+lane_shifts_are_sound sets ShiftOp.Sar Width.W64 d x count = by_sar sets Width.W64 reads_sshr_64 d x count

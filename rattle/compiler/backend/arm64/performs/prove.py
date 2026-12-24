@@ -150,6 +150,7 @@ PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
+LANE_SHIFTS, LANE_SHIFT_CODE = A + "performs/specs/Forms/LaneShifts.antt", A + "performs/src/lane_shifts.rt"
 LANES, LANE_LEMMAS = A + "performs/specs/Forms/Lanes.antt", A + "performs/lemmas/Lanes.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
 SCALARS, SCALAR_CODE = A + "performs/specs/Forms/Scalars.antt", A + "performs/src/scalars.rt"
@@ -343,6 +344,26 @@ WRONG = [
     ], None, "arm64_performs contracts"),
     ("the encoder's ANDNPS clears in the other operand", A + "performs/src/lanes.rt", "of_three(0x4E601C00, d, second, first)", "of_three(0x4E601C00, d, first, second)", "arm64_performs theorem"),
     ("the encoder adds lanes of another width", A + "performs/src/lanes.rt", "Width::W16 => 0x400000,", "Width::W16 => 0x800000,", "arm64_performs theorem"),
+    ("a shift of lanes up goes one place too far", LANE_SHIFTS, "ShiftOp.Shl lane count = lane + count", "ShiftOp.Shl lane count = lane + count + 1", "arm64_performs contracts"),
+    ("a shift of lanes down counts up", LANE_SHIFTS, "lane_shift_part _ lane count = 2 * lane - count", "lane_shift_part _ lane count = lane + count", "arm64_performs contracts"),
+    ("lanes shifted down without a sign keep one", LANE_SHIFTS, [
+        (LANE_SHIFTS, "ShiftOp.Shr = 0x6F000400", "ShiftOp.Shr = 0x4F000400"),
+        (A + "performs/lemmas/LaneShifts.antt", "is_ushr_", "is_sshr_"),
+        (A + "performs/lemmas/LaneShifts.antt", "ShiftOp.Shr _ count a = a / 2 ^ count", "ShiftOp.Shr w count a = shifted Richer.asr (size w) a count"),
+        (A + "performs/lemmas/LaneShifts.antt", "Richer.shift_right ", "Richer.shift_right_signed "),
+        (A + "performs/lemmas/LaneShifts.antt", "ShiftOp.Shr = Richer.shift_right\n", "ShiftOp.Shr = Richer.shift_right_signed\n"),
+    ], None, "arm64_performs contracts"),
+    ("lanes shifted down lose their sign", LANE_SHIFTS, [
+        (LANE_SHIFTS, "ShiftOp.Sar = 0x4F000400", "ShiftOp.Sar = 0x6F000400"),
+        (A + "performs/lemmas/LaneShifts.antt", "is_sshr_", "is_ushr_"),
+        (A + "performs/lemmas/LaneShifts.antt", "shifted Richer.asr (size w) a count\n", "a / 2 ^ count\n"),
+        (A + "performs/lemmas/LaneShifts.antt", "Richer.shift_right_signed ", "Richer.shift_right "),
+        (A + "performs/lemmas/LaneShifts.antt", "ShiftOp.Sar = Richer.shift_right_signed\n", "ShiftOp.Sar = Richer.shift_right\n"),
+    ], None, "arm64_performs contracts"),
+    ("lanes of 16 bits are shifted as lanes of 32", LANE_SHIFTS, "shifted_lane Width.W16 = 16", "shifted_lane Width.W16 = 32", "arm64_performs contracts"),
+    ("the encoder shifts lanes the other way", LANE_SHIFT_CODE, "ShiftOp::Shr => (0x6F000400, 2 * lane - count)", "ShiftOp::Shr => (0x4F005400, lane + count)", "arm64_performs theorem"),
+    ("the encoder shifts the lanes of its target", LANE_SHIFT_CODE, "src.n * 32 + dst.n", "dst.n * 32 + dst.n", "arm64_performs theorem"),
+    ("the encoder shifts lanes by their whole width", LANE_SHIFT_CODE, "count >= lane", "count > lane", "arm64_performs theorem"),
     ("the lower lanes in turn are the upper", LANES, [
         (LANES, "some (0x4E003800", "some (0x4E007800"),
         (LANE_LEMMAS, "0x4E003800 omega Shuffle.zip1 Width.W8 is_zip1_8", "0x4E007800 omega Shuffle.zip2 Width.W8 is_zip2_8"),
