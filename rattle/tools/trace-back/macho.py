@@ -9,6 +9,7 @@ from symbol_names import item_name  # noqa: E402
 
 PROLOGUE = 0xF81F8085  # stur x5, [x4, #-8]
 PUSH = 0xF81F8C90  # str x16, [x4, #-8]!, the return address
+BL = 0b100101
 
 
 class Image:
@@ -78,8 +79,8 @@ def signed(value, bits):
 def distances(image, name):
     """The words of a function's code that are distances, with what they lead to, and whether that is a call.
 
-    The encoder writes `adr x16, #n; ldrsw x17, <the word>; add x, x16, x17`, where x16 is the word's end. In a call, x16
-    is then pushed.
+    The encoder writes `adr x16, #n; ldrsw x17, <the word>; add x, x16, x17`, where x16 is the word's end. In a long call,
+    x16 is then pushed. A short call is `adr x16, #12; str x16, [x4, #-8]!; bl`, whose distance is in the `bl`.
     """
     start, end = image.functions[name]
     out = {}
@@ -89,6 +90,10 @@ def distances(image, name):
             place = at + 4 * signed(word >> 5 & 0x7FFFF, 19)
             if at < place < end:
                 out[place] = (place + 4 + signed(image.word(place), 32), image.word(at + 8) == PUSH)
+    for at in range(start + 4, end, 4):
+        word = image.word(at)
+        if word >> 26 == BL and image.word(at - 4) == PUSH:
+            out[at] = (at + 4 * signed(word & 0x3FFFFFF, 26), True)
     return out
 
 
