@@ -10,14 +10,15 @@ import os, shutil, sys
 from pathlib import Path
 
 
-PERFORMS = """rattle_library(
+PERFORMS = """load("//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
     name = "arm64_performs",
+    proves_on_build = False,
+    const_eval = True,
     deps = [
-        "//compiler/backend/object",
-        "//compiler/backend/x86/assembler",
         "//compiler/backend/x86/inst:x64",
         "//compiler/backend/x86/machine",
-        "//compiler/lemmas/goals:goal_lemmas",
         "//library/std",
     ],
 )
@@ -34,13 +35,14 @@ def enable(rattle):
         to = rattle / name
         os.makedirs(to.parent, exist_ok=True)
         shutil.copyfile(at, to)
-    # Quick's encoder calls this crate.
-    performs = "//compiler/backend/arm64/performs:arm64_performs"
-    (rattle / "compiler/backend/arm64/performs/BUILD.bazel").write_text(PERFORMS)
-    build = rattle / "compiler/backend/codegen/quick/BUILD.bazel"
-    text, first = build.read_text(), '    deps = [\n        "//compiler/backend/abi/layout",\n'
-    if text.count(first) != 1: sys.exit("quick/BUILD.bazel isn't as expected")
-    build.write_text(text.replace(first, first + f'        "{performs}",\n'))
+    # The words of O3's instructions. Bazel doesn't build this crate yet, so its own BUILD.bazel names no library.
+    performs = rattle / "compiler/backend/arm64/performs/BUILD.bazel"
+    performs.write_text(PERFORMS)
+    # Quick's encoder in over/ takes its words from there too.
+    quick = rattle / "compiler/backend/codegen/quick/BUILD.bazel"
+    text = quick.read_text()
+    if text.count("    deps = [\n") != 1: sys.exit("Quick's BUILD.bazel isn't as expected")
+    quick.write_text(text.replace("    deps = [\n", '    deps = [\n        "//compiler/backend/arm64/performs:arm64_performs",\n'))
     # Its linker signs with our own SHA-256, so that nothing is taken for granted about Apple's.
     digest = rattle / "compiler/backend/macho/image/src/sign/digest.rs"
     text = digest.read_text()
