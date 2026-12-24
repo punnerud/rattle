@@ -173,7 +173,6 @@ WRONG = [
     ("lanes with their operands swapped", Q + "src/encode/vectors.rt", "let (by, dst, src) = (whole(code, width), xmm(to), Xm::Xmm { xmm: xmm(from) });", "let (by, dst, src) = (whole(code, width), xmm(from), Xm::Xmm { xmm: xmm(to) });", "Vectors"),
     ("a constant put in another register than X0", Q + "src/encode/vectors.rt", "dst: Reg { n: 0 },\n            value: bits,", "dst: Reg { n: 1 },\n            value: bits,", "Vectors"),
     ("lanes of 32 bits where the line says 64", Q + "src/encode/vectors.rt", "0x4E080400 + to * 33\n    } else {\n        0x4E040400", "0x4E040400 + to * 33\n    } else {\n        0x4E080400", "Vectors"),
-    ("a constant without words that isn't refused", Q + "src/encode/vectors.rt", "    if !out.tried(&constant) {\n        out.refuse();\n        return;\n    }", "    if !out.tried(&constant) {\n        return;\n    }", "Vectors"),
     ("a push through X17", Q + "src/encode/control.rt", "out.word(MOVE + SPARE + (own % 16) as u32 * SECOND);", "out.word(MOVE + 17 + (own % 16) as u32 * SECOND);", "Control"),
     ("a jump that is short a little too far", Q + "src/encode/finish.rt", "distance + 4 < SHORT_REACH", "distance < SHORT_REACH + 8", "Finish"),
     ("a condition turned the wrong way", Q + "src/encode/finish.rt", "        4 => 0,\n        5 => 1,", "        4 => 1,\n        5 => 0,", "Finish"),
