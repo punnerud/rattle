@@ -63,9 +63,11 @@ def stand_in(prove, seen, out):
             for file in ["theorems/lemmas/" + f for f in os.listdir(f"{prove.HERE}/theorems/lemmas")]:
                 text = differs(tree, file)
                 if not text: continue
-                module, = [m for _, edits, m in prove.EVERY_THEOREM
-                           if all(a in text_of(f"{prove.HERE}/{file}") for a, _ in edits) and text == edited(file, edits)]
+                module = next((m for _, edits, m in prove.EVERY_THEOREM
+                               if all(a in text_of(f"{prove.HERE}/{file}") for a, _ in edits) and text == edited(file, edits)), None)
                 if module: return f"--> x/arm64/theorems/lemmas/{module}.antt"
+        for _, file, edits, module in getattr(prove, "WRONG_MACOS", ()):
+            if module and (crate, step) == ("arm64_darwin", "contracts") and differs(tree, file) == edited(file, edits): return f"--> x/arm64/darwin/lemmas/{module}.antt"
         if hasattr(prove, "WRONG_PROGRAMS") and crate == "codegen":
             for _, file, edits, module in prove.WRONG_PROGRAMS:
                 if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"

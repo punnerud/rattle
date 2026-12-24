@@ -683,7 +683,6 @@ WRONG_THEOREMS = [
     ("a word of the model may ask the system", [("decode (word_at s.pc) ≡ some i\n        → host.kernel.service_at s ≡ none", "decode (word_at s.pc) ≡ none\n        → host.kernel.service_at s ≡ none")], "InProcess"),
     ("the system may give another answer than the run has", [("host.kernel.Resumes asker (result_of s) (returned s)", "host.kernel.Resumes asker (negsuc 1) (returned s)")], "InProcess"),
     ("the last call before an access may have any answer", [("    → n ≤ parts.number t ((run", "    → n < parts.number t ((run")], "InProcess"),
-    ("an import may change X19", [("pub kept : (number : ℕ) → 19 ≤ number", "pub kept : (number : ℕ) → 20 ≤ number")], "InProcess"),
     ("a looser kernel may lack an answer that the first gives", [("host.kernel.Resumes before result after ⊎ Also", "Also before result after ⊎ Also")], "Looser"),
     ("a word of the model may stand outside the image", [("        → decode (word_at address) ≡ some i → ⊥)", "        → decode (word_at address) ≡ some i → i ≡ i)")], "InProcess"),
     ("the pieces needn't reach all of a program's memory", [("(is_wide : 2 ^ 47 ≤ parts.limit)", "(is_wide : 2 ^ 46 ≤ parts.limit)")], "InProcess"),
@@ -845,6 +844,41 @@ WRONG_CODE = [
     ("a program that starts at main's thunk", "../codegen/src/linked.rt", "Ok(declared.with_symbol(Symbol::Function(main)))",
      "Ok(declared.with_symbol(Symbol::Thunk(main)))", "entry_point", "`linked-entry_point` has goals"),
 ]
+
+
+# What is said of macOS's answers, in `arm64_darwin`. Two of the changes are in files of `arm64_theorems`, which has to accept the first.
+WRONG_MACOS = [
+    ("only a comment in `Chosen`", "darwin/lemmas/Chosen.antt", [("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
+    ("an import may change X19", "theorems/lemmas/InProcess.antt", [("pub kept : (number : ℕ) → 19 ≤ number", "pub kept : (number : ℕ) → 20 ≤ number")], "Answers"),
+    ("the looser kernel may give an answer of another form", "darwin/lemmas/Loosest.antt", [
+        ("before result after)\n\n", "before (negsuc 5) after)\n\n"), ("from RattleIntegers.Integer use ℤ", "from RattleIntegers.Integer use negsuc, ℤ")], "Loosest"),
+    ("the looser kernel may answer another call so", "darwin/lemmas/Loosest.antt", [
+        ("AtMunmap s = s.pc ≡ address_of (symbol_of unmaps_pages)", "AtMunmap s = s.pc ≡ address_of (symbol_of maps_pages)"),
+        ("argument, service_for, symbol_of, unmaps_pages", "argument, maps_pages, service_for, symbol_of, unmaps_pages")], "Loosest"),
+    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a) 0)\n", "(word_there a) 0xD503201F)\n")], "Chosen"),
+    ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
+        ("chosen a = cond (is_call a) call_of_munmap", "chosen a = cond (is_call a) 0xD503201F")], "Chosen"),
+]
+
+
+def wrong_macos(tree, proof):
+    keep = OUT + "/wrong"
+    for name, file, edits, module in WRONG_MACOS:
+        shutil.rmtree(keep, ignore_errors=True)
+        subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+        at, wrong = changed(tree, file, edits), Proof(tree, keep)
+        code, said = wrong.contracts("arm64_theorems") if file.startswith("theorems/") else (0, "")
+        if code: raise Surprise(f"{name}: refused before `arm64_darwin`:\n{said[:3000]}")
+        code, said = wrong.contracts("arm64_darwin")
+        os.remove(at); os.symlink(f"{HERE}/{file}", at)
+        if module is None:
+            if code: raise Surprise(f"the control was refused:\n{said[:3000]}")
+            print(f"accepted: control, {name}", flush=True)
+        elif not code: raise Surprise(f"accepted, but wrong: {name}")
+        elif not re.search(rf"--> \S*arm64/darwin/lemmas/{module}\.antt", said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
+        else: print(f"refused in {module}: {name}", flush=True)
+    shutil.rmtree(keep)
+    return sum(1 for *_, module in WRONG_MACOS if module)
 
 
 def wrong_programs(tree, proof):
@@ -1037,6 +1071,7 @@ def main():
     plain_load(tree, proof)
     programs = wrong_programs(tree, proof)
     routines = wrong_routines(tree, proof)
+    macos = wrong_macos(tree, proof)
     first_value(tree, proof)
     variants = order()
     cases = hardware() if sys.platform == "darwin" else 0
@@ -1044,7 +1079,7 @@ def main():
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, {variants} wrong variants of order/, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, {variants} wrong variants of order/, {macos} of what is said of macOS's answers, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "

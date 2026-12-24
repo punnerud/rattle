@@ -39,7 +39,7 @@ SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "
           "plain_load": "a plain load of a shared word", "first_value": "a thread local's first value"}
 # Those that try several, with the lists that name them. A name comes with what it is about, as the first of each list is a comment.
 SEVERAL = {"wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")), "wrong_routines": ("the runtime", ("WRONG_ROUTINES",)),
-           "order": ("order/", ("WRONG_ORDER",))}
+           "wrong_macos": ("macOS", ("WRONG_MACOS",)), "order": ("order/", ("WRONG_ORDER",))}
 
 
 def load(out="/none"):
