@@ -21,8 +21,7 @@ the code that its specification asks for, and such code does on ARM64 what its M
 functions of `runtime` and of the tables also write what their specifications ask for.
 
 `codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
-its MIR says, in an image of less than 2 GiB that the linker for Linux accepts. With the default table space it accepts none: see
-[what isn't shown](#what-isnt-shown). That says nothing about the process.
+its MIR says, in an image of less than 2 GiB. That is the file of the linker for Linux, and it says nothing about the process.
 
 **This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that O3 or `--compact` write
 what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 without `--proved-quick`, and `--compact`, use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
@@ -319,7 +318,7 @@ compiler's:
 | The linker refuses code that isn't whole words, unless it is a recipe | It doesn't look at that, as x86's instructions have any size | Nothing assumes it any more: see below |
 | An executable's pages are 16 KiB, also for Linux | 4 KiB for Linux. A layout can have either | `linked_implements` is about 4 KiB. A loader with 16 KiB pages needs `FitsPages 16384` too, which the linker doesn't prove yet |
 | Code may hold a distance or an address | The linker refuses code that holds an address (`slides`) | It asks more |
-| Every reference reaches 2 GiB | An ARM64 branch reaches less. For Linux the linker asks that each could cross the whole image (`each_reaches`), and for macOS that each reaches its own target in the finished layout (`each_lands`) | It asks more |
+| Every reference reaches 2 GiB | An ARM64 branch reaches less. The linker asks, for Linux and for macOS, that each reaches its own target in the finished layout (`each_lands`) | It asks more |
 | `Call`, `Jump`, `PageHigh` and `PageLow` replace a whole instruction | `Branch26`, `Cond19`, `AdrpAdd` and others set some of its bits | The encoder in `over/` uses only `Branch26`, for a call's BL |
 | Code never gets a stub, so an image over 2 GiB is refused | A near reference can have one | The encoder in `over/` uses a field that can't: see below |
 
@@ -375,14 +374,9 @@ compiler's:
   program that takes 2 GiB of memory or more. `HasCodeOf` counts 24 bytes more for each pointer in a static, for a list
   that Mac programs don't have. So with the default table space, about 450 MiB of
   statics that are nearly all pointers are too much for the theorem, though the compiler takes them.
-- **Branches of our own encoder and of the macOS runtime.** `CanLink` asks that a branch with no stub reaches across the whole image, the
-  table space of 256 MiB included, and a `Branch26` reaches 128 MiB. The encoder in `over/` writes one for each short call, and the
-  runtime's `_start` calls `main` with one. So with the default table space the link for Linux refuses **every** program, and
-  `codegen`'s statement, which is about the file of that link, says nothing of them. Seen with a compiler for tests that lets ARM64 objects
-  through to that link: a program with one call is refused at the default table space, `--far-calls` doesn't help, since `_start` is then refused,
-  and with a table space of 127 MiB or 16 MiB it is linked. The same program builds and runs as a Mac file. For a Mac file the linker
-  checks each branch's own distance (`each_lands`), and what follows from there asks only for `IsComplete`. `arm64_implements` and
-  `image_implements` are about any image where each branch reaches its target, so they do cover such programs. What is missing is
+- **The file of a Mac program.** `codegen`'s statement is about the file that `link` makes for Linux, which the Mac compiler doesn't write. Both
+  linkers check each branch by its own distance (`each_lands`), and refuse a program with one that doesn't reach its target. `arm64_implements` and
+  `image_implements` are about any image where each branch reaches its target, so they cover the image of a Mac program too. What is missing is
   the step from the Mac link to them: see M7.6 in [STATUS](../../../docs/STATUS.md).
 - **That folding reads of constant statics keeps what a build does.** `passes/statics/executable` runs before Quick, and the original proves that
   a build of the folded crates is a build of the crates as they were. Its `lemmas/Crates` and `lemmas/Theorem` say so of a process of x86's
