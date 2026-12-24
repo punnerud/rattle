@@ -6,7 +6,7 @@
 
 The numbers come from `src/` by `antt nf`. What could end or stop the process is done in one of its own. A wrong
 description changes a module's text in a copy, and then the same trial has to fail."""
-import ctypes, mmap, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
+import ctypes, mmap, os, re, resource, shutil, signal, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.dirname(os.path.realpath(__file__))); rattle = os.path.realpath(f"{here}/../..")
 FULL = 2**64 - 1
 
@@ -39,14 +39,15 @@ N, B = "ℕ", "Bool"
 c = ctypes.CDLL(None, use_errno=True)
 for name, result, *arguments in [("mmap", "Q", *"QQIIIQ"), ("munmap", "I", *"QQ"), ("read", "Q", *"IQQ"), ("write", "Q", *"IQQ"), ("sigaction", "I", *"IQQ"),
                                  ("os_sync_wait_on_address", "I", *"QQQI"), ("os_sync_wake_by_address_any", "I", *"QQI"), ("os_sync_wake_by_address_all", "I", *"QQI"),
-                                 ("mprotect", "I", *"QQI"), ("__ulock_wait2", "I", *"IQQQQ"), ("__ulock_wake", "I", *"IQQ"), ("pthread_attr_init", "I", "Q"),
-                                 ("pthread_attr_setdetachstate", "I", *"QI"), ("pthread_attr_setstacksize", "I", *"QQ"), ("pthread_attr_destroy", "I", "Q"), ("pthread_create", "I", *"QQQQ"), ("_exit", "I", "I"), ("sched_yield", "I")]:
+                                 ("mprotect", "I", *"QQI"), ("__ulock_wait2", "I", *"IQQQQ"), ("__ulock_wake", "I", *"IQQ"), ("pthread_self", "Q"), ("pthread_detach", "I", "Q"),
+                                 ("pthread_exit", "I", "Q"), ("pthread_join", "I", *"QQ"), ("pthread_create", "I", *"QQQQ"), ("_exit", "I", "I"), ("sched_yield", "I")]:
     kinds = {"Q": ctypes.c_uint64, "I": ctypes.c_uint32}; f = getattr(c, name); f.restype = kinds[result]; f.argtypes = [kinds[a] for a in arguments]
 
 def in_child(run):
     """The status of a process that does this: 1 if `run` gives true and 0 if not, or minus the signal that ended it."""
     child = os.fork()
     if child == 0:
+        resource.setrlimit(resource.RLIMIT_AS, (450000000 << 10, 450000000 << 10))  # a trial that goes wrong takes no more
         try: code = int(bool(run()))
         except BaseException: code = 99
         os._exit(code)
@@ -170,26 +171,31 @@ def ulock_wakes(it):
         getattr(c, "__ulock_wake")(all_, it.at, 0); return it.later() == 3
     return in_child(run) == 1
 
-def attributes(it):
-    """The four functions write only those bytes, and take the stacks that `asks_stack` does."""
-    size, detached, least = it.ask((N, "PthreadAttributes.size"), (N, "PthreadAttributes.detached"), (N, "PthreadAttributes.least_stack")); stacks = [least, 0, least + 100, 2**16]
-    asked = it.ask(*((B, f"PthreadAttributes.asks_stack {s}") for s in stacks))
+def detaches(it):
+    """A thread that has detached itself can't be joined, and it goes on."""
     def run():
-        room = ctypes.create_string_buffer(b"\x5a" * 512, 512); at = (ctypes.addressof(room) + 15) // 16 * 16; got = ctypes.c_int(0)
-        if c.pthread_attr_init(at) or c.pthread_attr_setdetachstate(at, detached): return False
-        ctypes.CDLL(None).pthread_attr_getdetachstate(ctypes.c_void_p(at), ctypes.byref(got))
-        fine = got.value == 2 and [c.pthread_attr_setstacksize(at, s) == 0 for s in stacks] == asked
-        return c.pthread_attr_destroy(at) == 0 and fine and ctypes.string_at(at + size, 128) == b"\x5a" * 128
+        said = []; routine = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64)(lambda _: said.append(c.pthread_detach(c.pthread_self())) or time.sleep(0.3) or said.append(1) or 0)
+        thread = (ctypes.c_uint64 * 1)()
+        if c.pthread_create(ctypes.addressof(thread), 0, ctypes.cast(routine, ctypes.c_void_p).value, 0): return False
+        time.sleep(0.1); return c.pthread_join(thread[0], 0) != 0 and said == [0] and time.sleep(0.5) is None and said == [0, 1]
+    return in_child(run) == 1
+
+def ends(it):
+    """The thread ends with that value, and the process goes on."""
+    def run():
+        # The thread runs only that, since one that ends inside Python would keep the interpreter's lock.
+        thread = (ctypes.c_uint64 * 1)()
+        if c.pthread_create(ctypes.addressof(thread), 0, ctypes.cast(c.pthread_exit, ctypes.c_void_p).value, 943): return False
+        got = (ctypes.c_uint64 * 1)(); return c.pthread_join(thread[0], ctypes.addressof(got)) == 0 and got[0] == 943
     return in_child(run) == 1
 
 def creates(it):
     """The routine runs once with its argument, and the call writes one word."""
-    asks, odd = it.ask((B, "PthreadCreate.asks 4096 4096 4096"), (B, "PthreadCreate.asks 4096 4096 4098")); written, = it.ask(("Range", "PthreadCreate.fills 4096"))
+    asks, odd = it.ask((B, "PthreadCreate.asks 4096 0 4096"), (B, "PthreadCreate.asks 4096 0 4098")); written, = it.ask(("Range", "PthreadCreate.fills 4096"))
     def run():
         seen = []; routine = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64)(lambda argument: seen.append(argument) or 0)
-        words = (ctypes.c_uint64 * 4)(*[7] * 4); attributes = (ctypes.c_uint64 * 8)(); at = ctypes.addressof(attributes)
-        c.pthread_attr_init(at); c.pthread_attr_setdetachstate(at, 2); c.pthread_attr_setstacksize(at, 2**19)
-        if c.pthread_create(ctypes.addressof(words), at, ctypes.cast(routine, ctypes.c_void_p).value, 12345): return False
+        words = (ctypes.c_uint64 * 4)(*[7] * 4)
+        if c.pthread_create(ctypes.addressof(words), 0, ctypes.cast(routine, ctypes.c_void_p).value, 12345): return False
         time.sleep(0.3); changed = [i for i in range(4) if words[i] != 7]
         return seen == [12345] and changed == list(range(written[1] // 8))
     return asks and not odd and in_child(run) == 1
@@ -202,7 +208,7 @@ def protects(it):
     return fine and in_child(lambda: after(start)) in (-signal.SIGSEGV, -signal.SIGBUS) and in_child(lambda: after(start + 2**14)) == 1
 
 trials = {"Exit": exits, "Mmap": maps, "Munmap": unmaps, "Read": reads, "Write": writes, "Yield": yields, "WaitOnAddress": waits, "WakeByAddress": wakes, "Sigaction": ignores,
-          "UlockWait": ulock_waits, "UlockWake": ulock_wakes, "PthreadAttributes": attributes, "PthreadCreate": creates, "Mprotect": protects}
+          "UlockWait": ulock_waits, "UlockWake": ulock_wakes, "PthreadDetach": detaches, "PthreadExit": ends, "PthreadCreate": creates, "Mprotect": protects}
 wrong = {
     "Exit": [("a status of 7 bits", "status % 256", "status % 128")],
     "Mmap": [("pages of a file", "flags_wanted = 0x1002", "flags_wanted = 0x0002"), ("pages to read only", "protection_wanted = 3", "protection_wanted = 1")],
@@ -215,7 +221,6 @@ wrong = {
                   ("half an action", "action_size = 16", "action_size = 8")],
     "UlockWait": [("eight bytes", "operation_wanted = 0x1000001", "operation_wanted = 0x1000005"), ("0 as a timeout", "ltb 0 timeout", "eqb 0 0"), ("a value of any size", "ltb value (2 ^ 32)", "ltb value (2 ^ 33)")],
     "UlockWake": [("all for one", "wakes_one = 0x1000001", "wakes_one = 0x1000101"), ("one for all", "wakes_all = 0x1000101", "wakes_all = 0x1000001")],
-    "PthreadAttributes": [("56 bytes", "size = 64", "size = 56"), ("a thread to join", "detached = 2", "detached = 1"), ("no stack", "least_stack = 2 ^ 14", "least_stack = 0")],
     "PthreadCreate": [("two words", "range thread 8", "range thread 16")],
     "Mprotect": [("pages of 4 KiB", "(start % page) 0 && ltb 0 size && eqb (size % page)", "(start % 4096) 0 && ltb 0 size && eqb (size % 4096)")],
 }

@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.runtime.types use
-    Adr, B, BCond, Cbz, DropLocals, FirstLocal, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, PointersEnd,
+    Adr, B, BCond, Cbnz, Cbz, DropLocals, FirstLocal, Foreign, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, PointersEnd,
     PointersStart, Settings, macos_arm64-words-Target as Target
 from Rattle.runtime.specs.Words use View, address, bind, call, jump, last_label, make_label, put, puts
 
@@ -59,14 +59,44 @@ needs it =
     put (address DropLocals (puts 2 (address Settings (put (address FirstLocal (puts 2 (address LoadAddress (
       address LocalsAlign (puts 2 (address LocalsStart (address LocalsEnd (put (puts 4 it)))))))))))))
 
+abbrev pub run_on_region : (back : ℕ) → View → View
+run_on_region back it =
+    let placed = puts 3 (address FirstLocal (puts 5 (address LoadAddress (address LocalsAlign it)))) in
+    bind back (puts 2 (jump (Adr 16) back (put placed)))
+
 abbrev pub enter_pushed : View → View
 enter_pushed it =
     let made = make_label (open_c_frame it) in
-    let back = last_label made in
-    let placed =
-      puts 3 (address FirstLocal (
-        puts 5 (address LoadAddress (address LocalsAlign (puts 4 made))))) in
-    close_c_frame (bind back (puts 2 (jump (Adr 16) back (put placed))))
+    close_c_frame (run_on_region (last_label made) (puts 4 made))
+
+-- `spawn_itself`, whose labels are made in this order: the thread's start, the way back after a failure, the end.
+abbrev pub size_region : View → View
+size_region it =
+    let one = make_label it in
+    let two = make_label one in
+    let sized = last_label one in
+    let fits = last_label two in
+    let read = bind sized (put (address Settings (jump (Cbnz 2) sized (puts 2 two)))) in
+    let bounded = bind fits (put (jump (BCond 9) fits (puts 2 read))) in
+    puts 5 (puts 4 (puts 2 (address LocalsStart (address LocalsEnd bounded))))
+
+abbrev pub map_region : (gives_back done : ℕ) → View → View
+map_region gives_back done it =
+    let mapped = jump (Cbz 0) done (puts 2 (call (Foreign "mmap") (put (puts 4 (puts 4 it))))) in
+    puts 6 (jump (Cbnz 8) gives_back (put (call (Foreign "mprotect") (puts 3 mapped))))
+
+abbrev pub start_pthread : (begin gives_back : ℕ) → View → View
+start_pthread begin gives_back it =
+    let asked = puts 2 (jump (Adr 2) begin (puts 2 it)) in
+    jump (Cbnz 8) gives_back (put (call (Foreign "pthread_create") asked))
+
+abbrev pub begin_thread : View → View
+begin_thread it =
+    let made = make_label it in
+    let detached = call (Foreign "pthread_detach") (call (Foreign "pthread_self") (puts 2 made)) in
+    let ran = run_on_region (last_label made) (put (puts 4 (puts 4 detached))) in
+    let unmapped = call (Foreign "munmap") (puts 5 (address LocalsStart (address LocalsEnd ran))) in
+    call (Foreign "pthread_exit") (put unmapped)
 
 abbrev pub copy_stack_arguments : (next done : ℕ) → View → View
 copy_stack_arguments next done it = bind done (jump B next (puts 4 (jump (Cbz 9) done (bind next (puts 6 it)))))

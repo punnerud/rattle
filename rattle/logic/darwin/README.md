@@ -28,9 +28,10 @@ A module only says what a proof uses. It says nothing about any other use of the
 | 9 | `sigaction` | With signal 13, an action of 16 bytes that begins with the number 1 and is zero after that, and no place for the old action: either it gives 0 and SIGPIPE is ignored from then on, or it gives -1. It reads those 16 bytes. |
 | 10 | `__ulock_wait2` | As 7, with a timeout in nanoseconds, where 0 is none. |
 | 11 | `__ulock_wake` | As 8. It gives a negative number if no thread sleeps there. |
-| 12 | `pthread_attr_init`, `_setdetachstate`, `_setstacksize`, `_destroy` | They write only the 64 bytes of the attributes. A stack of whole pages, one at least, is taken. Open: what a program may conclude when `_init` fails (M7.6). |
-| 13 | `pthread_create` | Either it gives 0 and there is one new thread, which calls the routine once with the argument, or it gives another number and there is none. It writes at most the 8 bytes for the thread's ID, and only before it returns, whichever it gives. The new thread may have begun by then. POSIX says so, and it's the last statement of `_pthread_create` in Apple's [`pthread.c`](https://github.com/apple-oss-distributions/libpthread/blob/main/src/pthread.c). |
+| 12 | `pthread_self` and `pthread_detach` | A thread may detach itself. They come back and change nothing of the program's memory. |
+| 13 | `pthread_create` | Without attributes, either it gives 0 and there is one new thread, which calls the routine once with the argument, or it gives another number and there is none. It writes at most the 8 bytes for the thread's ID, and only before it returns, whichever it gives. The new thread may have begun by then. POSIX says so, and it's the last statement of `_pthread_create` in Apple's [`pthread.c`](https://github.com/apple-oss-distributions/libpthread/blob/main/src/pthread.c). The thread's stack has room for what it calls of libSystem: macOS gives it 512 KiB. |
 | 14 | `mprotect` | With no rights, for whole pages: either it gives 0 and any access there ends the process, or it gives -1 and nothing is said about them. |
+| 15 | `pthread_exit` | It doesn't come back, and the thread ends. |
 
 A call changes nothing else of the program's memory but `errno`, and nothing here says what `errno` holds. For `read` and
 `write`, `compiler/backend/arm64/darwin/specs/System.antt` does (`tells`). The modules state the numbers. What happens to memory and to other threads is stated where the services are, in
@@ -49,11 +50,11 @@ was refused. The model counts it with the threads that the system refused (`clos
 claim says that a refused spawn was refused a thread or memory, on macOS "a thread" includes this. Linux closes
 nothing, and there the words mean what they did.
 
-Numbers 10 to 14 are used by `compiler/backend/arm64/darwin/specs/Threads.antt`, or will be. No proof rests on them yet.
+Numbers 10 to 15 are used by `compiler/backend/arm64/darwin/specs/Threads.antt`, or will be. No proof rests on them yet.
 None of them says anything about memory order.
 
 ## Checking
 
 `tests/run.py` takes the numbers from `src/` and makes the calls on this Mac. For each module it has wrong
-descriptions, and with each of those the same trial has to fail. `Yield` says nothing that could be wrong. A trial shows that the function does so here and
+descriptions, and with each of those the same trial has to fail. `Yield`, `PthreadDetach` and `PthreadExit` say nothing that could be wrong. A trial shows that the function does so here and
 now. It doesn't show that it always does.
