@@ -137,11 +137,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         crates, and theorem and typing for the 41 with code that ours reaches. x86-64's proofs of the four crates of Quick that we
         changed were accepted too, with a store of earlier results.
       - **Checked on GitHub too**, on the same commit, in [run 51555847911](https://github.com/punnerud/rattle-mpe/actions/runs/51555847911):
-        accepted, 678 steps and no faults. All of Quick's own steps ran there. The 219 that it took from the baseline's run are the
-        baseline's. GitHub shows it as red, as it does each run of only some parts.
-      - **35 wrong variants** were refused, each at the claim that it breaks, and a control was accepted. These ran with a store.
+        accepted, 678 steps in 25 jobs and no faults. None of Quick's own steps was reused. The baseline's part took 219 steps from
+        the baseline's run above, and the compiler and AnTT came from there too. GitHub shows it as failed, as it does each run of
+        only some parts.
+      - **35 wrong variants** were refused, each at the claim that it breaks, and a control was accepted, on GitHub without reuse. Four
+        of them were made sharper after that commit, and those versions ran on an M3 Pro with a store.
       - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
         shares with O3. None of them rests on an axiom.
+        It read the terms of GitHub's run too, on an M3 Pro, with the same result: both kernels accept all 32, and no statement differs.
       - **Tests.** With the compiler built from `98afe3731`, the original's series gives the recorded result in all 960 rows: 913 pass, 28 are skipped and 19 fail. Four of the 19
         fail for another reason than on record: three need more memory than macOS gives a program, and one, with over 2 GiB of code,
         wasn't compiled in 20 minutes. Two Macs at GitHub built the same compiler and library, byte for byte, as each other
@@ -208,8 +211,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [x] Each run in turns is a run of the original's process in which every store lands at once
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)). So a safe source gives the premise that no run in turns has a
       race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the two gaps below. Accepted with
-      stored results only, so far. No compiled source with two threads has been taken through it: the examples in `order` prove the
-      premise of their own words.
+      stored results only, so far.
+    - [ ] A program that meets all premises of `never_race_in_turns` at once. None is shown, so the theorem isn't shown to say something of any
+      program. The examples in `order` meet only the premises there, for their own words. On macOS the model's kernel first needs
+      the service that ends the start (`sets_up`).
     - [ ] **Gap: atomics of different sizes.** Our theorem says nothing of a source where two threads use the same bytes atomically in different
       sizes in one of the two ways that MIR allows: two `SeqCst` updates, or a compare-exchange as the only one that may write. This is a premise
       of the theorem (`never_mixes`) and not one of our assumptions, so M7.4 isn't done while it stands. For all other atomics, and for the
@@ -218,7 +223,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       the same request (`to_system`). It doesn't hold where the call has a barrier on one side alone, as at a
       thread's end.
     - [ ] Thread starts, and system calls other than `munmap`. The theorem takes one point of the run where all threads exist already, so it says nothing
-      yet of a program that starts a thread later.
+      yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](../tools/arm64-port/M7-fetch-add/) and
@@ -235,7 +240,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
     and so are those of the baseline code generator, the runtime and programs that call C. The object format's
     theorem is accepted too. [What writes Mach-O files](../compiler/backend/macho/README.md) is a crate of its own,
-    and **nothing in it is proved yet**. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
+    and **it has no theorem yet**: four of its modules are proved by themselves, and 42 functions aren't. An unproved function has no
+    bounds check at run time, so the test that links damaged objects doesn't show that the linker is memory-safe. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
     signed executables from the linker's layout, with a proof of what the file holds. The compiler doesn't use that writer yet.
     The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
     For the release of 2026-12-23 the 13 main x86-64 theorems, those of the 8 crates below them that the port changed, and ARM64's were checked from nothing, with the compiler's `typing` step after each. 175 more crates with a theorem, which the port hasn't changed but for the list of targets, weren't run again, nor were the 96 in test folders.
@@ -291,7 +297,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     functions are joined, also where one generator hands over to the next, or that statics and thread locals start right.
     Nor is it shown for ARM64 that folding reads of constant statics, which runs before Quick,
     [keeps what a build does](../compiler/backend/arm64/README.md#what-isnt-shown). It's proved which reads it may replace, and by what.
-    In all, [26 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only, among them the passes
+    In all, [27 crates](../tools/arm64-port/M7/UNCHECKED.md) have a theorem that is checked for x86-64 only, among them the passes
     that optimize MIR.
 
 ### Before calling the Apple Silicon port complete

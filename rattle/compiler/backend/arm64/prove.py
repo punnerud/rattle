@@ -112,7 +112,7 @@ THEOREMS = {
     "o3_graph": ["its functions meet their contracts"],
     "codegen": ["whole programs have code that does what their MIR says"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55"],
+    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "still_darwin", "never_race_on_macos", "is_image", "asks"],
 }
 
 # The original's proofs about a whole process of x86's Linux. They don't hold here yet, so they and the lines
@@ -999,8 +999,19 @@ def lay_model(tree):
     os.symlink(REPO + "/antt", tree + "/antt"); os.symlink(REPO + "/rattle/logic", tree + "/rattle/logic")
 
 
-def order():
-    """The wrong variants of order/, and its litmus tests on this Mac."""
+def wrong_order():
+    """The list in order/'s own script."""
+    spec = importlib.util.spec_from_file_location("order_check", HERE + "/order/tests/check.py")
+    its = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(its)
+    return its.WRONG
+
+
+WRONG_ORDER = wrong_order()
+
+
+def order(tree=None, proof=None):
+    """The wrong variants of order/, and its litmus tests on this Mac. AnTT alone checks them, so they need neither the tree nor its proofs."""
     r = subprocess.run([sys.executable, "-B", HERE + "/order/tests/check.py"], capture_output=True, text=True, env={**os.environ, "ANTT": ANTT})
     if r.returncode: raise Surprise("order/: " + (r.stdout + r.stderr)[-3000:])
     print(r.stdout, end="", flush=True)
