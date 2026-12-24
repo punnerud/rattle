@@ -2,8 +2,11 @@
 
 -- What gives one float, and keeps the first operand's other bits.
 
-from Arm64.Decode use Instr, decode, richer, scvtf
+from Arm64.Decode use
+    Arithmetic, Instr, Single as ArmSingle, arithmetic, decode, decode_more, fadd, fdiv, fmul, frintm, frintn, frintp, frintz,
+    fsqrt, fsub, richer, scvtf, single
 use Arm64.Floats
+from Arm64.Floats use binary_result, lane, unary_result
 use Arm64.Richer as Richer
 use Arm64.RicherRuns as RicherRuns
 from Arm64.RicherRuns use gathered, lane_at
@@ -11,7 +14,9 @@ from Arm64.State use Registers, reg, vector
 from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_decoding.specs.Lemmas.Decoding use is_of_int
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
-from Rattle.arm64_performs.specs.Forms.Scalars use from_integer_opcode, from_integer_words, low_lane_word, over_first
+from Rattle.arm64_performs.specs.Forms.Scalars use
+    float_operation_words, float_word, from_integer_opcode, from_integer_words, if_double, low_lane_word, over_first,
+    then_over_first
 from Rattle.arm64_performs.specs.Lemmas.Integers use plain_op
 from Rattle.arm64_performs.specs.Lemmas.Places use Between
 from Rattle.arm64_performs.specs.Lemmas.Reading use is_whole_or
@@ -26,12 +31,12 @@ from Rattle.assembler.specs.Encoding use three_registers
 from Rattle.assembler.specs.Follows use Runs, arrives
 from Rattle.assembler.specs.Instructions use Double, Single
 from Rattle.machine.specs.Sizes use size
-from Rattle.machine.types use Float, Reg, Size, Vreg
+from Rattle.machine.types use Float, FloatUn, Reg, Size, Vreg
 from Rattle.x64.specs.Exec use exec, meaning
-from Rattle.x64.specs.Floats use of_int
+from Rattle.x64.specs.Floats use arith, in_lanes, of_int
 from Rattle.x64.specs.State use Core
-from Rattle.x64.types use Op-Type as Op, Rm
-from Rattle.x64_theory.specs.Lemmas.Floats use of_int-lt, of_int_is
+from Rattle.x64.types use FloatOp, Op-Type as Op, Rm, Xm
+from Rattle.x64_theory.specs.Lemmas.Floats use float_lane-lt, float_lane_is, of_int-lt, of_int_is, on_lane
 from RattleFunction.Processor use Cpu, Image, plain
 use RattleIeee.Convert
 from RattleIeee.Bits use to_bits
@@ -50,7 +55,7 @@ from native.Bool use eqb, ltb
 from native.List use length
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
-from std.Option use some
+from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub format_of : Float → Format
@@ -321,4 +326,210 @@ from_integers_are_sound sets f s d first (Rm.Reg n) = record {
       let small = all_ours d.n first.n n.n ours in
       subst AreWords (same_some is)
         (and_word (conversion_fits f s n.n small.2) (over_first_fits f d.n first.n (small.0, small.1)));
+}
+
+-- ## Add, multiply, subtract, divide, the square root and the roundings
+
+abbrev lowest : Float → (vector : ℕ) → ℕ
+lowest f vector = vector % 2 ^ lane_bits f
+
+-- What `exec` asks for.
+abbrev answer : FloatOp → Float → (a b : ℕ) → ℕ
+answer op f a b = arith op (format_of f) (lowest f a) (lowest f b)
+
+lowest-lt : (f : Float) (a : ℕ) → lowest f a < 2 ^ lane_bits f
+lowest-lt Float.F32 _ = omega
+lowest-lt Float.F64 _ = omega
+
+same_lowest : (f : Float) (own old : ℕ) → own % 2 ^ 128 ≡ old → lane (format_of f) own ≡ lowest f old
+same_lowest Float.F32 own old same = omega only same
+same_lowest Float.F64 own old same = omega only same
+
+-- The laws give ARM64's result, which has the width already.
+is_answer : (op : FloatOp) (f : Float) (a b : ℕ)
+    → lowest f (on_lane (in_lanes op) (format_of f) (lowest f a) (lowest f b)) ≡ answer op f a b
+is_answer op f a b =
+    ap (lowest f) (sym (float_lane_is (in_lanes op) (format_of f) _ _ (lowest-lt f a) (lowest-lt f b)))
+      ∙ stays f _ (float_lane-lt (in_lanes op) (format_of f) (lowest f a) (lowest f b))
+  where
+    stays : (f : Float) (x : ℕ) → x < 2 ^ lane_bits f → lowest f x ≡ x
+    stays Float.F32 x less = omega only less
+    stays Float.F64 x less = omega only less
+
+mod _ {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (f : Float) (x y pc : ℕ) (now : Cpu Registers) (small : (x < 16) × (y < 16)) (it : Between core now now pc)
+    (room : (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)) {word : ℕ} {more : List ℕ} (words : HasWords image pc (word ∷ more)) where
+  abbrev Rest : (value : ℕ) → Type 0
+  Rest value = (later : Cpu Registers) → Between core now later (pc + 4) → lowest f (later.registers.q 16) ≡ value
+      → HasWords image (pc + 4) more → Goes image (plain readable writable) Then later
+
+  on_both : (op : Arithmetic) (value : ℕ)
+      → decode word ≡ some (arithmetic op (format_of f) 16 x y)
+      → lowest f (binary_result op (format_of f) (lowest f (core.vec x)) (lowest f (core.vec y))) ≡ value
+      → Rest value → Goes image (plain readable writable) Then now
+  on_both op value reads_so is rest = elim words [
+      | then has more ↦
+        goes (arithmetic op (format_of f) 16 x y) has reads_so refl refl it.is_at room.0
+          (on (rest _ (record {
+            is_at = omega only (it.is_at, room);
+            stands_for = aside_vector _ it.stands_for;
+            flags = it.flags;
+          }) (ap (λ a. lowest f (binary_result op (format_of f) a (lane (format_of f) (now.registers.q y))))
+                (same_lowest f (now.registers.q x) (core.vec x) (it.stands_for.vec x small.0))
+              ∙ ap (λ b. lowest f (binary_result op (format_of f) (lowest f (core.vec x)) b))
+                (same_lowest f (now.registers.q y) (core.vec y) (it.stands_for.vec y small.1))
+              ∙ is) more))
+    ]
+
+  on_second : (op : ArmSingle) (value : ℕ)
+      → decode word ≡ some (single op (format_of f) 16 y)
+      → lowest f (unary_result op (format_of f) (lowest f (core.vec y))) ≡ value
+      → Rest value → Goes image (plain readable writable) Then now
+  on_second op value reads_so is rest = elim words [
+      | then has more ↦
+        goes (single op (format_of f) 16 y) has reads_so refl refl it.is_at room.0
+          (on (rest _ (record {
+            is_at = omega only (it.is_at, room);
+            stands_for = aside_vector _ it.stands_for;
+            flags = it.flags;
+          }) (ap (λ b. lowest f (unary_result op (format_of f) b))
+                (same_lowest f (now.registers.q y) (core.vec y) (it.stands_for.vec y small.1))
+              ∙ is) more))
+    ]
+
+mod _ (x y : ℕ) (small : (x < 16) × (y < 16)) where
+  unfolding decode decode_more
+  is_fadd : (f : Float) → decode (three_registers (0x1E202800 + if_double f) 16 x y) ≡ some (arithmetic fadd (format_of f) 16 x y)
+  is_fadd Float.F32 = grind_qf only small
+  is_fadd Float.F64 = grind_qf only small
+  is_fmul : (f : Float) → decode (three_registers (0x1E200800 + if_double f) 16 x y) ≡ some (arithmetic fmul (format_of f) 16 x y)
+  is_fmul Float.F32 = grind_qf only small
+  is_fmul Float.F64 = grind_qf only small
+  is_fsub : (f : Float) → decode (three_registers (0x1E203800 + if_double f) 16 x y) ≡ some (arithmetic fsub (format_of f) 16 x y)
+  is_fsub Float.F32 = grind_qf only small
+  is_fsub Float.F64 = grind_qf only small
+  is_fdiv : (f : Float) → decode (three_registers (0x1E201800 + if_double f) 16 x y) ≡ some (arithmetic fdiv (format_of f) 16 x y)
+  is_fdiv Float.F32 = grind_qf only small
+  is_fdiv Float.F64 = grind_qf only small
+  is_fsqrt : (f : Float) → decode (three_registers (0x1E21C000 + if_double f) 16 y 0) ≡ some (single fsqrt (format_of f) 16 y)
+  is_fsqrt Float.F32 = grind_qf only small
+  is_fsqrt Float.F64 = grind_qf only small
+  is_frintz : (f : Float) → decode (three_registers (0x1E25C000 + if_double f) 16 y 0) ≡ some (single frintz (format_of f) 16 y)
+  is_frintz Float.F32 = grind_qf only small
+  is_frintz Float.F64 = grind_qf only small
+  is_frintm : (f : Float) → decode (three_registers (0x1E254000 + if_double f) 16 y 0) ≡ some (single frintm (format_of f) 16 y)
+  is_frintm Float.F32 = grind_qf only small
+  is_frintm Float.F64 = grind_qf only small
+  is_frintp : (f : Float) → decode (three_registers (0x1E24C000 + if_double f) 16 y 0) ≡ some (single frintp (format_of f) 16 y)
+  is_frintp Float.F32 = grind_qf only small
+  is_frintp Float.F64 = grind_qf only small
+  is_frintn : (f : Float) → decode (three_registers (0x1E244000 + if_double f) 16 y 0) ≡ some (single frintn (format_of f) 16 y)
+  is_frintn Float.F32 = grind_qf only small
+  is_frintn Float.F64 = grind_qf only small
+
+-- The first word, which writes V16 alone.
+operates : {image : Image} {readable writable : ℕ → Bool} {Then : Cpu Registers → Type 0} {core : Core}
+    (op : FloatOp) (f : Float) (x y pc : ℕ) (now : Cpu Registers)
+    → (x < 16) × (y < 16)
+    → Between core now now pc
+    → (pc % 4 ≡ 0) × (pc + 4 < 2 ^ 47)
+    → (word : ℕ) → float_word op f x y ≡ some word
+    → {more : List ℕ} → HasWords image pc (word ∷ more)
+    → ((later : Cpu Registers) → Between core now later (pc + 4)
+        → lowest f (later.registers.q 16) ≡ answer op f (core.vec x) (core.vec y) → HasWords image (pc + 4) more
+        → Goes image (plain readable writable) Then later)
+    → Goes image (plain readable writable) Then now
+unfolding on_lane
+operates {core = core} FloatOp.Add f x y pc now small it room word is_word words rest =
+    on_both f x y pc now small it room words fadd _ (subst (λ w. decode w ≡ _) (same_some is_word) (is_fadd x y small f))
+      (is_answer FloatOp.Add f (core.vec x) (core.vec y)) rest
+operates {core = core} FloatOp.Mul f x y pc now small it room word is_word words rest =
+    on_both f x y pc now small it room words fmul _ (subst (λ w. decode w ≡ _) (same_some is_word) (is_fmul x y small f))
+      (is_answer FloatOp.Mul f (core.vec x) (core.vec y)) rest
+operates {core = core} FloatOp.Sub f x y pc now small it room word is_word words rest =
+    on_both f x y pc now small it room words fsub _ (subst (λ w. decode w ≡ _) (same_some is_word) (is_fsub x y small f))
+      (is_answer FloatOp.Sub f (core.vec x) (core.vec y)) rest
+operates {core = core} FloatOp.Div f x y pc now small it room word is_word words rest =
+    on_both f x y pc now small it room words fdiv _ (subst (λ w. decode w ≡ _) (same_some is_word) (is_fdiv x y small f))
+      (is_answer FloatOp.Div f (core.vec x) (core.vec y)) rest
+operates {core = core} (FloatOp.Of FloatUn.Sqrt) f x y pc now small it room word is_word words rest =
+    on_second f x y pc now small it room words fsqrt _ (subst (λ w. decode w ≡ _) (same_some is_word) (is_fsqrt x y small f))
+      (is_answer (FloatOp.Of FloatUn.Sqrt) f (core.vec x) (core.vec y)) rest
+operates {core = core} (FloatOp.Of FloatUn.Trunc) f x y pc now small it room word is_word words rest =
+    on_second f x y pc now small it room words frintz _ (subst (λ w. decode w ≡ _) (same_some is_word) (is_frintz x y small f))
+      (is_answer (FloatOp.Of FloatUn.Trunc) f (core.vec x) (core.vec y)) rest
+operates {core = core} (FloatOp.Of FloatUn.Floor) f x y pc now small it room word is_word words rest =
+    on_second f x y pc now small it room words frintm _ (subst (λ w. decode w ≡ _) (same_some is_word) (is_frintm x y small f))
+      (is_answer (FloatOp.Of FloatUn.Floor) f (core.vec x) (core.vec y)) rest
+operates {core = core} (FloatOp.Of FloatUn.Ceil) f x y pc now small it room word is_word words rest =
+    on_second f x y pc now small it room words frintp _ (subst (λ w. decode w ≡ _) (same_some is_word) (is_frintp x y small f))
+      (is_answer (FloatOp.Of FloatUn.Ceil) f (core.vec x) (core.vec y)) rest
+operates {core = core} (FloatOp.Of FloatUn.RoundEven) f x y pc now small it room word is_word words rest =
+    on_second f x y pc now small it room words frintn _ (subst (λ w. decode w ≡ _) (same_some is_word) (is_frintn x y small f))
+      (is_answer (FloatOp.Of FloatUn.RoundEven) f (core.vec x) (core.vec y)) rest
+operates (FloatOp.Of FloatUn.Round) _ _ _ _ _ _ _ _ word is_word _ _ = absurd (none-ne-some word is_word)
+
+float_word_fits : (op : FloatOp) (f : Float) (x y word : ℕ) → (x < 16) × (y < 16) → float_word op f x y ≡ some word → word < 2 ^ 32
+float_word_fits FloatOp.Add Float.F32 x y word small is = omega only (small, same_some is)
+float_word_fits FloatOp.Add Float.F64 x y word small is = omega only (small, same_some is)
+float_word_fits FloatOp.Mul Float.F32 x y word small is = omega only (small, same_some is)
+float_word_fits FloatOp.Mul Float.F64 x y word small is = omega only (small, same_some is)
+float_word_fits FloatOp.Sub Float.F32 x y word small is = omega only (small, same_some is)
+float_word_fits FloatOp.Sub Float.F64 x y word small is = omega only (small, same_some is)
+float_word_fits FloatOp.Div Float.F32 x y word small is = omega only (small, same_some is)
+float_word_fits FloatOp.Div Float.F64 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.Sqrt) Float.F32 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.Sqrt) Float.F64 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.Trunc) Float.F32 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.Trunc) Float.F64 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.Floor) Float.F32 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.Floor) Float.F64 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.Ceil) Float.F32 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.Ceil) Float.F64 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.RoundEven) Float.F32 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.RoundEven) Float.F64 x y word small is = omega only (small, same_some is)
+float_word_fits (FloatOp.Of FloatUn.Round) _ _ _ word _ is = absurd (none-ne-some word is)
+
+mod _ where
+  unfolding exec perform meaning
+  computes : (op : FloatOp) (f : Float) (d first src : Vreg) (core : Core) (next : ℕ)
+      → exec (plain_op (Op.FloatArith op f d first (Xm.Xmm src))) next core
+        ≡ some (at next (given core f d.n first.n (answer op f (core.vec first.n) (core.vec src.n))))
+  computes op Float.F32 d first src core next = refl
+  computes op Float.F64 d first src core next = refl
+
+taken : (word : Option ℕ) (f : Float) (d first : ℕ) (code : List ℕ)
+    → then_over_first word f d first ≡ some code
+    → (it : ℕ) × (word ≡ some it) × (it ∷ over_first f d first ≡ code)
+taken (some it) f d first code same = (it, refl, same_some same)
+taken none f d first code same = absurd (none-ne-some code same)
+
+pub float_operations_are_sound : (sets : Bool) (op : FloatOp) (f : Float) (d first : Vreg) (src : Xm)
+    → Sound sets (plain_op (Op.FloatArith op f d first src)) (float_operation_words op f d first src)
+float_operations_are_sound _ _ _ _ _ (Xm.Mem _) = refused
+float_operations_are_sound sets op f d first (Xm.Xmm src) = record {
+  does = λ host image here next code same site readable writable low core cpu after well shown ran.
+      let (ours, given_so) = guarded (is_ours d.n && is_ours first.n && is_ours src.n) _ code same in
+      let small = all_ours d.n first.n src.n ours in
+      let (word, is_word, is) = taken (float_word op f first.n src.n) f d.n first.n code given_so in
+      let end : next ≡ here + 4 + 4 * length (over_first f d.n first.n) = omega only (site.ends_at, ap length is) in
+      let is_after = sym (same_some (sym (computes op f d first src (record core { perm = permissions image (plain readable writable) }) next) ∙ ran)) in
+      operates {core = core} op f first.n src.n here cpu (small.1, small.2)
+        (record { is_at = shown.rip; stands_for = stands shown; flags = (refl, refl, refl, refl, refl) })
+        (omega only (site.is_aligned, site.is_low, end)) word is_word
+        (subst (HasWords image here) (sym is) site.has_words)
+        λ mid is_mid low more.
+          finishes f d.n first.n _ (small.0, small.1) (here + 4) mid is_mid low
+            (omega only (site.is_aligned, site.is_low, end)) more
+            λ later done. arrives (rw is_after (ends_well (λ _. refl) site core _ cpu later refl shown (record {
+              is_at = done.is_at ∙ sym end;
+              stands_for = record { gpr = done.stands_for.gpr; vec = done.stands_for.vec; same_bytes = done.stands_for.same_bytes };
+              flags = done.flags;
+            })));
+  fits = λ code same.
+      let (ours, given_so) = guarded (is_ours d.n && is_ours first.n && is_ours src.n) _ code same in
+      let small = all_ours d.n first.n src.n ours in
+      let (word, is_word, is) = taken (float_word op f first.n src.n) f d.n first.n code given_so in
+      subst AreWords is
+        (and_word (float_word_fits op f first.n src.n word (small.1, small.2) is_word) (over_first_fits f d.n first.n (small.0, small.1)));
 }
