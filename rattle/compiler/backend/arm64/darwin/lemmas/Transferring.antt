@@ -12,7 +12,8 @@ from Arm64.Richer use decode_richer
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.arm64_darwin.specs.Chip use
-    Calls, Leaves, Quiet, Reads, add_symbol, darwin_chip, error_symbol, gets_number, gets_place
+    Calls, Leaves, Quiet, Reads, Silent, add_symbol, adds_zero, asks_error, darwin_chip, detaches,
+    detaches_itself, error_symbol, gets_number, gets_place, gets_self, place_of, tells_id, tells_self
 from Rattle.arm64_darwin.specs.LastError use error_number, error_place, linux_number, told
 from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
 use Rattle.arm64_darwin.specs.Lemmas.Entering
@@ -286,11 +287,14 @@ mod _ {quiet : Quiet} {interface : Interface}
       -- The step of a call that shows nothing, which isn't one of the program's code.
       quietly : {rights : Rights} {before after : Cpu Registers}
           → build.host.image.bytes before.registers.pc ≡ none
+          → (which : Silent) × (before.registers.pc ≡ place_of quiet which) × ¬ (which ≡ tells_id)
           → (darwin_chip quiet).Step build.host.image rights before after
           → Calls quiet before.registers after.registers × (after.bytes ≡ before.bytes)
-      quietly outside (inl (_, next, _)) =
+      quietly outside _ (inl (_, next, _)) =
           absurd (no_function quiet build.host.image next.has_word outside)
-      quietly _ (inr (_, calls, same)) = (calls, same)
+      quietly _ _ (inr (inl (_, calls, same))) = (calls, same)
+      quietly _ (which, at, isnt) (inr (inr (_, writes))) =
+          absurd (isnt (darwin_finds.among which tells_id (sym at ∙ writes.is_there)))
 
       finds_place : {before after : Registers}
           → Calls quiet before after
@@ -298,7 +302,11 @@ mod _ {quiet : Quiet} {interface : Interface}
           → Leaves before after × (after.x 0 ≡ before.x error_place)
       finds_place (gets_place _ leaves is) _ = (leaves, is)
       finds_place (gets_number is_add _ _ _) is_error =
-          absurd (darwin_finds.are_two (sym is_error ∙ is_add))
+          absurd (cc only (darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))
+      finds_place (gets_self is_self _ _ _) is_error =
+          absurd (cc only (darwin_finds.among asks_error tells_self (sym is_error ∙ is_self)))
+      finds_place (detaches is_detach _) is_error =
+          absurd (cc only (darwin_finds.among asks_error detaches_itself (sym is_error ∙ is_detach)))
 
       finds_number : {before after : Registers}
           → Calls quiet before after
@@ -306,7 +314,11 @@ mod _ {quiet : Quiet} {interface : Interface}
           → Leaves before after × (after.x 0 % 2 ^ 32 ≡ before.x error_number)
       finds_number (gets_number _ _ leaves is) _ = (leaves, is)
       finds_number (gets_place is_error _ _) is_add =
-          absurd (darwin_finds.are_two (sym is_error ∙ is_add))
+          absurd (cc only (darwin_finds.among asks_error adds_zero (sym is_error ∙ is_add)))
+      finds_number (gets_self is_self _ _ _) is_add =
+          absurd (cc only (darwin_finds.among adds_zero tells_self (sym is_add ∙ is_self)))
+      finds_number (detaches is_detach _) is_add =
+          absurd (cc only (darwin_finds.among adds_zero detaches_itself (sym is_add ∙ is_detach)))
 
       -- What C keeps, from the call to the word after it.
       goes_on_at :
@@ -360,9 +372,10 @@ mod _ {quiet : Quiet} {interface : Interface}
               (omega only is_aligned) (omega only is_low) refl knows λ _ there. arrives there)
             λ before there.
               let outside : build.host.image.bytes before.registers.pc ≡ none =
-                rw there.at darwin_finds.no_error in
-              runs_one (inr (tt, outside, (rw there.has_sp has_room, inl there.at))) λ after step.
-                let (calls, same_ram) = quietly {rights = plain readable writable} outside step in
+                rw there.at (darwin_finds.outside asks_error) in
+              runs_one (inr (inl (tt, outside, inl (rw there.has_sp has_room, inl there.at)))) λ after step.
+                let (calls, same_ram) = quietly {rights = plain readable writable} outside
+                    (asks_error, there.at, λ never. absurd (cc only never)) step in
                 let (leaves, is_place) = finds_place calls there.at in
                 let back =
                   goes_on_at 22 number place omega there refl (omega only tt) there.has.1 leaves
@@ -394,13 +407,14 @@ mod _ {quiet : Quiet} {interface : Interface}
                         at_call λ _ there. arrives there)
                   λ asking asks.
                     let outside : build.host.image.bytes asking.registers.pc ≡ none =
-                      rw asks.at darwin_finds.no_add in
+                      rw asks.at (darwin_finds.outside adds_zero) in
                     let reads : Reads asking.registers =
                       (omega only asks.has.1.0, asks.has.1.1.0 ∙ sym asks.has.1.1.1.1.0) in
-                    runs_one (inr (tt, outside, (rw asks.has_sp has_room, inr (asks.at, reads))))
+                    runs_one (inr (inl (tt, outside, inl (rw asks.has_sp has_room, inr (asks.at, reads)))))
                       λ last step.
                         let (calls, same_ram) =
-                          quietly {rights = plain readable writable} outside step in
+                          quietly {rights = plain readable writable} outside
+                            (adds_zero, asks.at, λ never. absurd (cc only never)) step in
                         let (leaves, is_number) = finds_number calls asks.at in
                         let known = asks.has.1.1.1 in
                         let back =
