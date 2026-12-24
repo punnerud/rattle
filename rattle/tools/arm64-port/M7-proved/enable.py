@@ -27,10 +27,12 @@ rattle_library(
 """
 
 # The encoders of Quick and O3 take their words from arm64/performs, and what O3 refuses goes to Quick.
+# The compiler's own crate tells the assembler of `--far-calls`.
 NEEDS = {
     "codegen/quick": "//compiler/backend/arm64/performs:arm64_performs",
     "codegen/optimizing/emit": "//compiler/backend/arm64/performs:arm64_performs",
     "build": "//compiler/backend/codegen/quick:flat",
+    "../cli/rattle": "//compiler/backend/x86/assembler",
 }
 
 
