@@ -105,7 +105,7 @@ what they give the compiler (`parts.py`), so it doesn't matter why a module is m
 | Crate | Checked | Left out | Why |
 | --- | --- | --- | --- |
 | `refinement/linux` (`linux`) | 36 of 149 modules, and only `contracts` | All about an x86 process: 97 of the 113 are in `lemmas/Follows/` | They need `x86_processor` |
-| `runtime/theory` (`runtime_theory`) | 41 of 71 modules | What Linux's routines and start do on x86: `Built`, `Linux`, `Asking`, `Claiming`, `Locking`, `Memory/`, `Messages`, `Prepare`, `Report`, `Routines` with `Calling` and `Regions`, `Simple`, `Slots`, `Spawn`, `Startup`, `Theorem`, `Threads`, `Vdso/` | They need `x86_processor` or `assembler_theory`, or `lemmas/Bridge`, which `over/`'s `Follows` doesn't fit |
+| `runtime/theory` (`runtime_theory`) | 42 of 72 modules | What Linux's routines and start do on x86: `Built`, `Linux`, `Asking`, `Claiming`, `Locking`, `Memory/`, `Messages`, `Prepare`, `Report`, `Routines` with `Calling` and `Regions`, `Simple`, `Slots`, `Spawn`, `Startup`, `Theorem`, `Threads`, `Vdso/` | They need `x86_processor` or `assembler_theory`, or `lemmas/Bridge`, which `over/`'s `Follows` doesn't fit |
 | `codegen/common/linking` (`x64_linking`) | 27 of 29 modules | `lemmas/Theorem` and `lemmas/Stubs` | The theorem about x86's Linux, and an x86 stub |
 | `x86/assembler` (`assembler`) | 31 of 32 modules | `lemmas/Stubs`: code that was given the linker's stubs does what it did before | Not used by the port: see below |
 | `codegen` | 138 of 139 modules | `specs/Lemmas/AnyClaim`: a claim that is verified of a program's MIR also holds of the built file | Not used by the port: see below. So it is not shown for ARM64 |
@@ -366,7 +366,7 @@ compiler's:
   `check.sh` proves it. The library is proved for both.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
-  `codegen/common/linking` that name x86's crates, and those that need them: [30 of 71 and 2 of 29](#what-is-left-out). A
+  `codegen/common/linking` that name x86's crates, and those that need them: [30 of 72 and 2 of 29](#what-is-left-out). A
   theorem that needed one would be refused. The rest of the two crates is checked here as the original has it.
 - **That a linker's stub leads to its function (M7.7, open).** `Reaches` in `over/` says nothing of where a stub goes, and
   the original's for x86-64 does (`HasStub`). No proof here needs it yet: `linked_implements` is about images without

@@ -296,15 +296,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
     and so are those of the baseline code generator, the runtime and programs that call C. The object format's
     theorem is accepted too. [What writes Mach-O files](../compiler/backend/macho/README.md) is a crate of its own,
-    and **it has no theorem yet**: four of its modules are proved by themselves, and 42 functions aren't. An unproved function has no
-    bounds check at run time, so the test that links damaged objects doesn't show that the linker is memory-safe. The theorems of the command line's two crates, `cli` and `rattle`, are accepted too, but rely on the Mach-O crate's promise never to panic. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline uses the same linker, object format and runtime. For it, [`macho_image`](../compiler/backend/macho/image/README.md) writes
+    and its theorem is accepted: its functions meet their contracts, so no input file makes one panic or reach outside its memory. The theorems of
+    `cli` and `rattle` rely on that. It doesn't say that the file holds the program, which is only compared with Apple's `ld`. The compilers released before this had an unproved writer. The contracts of all 210 crates of the compiler are accepted. The proved ARM64 baseline uses the same linker, object format and runtime. Of the theory about how the runtime is loaded and run, `runtime_theory`, 42 of 72 modules are checked for ARM64. [The other 30](../compiler/backend/arm64/README.md#what-is-left-out) are about x86 and Linux's start and routines, and its main theorem is one of them. For the baseline, [`macho_image`](../compiler/backend/macho/image/README.md) writes
     signed executables from the linker's layout, with a proof of what the file holds. The compiler doesn't use that writer yet.
     The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
     For the release of 2026-12-23 the 13 main x86-64 theorems, those of the 8 crates below them that the port changed, and ARM64's were checked from nothing, with the compiler's `typing` step after each. 175 more crates with a theorem, which the port hasn't changed but for the list of targets, weren't run again, nor were the 96 in test folders.
     **The first full check on GitHub** passed on 2026-12-24, from nothing: [865 steps in 17 jobs](https://github.com/punnerud/rattle-mpe/actions/runs/51455722352), of commit 30df9766d.
     It accepted the ARM64 theorems of 22 crates for the proved baseline and the x86-64 theorems of the 13 main crates, with the contracts they need and the `typing` step after each.
     It refused 17 wrong variants of the ARM64 baseline and six errors in the model of ARM64. It doesn't cover what the compiler itself writes for ARM64, nor the compiler that we ship.
-    For ARM64, `assembler` (31 of 32 modules) and `x64_linking` (14 of 28) are accepted in part. `macho` has no theorem. The x86-64 theorems of the other crates weren't run.
+    For ARM64, `assembler` (31 of 32 modules) and `x64_linking` (14 of 28) are accepted in part. `macho` had no theorem at that commit. The x86-64 theorems of the other crates weren't run.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
