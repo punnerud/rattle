@@ -344,18 +344,23 @@ WRONG = [
          "if_adds op own = elim op [ AluOp.Cmp ↦ own | AluOp.Add ↦ own | _ ↦ none ]"),
         (form("Operands"), "    if_compares op (fetched (operand_log wide) place (cond (is_ours n.n)",
          "    if_adds op (fetched (operand_log wide) place (cond (is_ours n.n)"),
+        (lemma("Operands"), "Memory use allowed, can_read, load_bytes", "Memory use allowed, can_read, can_write, load_bytes"),
         (lemma("Operands"), "    test_judges : (wide : Bool)",
          "    adds_judge : (wide : Bool)\n"
          "        → Fetching (plain_op (Op.AluTo AluOp.Add (own_width wide) (Rm.Mem place) n)) (own_width wide) place\n"
          "          (judges wide AluOp.Cmp loaded (kept n.n))\n"
          "    adds_judge true = record {\n"
          "      runs = λ next core after. by_test (allowed can_read core.perm 8 (address core.gpr place))\n"
-         "        (λ may. rw may λ ran. (refl, sym (same_some ran)))\n"
+         "        (λ may. by_test (allowed can_write core.perm 8 (address core.gpr place))\n"
+         "          (λ writes. rw (may, writes) λ ran. (refl, sym (same_some ran)))\n"
+         "          λ writes_not. rw (may, writes_not) λ never. absurd (cc only never))\n"
          "        λ may_not. rw may_not λ never. absurd (cc only never);\n"
          "    }\n"
          "    adds_judge false = record {\n"
          "      runs = λ next core after. by_test (allowed can_read core.perm 4 (address core.gpr place))\n"
-         "        (λ may. rw may λ ran. (refl, sym (same_some ran)))\n"
+         "        (λ may. by_test (allowed can_write core.perm 4 (address core.gpr place))\n"
+         "          (λ writes. rw (may, writes) λ ran. (refl, sym (same_some ran)))\n"
+         "          λ writes_not. rw (may, writes_not) λ never. absurd (cc only never))\n"
          "        λ may_not. rw may_not λ never. absurd (cc only never);\n"
          "    }\n"
          "\n"
@@ -1316,11 +1321,8 @@ WRONG = [
     ("a mask of signs folds by fifteen places", MASKS, [(form("Masks"), "0xAA503A10", "0xAA503E10"),
         (lemma("Masks"), "0xAA503A10 ≡ some (folded 16 14)", "0xAA503E10 ≡ some (folded 16 15)"),
         (lemma("Masks"), "goes (folded 16 14)", "goes (folded 16 15)"),
-        (lemma("Masks"), "abbrev folds : ℕ → ℕ",
-         "abbrev folds_low : ℕ → ℕ\n"
-         "folds_low word = down 28 (down 15 (down 7 word))\n"
-         "\n"
-         "abbrev folds : ℕ → ℕ"), (lemma("Masks"), "folds (tops % 2 ^ 128 % 2 ^ 64)", "folds_low (tops % 2 ^ 128 % 2 ^ 64)")], None,
+        # In what the lemmas say of a folded byte too, so that this is what fails.
+        (lemma("Masks"), "down 28 (down 14 (down 7 word))", "down 28 (down 15 (down 7 word))")], None,
         "arm64_performs contracts"),
     ("a mask of signs takes each byte's second bit", MASKS, [(form("Masks"), "0x6F090410 + n * 32", "0x6F0A0410 + n * 32"),
         (lemma("Masks"), "0x6F090410 + n * 32", "0x6F0A0410 + n * 32"), (lemma("Masks"), "Richer.shift_right 0 7 16", "Richer.shift_right 0 6 16"),
