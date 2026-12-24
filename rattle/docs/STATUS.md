@@ -96,8 +96,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   Stack exhaustion remains possible.
   A [proved ARM64 baseline](../compiler/backend/arm64/README.md), adapted from
   [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover what our
-  baseline generator's specification asks for: such code does on ARM64 what its MIR says, with ARM64's own rules for the
-  order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. The
+  baseline generator's specification asks for: such code does on ARM64 what its MIR says, as one thread sees it. ARM64's
+  own rules for the order of memory between threads are assumed there, not proved (M7.4). That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. The
   compiler now writes its code with the encoder that they cover, and each routine of the runtime is proved to be made of words that the
   model has a meaning for. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
   image of less than 2 GiB. **It isn't a proved program yet**: what the runtime's routines do isn't proved (M7.6).
@@ -118,6 +118,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         The proofs refused 32 wrong versions of the code and 6 of the processor model, a Mac refused 27 of the model, and 8 controls
         were accepted. GitHub shows that run as failed, for two faults in our lists and none in a proof: the second checker lacked
         two rows, and the plan lacked 21 of the versions that the Mac refused.
+        **Only 14 of the 32 refusals show that the version is wrong**, as the proofs are now, and 12 in that run: 9 at the changed function's
+        contract, 4 at a claim and 1 at what the word means. The other 18 show nothing, most of them because a lemma still spells the old
+        word. The refusals of the 6 processor models haven't been read by this rule yet. We found that on 24 December, after the box was
+        ticked, from the same versions' texts on an M1, and are rewriting the 18.
+        **Two of the rewritten ones are accepted, so these theorems don't catch them**: a plain load (`LDUR`) in the place of an atomic one
+        (`LDAR`), and a barrier that runs when a compare-exchange succeeds instead of when it fails. We expect the same of a missing barrier
+        there and of a plain store for `STLR`. For one thread they give the same values, and one thread is all that these theorems are about.
+        The code has the right instructions. That they are needed is for M7.4 to prove, and until then a mistake there would get past the proof.
       - **AnTT's second checker**, which has no elaborator, then read those proofs again with two kernels: 42 theorems, and none of
         them rests on an axiom. GitHub's [run 51534220886](https://github.com/punnerud/rattle-mpe/actions/runs/51534220886) on
         `50a023d8d` accepted all the proofs and stopped at two rows of our list, since M7.1 had changed what `runtime` and `hosted`
