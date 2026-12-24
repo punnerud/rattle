@@ -1,0 +1,498 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- No word of an instruction that the baseline's assembler writes may write X18 to X29. It is about each instruction's own
+-- words. A distance that stands among them as data, the last word of a far reference and of a table's entry, isn't an
+-- instruction and isn't claimed.
+
+from Arm64.Decode use Instr, decode, fmov_to_d, ldur_q, cnt_8b, addv_8b
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use
+    number-lt, is_to_xmm, is_count_by_byte, is_limit_move, is_wide_load, is_wide_load_there
+from Rattle.arm64_leaving.specs.High use IsLow, is_apart, leaves_high
+from Rattle.arm64_leaving.specs.Lemmas.High use IsFine, is_low
+from Rattle.assembler.specs.Encoding use
+    access_words, ordered_words, address_words, is_near_base, is_near_wide, place_word, wide_access, wide_place,
+    wide_word, alu_words, atomic_word, last_bit, condition_code, double_bit, limit_word, constant_words, part_word,
+    short_sum, sum_words, extension_word, inverted_code, memory_word, number, relative_words, near_words, last_word,
+    sign_extended, source_words, three_registers, move_word, words_of, xmm_number, size_code, float_words,
+    small_word, top_word, shift_opcode, next_word, distance_words, jump_word, push_word, pop_word, return_word,
+    low_bits, call_opcode, branch_opcode
+from Rattle.assembler.specs.Instructions use
+    Adc, Add, Address, Alu, AluOp, And, Bits16, Bits32, Bits64, Bits8, Call, CallIndirect, Cmov, Cmp,
+    Condition, Equal, FarCall, FarJump, FarJumpIf, Imm, Imul, Instruction, Jump, JumpIf, JumpIndirect, Lea, Load, LoadAcquire, LoadAddress, Mem,
+    Mov, MovAbs, Or, Reg, Register, Relative, Ret, Sar, Sbb, Shift, Shl, Shr, SignExtend, Source, Store, StoreRelease,
+    Div, Popcnt, Float, FloatOp, FloatToFloat, FloatToInt, IntToFloat, MulAdd, Precision, TiesEven, TowardNegative, TowardPositive,
+    TowardZero, Ucomis,
+    ClearHighHalves, Locked, LockedOp, Pause, Sub, Syscall, Ud2, Width, Xor, ZeroExtend, Bits, Cqo, Double, EqualWide, FromXmm, Idiv, LeaWide, LoadWide,
+    Lzcnt, Mul, Rorx, Set, ShiftImm, SignsWide, Single, SpreadWide, StoreWide, ToXmm, Tzcnt, Xmm, Xmm0
+from native.Bool use eqb, leb, ltb
+from RattleLemmas.Tests use if◌then◌else◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- A word that decodes to no instruction, or to one that leaves X18 to X29 as they were.
+abbrev pub Leaves : ℕ → Type 0
+Leaves word = IsFine (decode word)
+
+abbrev pub AllLeave : List ℕ → Type 0
+AllLeave [] = Unit
+AllLeave (word ∷ rest) = Leaves word × AllLeave rest
+
+both : {first rest : List ℕ} → AllLeave first → AllLeave rest → AllLeave (first ++ rest)
+both {first = []} _ rest = rest
+both {first = _ ∷ first} one rest = (one.0, both {first = first} one.1 rest)
+
+-- ## By the rule on a word's bits
+
+small : (r : ℕ) → r < 18 → is_apart r ≡ true
+small r is = grind_qf only is
+
+large : (r : ℕ) → 30 ≤ r → is_apart r ≡ true
+large r is = grind_qf only is
+
+-- A word of no load or store of a register. `op` has what is fixed of it, and the rest of the word is below bit 22.
+plain_at : (word op : ℕ)
+    → (op ≤ word) × (op % 4194304 + (word - op) < 4194304)
+    → is_apart (word / 2 ^ 0 % 2 ^ 5) ≡ true
+    → eqb (op / 134217728 % 8) 7 && eqb (op / 16777216 % 4) 0 ≡ false
+    → eqb (op / 134217728 % 8) 5 && eqb (op / 33554432 % 2) 0 ≡ false
+    → eqb (op / 4194304 % 256) 35 ≡ false
+    → Leaves word
+plain_at word op within d not_single not_pair not_casal = is_low word (record {
+  target = λ _. d;
+  base = λ kind shape _ _. absurd (grind_qf only (within, kind, shape, not_single));
+  pair_base = λ kind mode _. absurd (grind_qf only (within, kind, mode, not_pair));
+  second = λ kind mode. absurd (grind_qf only (within, kind, mode, not_pair));
+  exchanged = λ is. absurd (grind_qf only (within, is, not_casal));
+})
+
+plain : (word op : ℕ)
+    → (op ≤ word) × (op % 4194304 + (word - op) < 4194304)
+    → word / 2 ^ 0 % 2 ^ 5 < 18
+    → eqb (op / 134217728 % 8) 7 && eqb (op / 16777216 % 4) 0 ≡ false
+    → eqb (op / 134217728 % 8) 5 && eqb (op / 33554432 % 2) 0 ≡ false
+    → eqb (op / 4194304 % 256) 35 ≡ false
+    → Leaves word
+plain word op within d one two three = plain_at word op within (small (word / 2 ^ 0 % 2 ^ 5) d) one two three
+
+-- `B` and `BL`, which have a distance where the others have a register.
+branches : (word : ℕ)
+    → word / 67108864 % 32 ≡ 5
+    → Leaves word
+branches word is = is_low word (record {
+  target = λ other. absurd (grind_qf only (is, other));
+  base = λ other _ _ _. absurd (omega only (is, other));
+  pair_base = λ other _ _. absurd (omega only (is, other));
+  second = λ other _. absurd (omega only (is, other));
+  exchanged = λ other. absurd (omega only (is, other));
+})
+
+-- A load or store of one register, whose base is by the rule as well.
+single : (word : ℕ)
+    → word / 134217728 % 8 ≡ 7
+    → word / 2 ^ 0 % 2 ^ 5 < 18
+    → word / 2 ^ 5 % 2 ^ 5 < 18
+    → Leaves word
+single word kind d n = is_low word (record {
+  target = λ _. small (word / 2 ^ 0 % 2 ^ 5) d;
+  base = λ _ _ _ _. small (word / 2 ^ 5 % 2 ^ 5) n;
+  pair_base = λ other _ _. absurd (omega only (kind, other));
+  second = λ other _. absurd (omega only (kind, other));
+  exchanged = λ is. absurd (omega only (kind, is));
+})
+
+-- `CASAL`, which writes the register in bits 16 to 20.
+exchange : (word : ℕ)
+    → word / 134217728 % 8 ≡ 1
+    → word / 2 ^ 0 % 2 ^ 5 < 18
+    → word / 2 ^ 16 % 2 ^ 5 < 18
+    → Leaves word
+exchange word kind d own = is_low word (record {
+  target = λ _. small (word / 2 ^ 0 % 2 ^ 5) d;
+  base = λ other _ _ _. absurd (omega only (kind, other));
+  pair_base = λ other _ _. absurd (omega only (kind, other));
+  second = λ other _. absurd (omega only (kind, other));
+  exchanged = λ _. small (word / 2 ^ 16 % 2 ^ 5) own;
+})
+
+-- ## By what a word is decoded as
+
+decoded : (word : ℕ) (i : Instr) → decode word ≡ some i → leaves_high i ≡ true → Leaves word
+decoded word i is fine = subst IsFine (sym is) (IsFine.leaves fine)
+
+-- ## Numbers
+
+xmm-lt : (x : Xmm) → xmm_number x < 8
+xmm-lt Xmm.Xmm0 = omega
+xmm-lt _ = omega
+
+size-lt : (w : Width) → size_code w < 4
+size-lt Width.Bits8 = omega
+size-lt _ = omega
+
+bit-lt : (w : Width) → last_bit w < 64
+bit-lt Width.Bits8 = omega
+bit-lt _ = omega
+
+inverted-lt : (c : Condition) → inverted_code c < 14
+inverted-lt Condition.Equal = omega
+inverted-lt _ = omega
+
+condition-lt : (c : Condition) → condition_code c < 14
+condition-lt Condition.Equal = omega
+condition-lt _ = omega
+
+-- ## Words that several instructions have
+
+register : (opcode d n m : ℕ)
+    → (d < 32) × (n < 32) × (m < 32)
+    → d < 18
+    → opcode % 4194304 + m * 65536 + n * 32 + d < 4194304
+    → eqb (opcode / 134217728 % 8) 7 && eqb (opcode / 16777216 % 4) 0 ≡ false
+    → eqb (opcode / 134217728 % 8) 5 && eqb (opcode / 33554432 % 2) 0 ≡ false
+    → eqb (opcode / 4194304 % 256) 35 ≡ false
+    → opcode % 32 ≡ 0
+    → Leaves (three_registers opcode d n m)
+register opcode d n m numbers below within one two three whole =
+    let same : three_registers opcode d n m / 2 ^ 0 % 2 ^ 5 ≡ d = omega only (numbers, whole) in
+    plain (three_registers opcode d n m) opcode (omega only (numbers, within)) (rw same below) one two three
+
+register31 : (opcode n m : ℕ)
+    → (n < 32) × (m < 32)
+    → opcode % 4194304 + m * 65536 + n * 32 + 31 < 4194304
+    → eqb (opcode / 134217728 % 8) 7 && eqb (opcode / 16777216 % 4) 0 ≡ false
+    → eqb (opcode / 134217728 % 8) 5 && eqb (opcode / 33554432 % 2) 0 ≡ false
+    → eqb (opcode / 4194304 % 256) 35 ≡ false
+    → opcode % 32 ≡ 0
+    → Leaves (three_registers opcode 31 n m)
+register31 opcode n m numbers within one two three whole =
+    let same : three_registers opcode 31 n m / 2 ^ 0 % 2 ^ 5 ≡ 31 = omega only (numbers, whole) in
+    plain_at (three_registers opcode 31 n m) opcode (omega only (numbers, within))
+      (large (three_registers opcode 31 n m / 2 ^ 0 % 2 ^ 5) (omega only same)) one two three
+
+part : (opcode d n place : ℕ)
+    → d < 18
+    → eqb ((opcode + place * 2097152) / 134217728 % 8) 7 && eqb ((opcode + place * 2097152) / 16777216 % 4) 0 ≡ false
+    → eqb ((opcode + place * 2097152) / 134217728 % 8) 5 && eqb ((opcode + place * 2097152) / 33554432 % 2) 0 ≡ false
+    → eqb ((opcode + place * 2097152) / 4194304 % 256) 35 ≡ false
+    → (opcode + place * 2097152) % 4194304 + 2097152 ≤ 4194304
+    → opcode % 32 ≡ 0
+    → Leaves (part_word opcode d n place)
+part opcode d n place is one two three room whole =
+    plain (part_word opcode d n place) (opcode + place * 2097152) (omega only (is, room))
+      (omega only (is, whole)) one two three
+
+constants : (d n : ℕ) → d < 18 → AllLeave (constant_words d n)
+constants d n is =
+    by_size (ltb n (2 ^ 16)) (ltb n (2 ^ 32)) (leb (2 ^ 64 - 2 ^ 16) n) (leb (2 ^ 64 - 2 ^ 32) n)
+  where
+    by_size : (a b c e : Bool)
+        → AllLeave (
+          cond a [ part_word 0xD2800000 d n 0 ] (
+            cond b [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1 ] (
+              cond c [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0 ] (
+                cond e [ part_word 0x92800000 d (2 ^ 64 - 1 - n) 0, part_word 0xF2800000 d n 1 ]
+                  [ part_word 0xD2800000 d n 0, part_word 0xF2800000 d n 1, part_word 0xF2800000 d n 2,
+                    part_word 0xF2800000 d n 3 ]))))
+    by_size true _ _ _ = (part 0xD2800000 d n 0 is refl refl refl omega refl, tt)
+    by_size false true _ _ = (part 0xD2800000 d n 0 is refl refl refl omega refl, (part 0xF2800000 d n 1 is refl refl refl omega refl, tt))
+    by_size false false true _ = (part 0x92800000 d (2 ^ 64 - 1 - n) 0 is refl refl refl omega refl, tt)
+    by_size false false false true =
+        (part 0x92800000 d (2 ^ 64 - 1 - n) 0 is refl refl refl omega refl, (part 0xF2800000 d n 1 is refl refl refl omega refl, tt))
+    by_size false false false false =
+        (part 0xD2800000 d n 0 is refl refl refl omega refl, (part 0xF2800000 d n 1 is refl refl refl omega refl, (part 0xF2800000 d n 2 is refl refl refl omega refl, (part 0xF2800000 d n 3 is refl refl refl omega refl, tt))))
+
+sums : (d base n : ℕ) → (d < 18) × (base < 18) → AllLeave (sum_words d base n)
+sums d base n is = by_size (ltb n 4096) (ltb (2 ^ 64 - 4096) n) refl refl
+  where
+    by_size : (a b : Bool)
+        → ltb n 4096 ≡ a
+        → ltb (2 ^ 64 - 4096) n ≡ b
+        → AllLeave (
+          cond a [ short_sum 0x91000000 d base n ] (
+            cond b [ short_sum 0xD1000000 d base (2 ^ 64 - n) ]
+              (constant_words 16 n ++ [ three_registers 0x8B000000 d base 16 ])))
+    by_size true _ fits _ =
+        (plain (short_sum 0x91000000 d base n) 0x91000000 (grind_qf only (fits, is))
+          (grind_qf only (fits, is)) refl refl refl, tt)
+    by_size false true _ fits =
+        (plain (short_sum 0xD1000000 d base (2 ^ 64 - n)) 0xD1000000 (grind_qf only (fits, is))
+          (grind_qf only (fits, is)) refl refl refl, tt)
+    by_size false false _ _ =
+        both (constants 16 n omega)
+          (register 0x8B000000 d base 16 (omega only is) is.0 (omega only is) refl refl refl refl, tt)
+
+memory : (opcode : ℕ) (w : Width) (t : ℕ) (a : Address)
+    → t < 18
+    → opcode ≡ 0x38400000 ⊎ opcode ≡ 0x38000000
+    → Leaves (memory_word opcode w t a)
+memory opcode w t a is which =
+    single (memory_word opcode w t a) (grind_qf only (is, which, size-lt w, number-lt a.base))
+      (grind_qf only (is, which, size-lt w, number-lt a.base))
+      (grind_qf only (is, which, size-lt w, number-lt a.base))
+
+place : (opcode : ℕ) (w : Width) (t : ℕ)
+    → t < 18
+    → opcode ≡ 0x38400000 ⊎ opcode ≡ 0x38000000
+    → Leaves (place_word opcode w t)
+place opcode w t is which =
+    single (place_word opcode w t) (grind_qf only (is, which, size-lt w))
+      (grind_qf only (is, which, size-lt w))
+      (grind_qf only (is, which, size-lt w))
+
+-- `LDAR` and `STLR`.
+ordered : (word : ℕ)
+    → word / 134217728 % 8 ≡ 1
+    → word / 2097152 % 512 < 71
+    → word / 2 ^ 0 % 2 ^ 5 < 18
+    → Leaves word
+ordered word kind low d = is_low word (record {
+  target = λ _. small (word / 2 ^ 0 % 2 ^ 5) d;
+  base = λ other _ _ _. absurd (omega only (kind, other));
+  pair_base = λ other _ _. absurd (omega only (kind, other));
+  second = λ other _. absurd (omega only (kind, other));
+  exchanged = λ is. absurd (omega only (low, is));
+})
+
+addresses : (a : Address) → AllLeave (address_words a)
+addresses a = sums 16 (number a.base) (sign_extended a.offset) (omega only (number-lt a.base))
+
+ordered_accesses : (opcode : ℕ) (w : Width) (t : ℕ) (a : Address)
+    → t < 18
+    → opcode ≡ 0x08DFFC00 ⊎ opcode ≡ 0x089FFC00
+    → AllLeave (ordered_words opcode w t a)
+ordered_accesses opcode w t a is which =
+    both (addresses a)
+      (ordered (place_word opcode w t) (grind_qf only (is, which, size-lt w))
+        (grind_qf only (is, which, size-lt w)) (grind_qf only (is, which, size-lt w)), tt)
+
+accesses : (opcode : ℕ) (w : Width) (t : ℕ) (a : Address)
+    → t < 18
+    → opcode ≡ 0x38400000 ⊎ opcode ≡ 0x38000000
+    → AllLeave (access_words opcode w t a)
+accesses opcode w t a is which = by_near (is_near_base a)
+  where
+    by_near : (b : Bool)
+        → AllLeave (cond b [ memory_word opcode w t a ] (address_words a ++ [ place_word opcode w t ]))
+    by_near true = (memory opcode w t a is which, tt)
+    by_near false = both (addresses a) (place opcode w t is which, tt)
+
+-- `LDR` and `STR` of V16 and V17.
+wide_low_accesses : (opcode : ℕ) (a : Address)
+    → opcode ≡ 0x3CC00000 ⊎ opcode ≡ 0x3C800000
+    → AllLeave (wide_access opcode 16 17 a)
+wide_low_accesses opcode a which = by_near (is_near_wide a)
+  where
+    one : (t ahead : ℕ) → t < 18 → Leaves (wide_word opcode t ahead a)
+    one t ahead is =
+        single (wide_word opcode t ahead a) (grind_qf only (is, which, number-lt a.base))
+          (grind_qf only (is, which, number-lt a.base))
+          (grind_qf only (is, which, number-lt a.base))
+
+    there : (t ahead : ℕ) → (t < 18) × (ahead < 17) → Leaves (wide_place opcode t ahead)
+    there t ahead is =
+        single (wide_place opcode t ahead) (grind_qf only (is, which))
+          (grind_qf only (is, which))
+          (grind_qf only (is, which))
+
+    by_near : (b : Bool)
+        → AllLeave (
+          cond b [ wide_word opcode 16 0 a, wide_word opcode 17 16 a ]
+            (address_words a ++ [ wide_place opcode 16 0, wide_place opcode 17 16 ]))
+    by_near true = (one 16 0 omega, (one 17 16 omega, tt))
+    by_near false = both (addresses a) (there 16 0 omega, (there 17 16 omega, tt))
+
+-- `LDR` of V18 and V19, which the rule on bits takes for X18 and X19.
+wide_high_loads : (a : Address) → AllLeave (wide_access 0x3CC00000 18 19 a)
+wide_high_loads a = by_near (is_near_wide a)
+  where
+    one : (t ahead : ℕ) → t < 32 → Leaves (wide_word 0x3CC00000 t ahead a)
+    one t ahead is = decoded _ _ (is_wide_load t ahead a is) refl
+
+    by_near : (b : Bool)
+        → AllLeave (
+          cond b [ wide_word 0x3CC00000 18 0 a, wide_word 0x3CC00000 19 16 a ]
+            (address_words a ++ [ wide_place 0x3CC00000 18 0, wide_place 0x3CC00000 19 16 ]))
+    by_near true = (one 18 0 omega, (one 19 16 omega, tt))
+    by_near false =
+        both (addresses a)
+          (decoded _ _ (is_wide_load_there 18 omega).0 refl, (decoded _ _ (is_wide_load_there 19 omega).1 refl, tt))
+
+sources : (from : Source) → AllLeave (source_words from)
+sources (Reg r) = (register 0xAA000000 17 31 (number r) (omega only (number-lt r)) omega (omega only (number-lt r)) refl refl refl refl, tt)
+sources (Mem a) = accesses 0x38400000 Bits64 17 a omega (inl refl)
+sources (Imm n) = constants 17 (sign_extended n) omega
+
+fixed : (word : ℕ)
+    → word / 2 ^ 0 % 2 ^ 5 < 18
+    → eqb (word / 134217728 % 8) 7 && eqb (word / 16777216 % 4) 0 ≡ false
+    → eqb (word / 134217728 % 8) 5 && eqb (word / 33554432 % 2) 0 ≡ false
+    → eqb (word / 4194304 % 256) 35 ≡ false
+    → Leaves word
+fixed word d one two three = plain word word (omega) d one two three
+
+
+-- A word with 31, the zero register, where the others have what they write.
+fixed31 : (word : ℕ)
+    → word / 2 ^ 0 % 2 ^ 5 ≡ 31
+    → eqb (word / 134217728 % 8) 7 && eqb (word / 16777216 % 4) 0 ≡ false
+    → eqb (word / 134217728 % 8) 5 && eqb (word / 33554432 % 2) 0 ≡ false
+    → eqb (word / 4194304 % 256) 35 ≡ false
+    → Leaves word
+fixed31 word d one two three =
+    plain_at word word (omega) (large (word / 2 ^ 0 % 2 ^ 5) (omega only d)) one two three
+
+-- ## The instructions
+
+alu : (op : AluOp) (r : Register) → AllLeave (alu_words op (number r))
+alu Add r = (register 0xAB000000 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (fixed31 0xD500401F omega refl refl refl, tt))
+alu Sub r = (register 0xEB000000 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)
+alu Cmp r = (register31 0xEB000000 (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)
+alu And r = (register 0xEA000000 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)
+alu Or r = (register 0xAA000000 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (register31 0xEA000000 (number r) (number r) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt))
+alu Xor r = (register 0xCA000000 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)
+alu Adc r = (fixed31 0xD500401F omega refl refl refl, (register 0xBA000000 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (fixed31 0xD500401F omega refl refl refl, tt)))
+alu Sbb r = (register 0xFA000000 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)
+
+floats : (op : FloatOp) (p : Precision) (x y : ℕ) → (x < 8) × (y < 8)
+    → AllLeave (float_words op (double_bit p) x y)
+floats FloatOp.Add Single x y is = (register (0x1E202800 + 0) x x y (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats FloatOp.Add Double x y is = (register (0x1E202800 + 0x400000) x x y (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats FloatOp.Sub Single x y is = (register (0x1E203800 + 0) x x y (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats FloatOp.Sub Double x y is = (register (0x1E203800 + 0x400000) x x y (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats FloatOp.Mul Single x y is = (register (0x1E200800 + 0) x x y (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats FloatOp.Mul Double x y is = (register (0x1E200800 + 0x400000) x x y (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats FloatOp.Div Single x y is = (register (0x1E201800 + 0) x x y (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats FloatOp.Div Double x y is = (register (0x1E201800 + 0x400000) x x y (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats FloatOp.Sqrt Single x y is = (register (0x1E21C000 + 0) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats FloatOp.Sqrt Double x y is = (register (0x1E21C000 + 0x400000) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats (FloatOp.Round TiesEven) Single x y is = (register (0x1E244000 + 0) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats (FloatOp.Round TiesEven) Double x y is = (register (0x1E244000 + 0x400000) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats (FloatOp.Round TowardNegative) Single x y is = (register (0x1E254000 + 0) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats (FloatOp.Round TowardNegative) Double x y is = (register (0x1E254000 + 0x400000) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats (FloatOp.Round TowardPositive) Single x y is = (register (0x1E24C000 + 0) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats (FloatOp.Round TowardPositive) Double x y is = (register (0x1E24C000 + 0x400000) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats (FloatOp.Round TowardZero) Single x y is = (register (0x1E25C000 + 0) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+floats (FloatOp.Round TowardZero) Double x y is = (register (0x1E25C000 + 0x400000) x y 0 (omega only (is)) (omega only (is)) (omega only (is)) refl refl refl refl, tt)
+
+small_count : (count : ℕ) → Leaves (small_word count)
+small_count count = part 0xD2800000 17 count 0 omega refl refl refl omega refl
+
+next : (words : ℕ) → words < 8 → Leaves (next_word words)
+next words is =
+    plain (next_word words) 0x10000010 (omega only is) (omega only is) refl refl refl
+
+pushes : Leaves push_word
+pushes = single push_word omega omega omega
+
+pops : Leaves pop_word
+pops = single pop_word omega omega omega
+
+adds : (d : ℕ) → d < 18 → Leaves (three_registers 0x8B000000 d 16 17)
+adds d is = register 0x8B000000 d 16 17 (omega only is) is (omega only is) refl refl refl refl
+
+distances : (d : ℕ) → d < 18 → AllLeave (distance_words d)
+distances d is = (fixed 0x98000071 omega refl refl refl, (adds d is, tt))
+
+-- What the far jumps have before their distance.
+jumping : AllLeave (next_word 5 ∷ distance_words 16 ++ [ jump_word ])
+jumping = (next 5 omega, both {first = distance_words 16} {rest = [ jump_word ]} (distances 16 omega) (fixed jump_word omega refl refl refl, tt))
+
+-- What of an instruction's words is an instruction. A far reference and a jump to a label that isn't known end with a
+-- distance, which the code loads.
+abbrev pub code_of : Instruction → List ℕ
+code_of (Relative Jump distance) = [ last_word Jump distance ]
+code_of (Relative (JumpIf c) distance) = near_words (JumpIf c) ++ [ last_word (JumpIf c) distance ]
+code_of (Relative Call distance) = [ last_word Call distance ]
+code_of (Relative op _) = near_words op
+code_of i = words_of i
+
+pub baseline_leaves_high : (i : Instruction) → AllLeave (code_of i)
+baseline_leaves_high (Mov r (Reg from)) = (register 0xAA000000 (number r) 31 (number from) (omega only (number-lt r, number-lt from)) (omega only (number-lt r, number-lt from)) (omega only (number-lt r, number-lt from)) refl refl refl refl, tt)
+baseline_leaves_high (Mov r (Mem a)) = accesses 0x38400000 Bits64 (number r) a (omega only (number-lt r)) (inl refl)
+baseline_leaves_high (Mov r (Imm n)) = constants (number r) (sign_extended n) (omega only (number-lt r))
+baseline_leaves_high (MovAbs r n) = constants (number r) n (omega only (number-lt r))
+baseline_leaves_high (Lea r a) = sums (number r) (number a.base) (sign_extended a.offset) (omega only (number-lt r, number-lt a.base))
+baseline_leaves_high (LeaWide r n) =
+    sums (number r) (number r) (if ltb n (2 ^ 31) then n else n + (2 ^ 64 - 2 ^ 32))
+      (omega only (number-lt r))
+baseline_leaves_high (Load r w a) = accesses 0x38400000 w (number r) a (omega only (number-lt r)) (inl refl)
+baseline_leaves_high (Store w a r) = accesses 0x38000000 w (number r) a (omega only (number-lt r)) (inr refl)
+baseline_leaves_high (LoadAcquire r w a) = ordered_accesses 0x08DFFC00 w (number r) a (omega only (number-lt r)) (inl refl)
+baseline_leaves_high (StoreRelease w a r) = ordered_accesses 0x089FFC00 w (number r) a (omega only (number-lt r)) (inr refl)
+baseline_leaves_high (ZeroExtend r w) = (plain (extension_word 0xD3400000 w (number r)) 0xD3400000 (grind_qf only (number-lt r, bit-lt w))
+      (grind_qf only (number-lt r, bit-lt w)) refl refl refl, tt)
+baseline_leaves_high (SignExtend r w) = (plain (extension_word 0x93400000 w (number r)) 0x93400000 (grind_qf only (number-lt r, bit-lt w))
+      (grind_qf only (number-lt r, bit-lt w)) refl refl refl, tt)
+baseline_leaves_high (Alu op r from) = both (sources from) (alu op r)
+baseline_leaves_high (Imul r from) = both (sources from) (register 0x9B007C00 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)
+baseline_leaves_high (Shift Shl r) = (register 0x9AC02000 (number r) (number r) 1 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)
+baseline_leaves_high (Shift Shr r) = (register 0x9AC02400 (number r) (number r) 1 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)
+baseline_leaves_high (Shift Sar r) = (register 0x9AC02800 (number r) (number r) 1 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)
+baseline_leaves_high (Cmov c r from) = (plain _ 0x9A800000 (grind_qf only (number-lt r, number-lt from, condition-lt c))
+      (grind_qf only (number-lt r, number-lt from, condition-lt c)) refl refl refl, tt)
+baseline_leaves_high (Relative Jump distance) = (branches _ (omega only), tt)
+baseline_leaves_high (Relative (JumpIf c) distance) = (plain (0x54000040 + inverted_code c) 0x54000040 (omega only (inverted-lt c))
+      (omega only (inverted-lt c)) refl refl refl, (branches _ (omega only), tt))
+baseline_leaves_high (Relative Call distance) = (branches _ (omega only), tt)
+baseline_leaves_high (Relative FarJump _) = jumping
+baseline_leaves_high (Relative (FarJumpIf c) _) =
+    (plain (0x540000C0 + inverted_code c) 0x540000C0 (omega only (inverted-lt c))
+      (omega only (inverted-lt c)) refl refl refl, jumping)
+baseline_leaves_high (Relative FarCall _) =
+    (next 6 omega, (fixed 0x98000091 omega refl refl refl, (adds 17 omega, (pushes, (fixed 0xD63F0220 omega refl refl refl, tt)))))
+baseline_leaves_high (Relative (LoadAddress r) _) =
+    (next 5 omega, both {first = distance_words (number r)} {rest = [ 0x14000002 ]} (distances (number r) (omega only (number-lt r))) (branches _ omega, tt))
+baseline_leaves_high (ShiftImm Shl r count) = (small_count count, (register 0x9AC02000 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt))
+baseline_leaves_high (ShiftImm Shr r count) = (small_count count, (register 0x9AC02400 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt))
+baseline_leaves_high (ShiftImm Sar r count) = (small_count count, (register 0x9AC02800 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt))
+baseline_leaves_high (Rorx r count) = (small_count count, (register 0x9AC02C00 (number r) (number r) 17 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt))
+baseline_leaves_high (Set c r) = (plain _ 0x9A800400 (grind_qf only (inverted-lt c)) (grind_qf only (inverted-lt c)) refl refl refl, (register 0xB3401C00 (number r) 17 0 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt))
+baseline_leaves_high Cqo = (small_count 63, (register 0x9AC02800 2 0 17 omega omega omega refl refl refl refl, tt))
+baseline_leaves_high (Mul r) = (register 0x9BC07C00 17 0 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (register 0x9B007C00 0 0 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (register 0xAA000000 2 31 17 omega omega omega refl refl refl refl, tt)))
+baseline_leaves_high (Idiv r) = (register 0x9AC00C00 17 0 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (register 0x9B008000 2 17 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (register 0xAA000000 0 31 17 omega omega omega refl refl refl refl, tt)))
+baseline_leaves_high (Bits Lzcnt r from) = (register 0xDAC01000 (number r) (number from) 0 (omega only (number-lt r, number-lt from)) (omega only (number-lt r, number-lt from)) (omega only (number-lt r, number-lt from)) refl refl refl refl, tt)
+baseline_leaves_high (Bits Tzcnt r from) = (register 0xDAC00000 17 (number from) 0 (omega only (number-lt r, number-lt from)) (omega only (number-lt r, number-lt from)) (omega only (number-lt r, number-lt from)) refl refl refl refl, (register 0xDAC01000 (number r) 17 0 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt))
+baseline_leaves_high (ToXmm x r) = (register 0x9E670000 (xmm_number x) (number r) 0 (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) refl refl refl refl, tt)
+baseline_leaves_high (FromXmm Single r x) = (register 0x1E260000 (number r) (xmm_number x) 0 (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) refl refl refl refl, tt)
+baseline_leaves_high (FromXmm Double r x) = (register 0x9E660000 (number r) (xmm_number x) 0 (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) refl refl refl refl, tt)
+baseline_leaves_high (LoadWide a) = wide_low_accesses 0x3CC00000 a (inl refl)
+baseline_leaves_high (StoreWide a) = wide_low_accesses 0x3C800000 a (inr refl)
+baseline_leaves_high (EqualWide a) = both (wide_high_loads a)
+      (register 0x6EE08C00 16 16 18 omega omega omega refl refl refl refl, (register 0x6EE08C00 17 17 19 omega omega omega refl refl refl refl, tt))
+baseline_leaves_high (SignsWide r) = (part 0xD2800000 (number r) 0 0 (omega only (number-lt r)) refl refl refl omega refl, (register 0x4E183C00 16 17 0 omega omega omega refl refl refl refl, (register 0x93C0FC00 (number r) (number r) 16 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (register 0x4E083C00 16 17 0 omega omega omega refl refl refl refl, (register 0x93C0FC00 (number r) (number r) 16 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (register 0x4E183C00 16 16 0 omega omega omega refl refl refl refl, (register 0x93C0FC00 (number r) (number r) 16 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (register 0x4E083C00 16 16 0 omega omega omega refl refl refl refl, (register 0x93C0FC00 (number r) (number r) 16 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt)))))))))
+baseline_leaves_high (SpreadWide x) = (register 0x4E080400 16 (xmm_number x) 0 (omega only (xmm-lt x)) (omega only (xmm-lt x)) (omega only (xmm-lt x)) refl refl refl refl, (register 0x4E080400 17 (xmm_number x) 0 (omega only (xmm-lt x)) (omega only (xmm-lt x)) (omega only (xmm-lt x)) refl refl refl refl, tt))
+baseline_leaves_high ClearHighHalves = (fixed31 0xD503201F omega refl refl refl, tt)
+baseline_leaves_high Pause = (fixed31 0xD503203F omega refl refl refl, tt)
+baseline_leaves_high (Locked LockedOp.Swap w a r) = both (addresses a)
+      (single (atomic_word 0x38E08000 w (number r) (number r)) (grind_qf only (number-lt r, size-lt w))
+        (grind_qf only (number-lt r, size-lt w)) (grind_qf only (number-lt r, size-lt w)), tt)
+baseline_leaves_high (Locked LockedOp.Add w a r) = both (addresses a)
+      (single (atomic_word 0x38E00000 w (number r) (number r)) (grind_qf only (number-lt r, size-lt w))
+        (grind_qf only (number-lt r, size-lt w)) (grind_qf only (number-lt r, size-lt w)), tt)
+baseline_leaves_high (Locked LockedOp.CompareSwap w a r) = both (addresses a)
+      (plain (0xD3400011 + last_bit w * 2 ^ 10) 0xD3400011 (grind_qf only (bit-lt w)) (grind_qf only (bit-lt w)) refl refl refl, (exchange (atomic_word 0x08E0FC00 w 0 (number r)) (grind_qf only (number-lt r, size-lt w)) (grind_qf only (number-lt r, size-lt w)) (grind_qf only (number-lt r, size-lt w)), (fixed31 0xD50339BF omega refl refl refl, (register31 0xEB000000 0 17 omega omega refl refl refl refl, tt))))
+baseline_leaves_high (Float op p x y) = floats op p (xmm_number x) (xmm_number y) (omega only (xmm-lt x, xmm-lt y))
+baseline_leaves_high (MulAdd Single sum x y) = (plain _ (0x1F000000 + 0) (grind_qf only (xmm-lt sum, xmm-lt x, xmm-lt y))
+      (grind_qf only (xmm-lt sum, xmm-lt x, xmm-lt y)) refl refl refl, tt)
+baseline_leaves_high (Ucomis Single x y) = (register (0x1E202000 + 0) 0 (xmm_number x) (xmm_number y) (omega only (xmm-lt x, xmm-lt y)) (omega only (xmm-lt x, xmm-lt y)) (omega only (xmm-lt x, xmm-lt y)) refl refl refl refl, (fixed 0xD53B4210 omega refl refl refl, (fixed 0xD2BA0011 omega refl refl refl, (register 0x9A804000 16 31 16 omega omega omega refl refl refl refl, (register 0x9A806000 16 17 16 omega omega omega refl refl refl refl, (fixed 0xD51B4210 omega refl refl refl, tt))))))
+baseline_leaves_high (IntToFloat Single x r) = (register (0x9E220000 + 0) (xmm_number x) (number r) 0 (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) refl refl refl refl, tt)
+baseline_leaves_high (FloatToInt Single r x) = (fixed 0xD53B4211 omega refl refl refl, (register (0x9E380000 + 0) (number r) (xmm_number x) 0 (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) refl refl refl refl, (fixed (limit_word Single) omega refl refl refl, (decoded _ _ is_limit_move refl, (register (0x1E202000 + 0) 0 (xmm_number x) 20 (omega only (xmm-lt x)) (omega only (xmm-lt x)) (omega only (xmm-lt x)) refl refl refl refl, (fixed 0xD2F00010 omega refl refl refl, (register 0x9A802000 (number r) 16 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (fixed 0xD51B4211 omega refl refl refl, tt))))))))
+baseline_leaves_high (MulAdd Double sum x y) = (plain _ (0x1F000000 + 0x400000) (grind_qf only (xmm-lt sum, xmm-lt x, xmm-lt y))
+      (grind_qf only (xmm-lt sum, xmm-lt x, xmm-lt y)) refl refl refl, tt)
+baseline_leaves_high (Ucomis Double x y) = (register (0x1E202000 + 0x400000) 0 (xmm_number x) (xmm_number y) (omega only (xmm-lt x, xmm-lt y)) (omega only (xmm-lt x, xmm-lt y)) (omega only (xmm-lt x, xmm-lt y)) refl refl refl refl, (fixed 0xD53B4210 omega refl refl refl, (fixed 0xD2BA0011 omega refl refl refl, (register 0x9A804000 16 31 16 omega omega omega refl refl refl refl, (register 0x9A806000 16 17 16 omega omega omega refl refl refl refl, (fixed 0xD51B4210 omega refl refl refl, tt))))))
+baseline_leaves_high (IntToFloat Double x r) = (register (0x9E220000 + 0x400000) (xmm_number x) (number r) 0 (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) refl refl refl refl, tt)
+baseline_leaves_high (FloatToInt Double r x) = (fixed 0xD53B4211 omega refl refl refl, (register (0x9E380000 + 0x400000) (number r) (xmm_number x) 0 (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) (omega only (number-lt r, xmm-lt x)) refl refl refl refl, (fixed (limit_word Double) omega refl refl refl, (decoded _ _ is_limit_move refl, (register (0x1E202000 + 0x400000) 0 (xmm_number x) 20 (omega only (xmm-lt x)) (omega only (xmm-lt x)) (omega only (xmm-lt x)) refl refl refl refl, (fixed 0xD2F00010 omega refl refl refl, (register 0x9A802000 (number r) 16 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (fixed 0xD51B4211 omega refl refl refl, tt))))))))
+baseline_leaves_high (FloatToFloat Single x y) = (register 0x1E624000 (xmm_number x) (xmm_number y) 0 (omega only (xmm-lt x, xmm-lt y)) (omega only (xmm-lt x, xmm-lt y)) (omega only (xmm-lt x, xmm-lt y)) refl refl refl refl, tt)
+baseline_leaves_high (FloatToFloat Double x y) = (register 0x1E22C000 (xmm_number x) (xmm_number y) 0 (omega only (xmm-lt x, xmm-lt y)) (omega only (xmm-lt x, xmm-lt y)) (omega only (xmm-lt x, xmm-lt y)) refl refl refl refl, tt)
+baseline_leaves_high (Div r) = (fixed 0xB50000A2 omega refl refl refl, (register 0x9AC00800 16 0 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (register 0x9B008000 2 16 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (fixed 0xAA1003E0 omega refl refl refl, (branches 0x1400000B omega, (register 0xAA000000 17 31 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (fixed 0xD2800810 omega refl refl refl, (fixed 0xBA000000 omega refl refl refl, (fixed 0xBA020042 omega refl refl refl, (fixed 0xFA513042 omega refl refl refl, (fixed 0x54000043 omega refl refl refl, (fixed 0xCB110042 omega refl refl refl, (fixed 0xD1000610 omega refl refl refl, (fixed 0xB5FFFF50 omega refl refl refl, (fixed 0xBA000000 omega refl refl refl, tt)))))))))))))))
+baseline_leaves_high (Bits Popcnt r from) = (decoded _ _ (is_to_xmm 18 (number from) (omega only (number-lt from))) refl, (decoded _ _ is_count_by_byte.0 refl, (decoded _ _ is_count_by_byte.1 refl, (register 0x9E660000 (number r) 18 0 (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, tt))))
+baseline_leaves_high (CallIndirect r) = (register 0xAA000000 17 31 (number r) (omega only (number-lt r)) (omega only (number-lt r)) (omega only (number-lt r)) refl refl refl refl, (next 3 omega, (pushes, (fixed 0xD63F0220 omega refl refl refl, tt))))
+baseline_leaves_high (JumpIndirect r) = (plain (0xD61F0000 + number r * 2 ^ 5) 0xD61F0000 (omega only (number-lt r))
+      (omega only (number-lt r)) refl refl refl, tt)
+baseline_leaves_high Ret = (pops, (fixed 0xD65F0200 omega refl refl refl, tt))
+baseline_leaves_high Syscall = (fixed 0xD63F0380 omega refl refl refl, tt)
+baseline_leaves_high Ud2 = (fixed 0 omega refl refl refl, tt)
