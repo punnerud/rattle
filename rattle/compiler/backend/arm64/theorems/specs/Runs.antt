@@ -13,47 +13,84 @@
 
 from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.arm64_loading.specs.Image use Image
-from Rattle.arm64_loading.specs.Lemmas.Mapping use is_space, mapped, space_in
+from Rattle.arm64_loading.specs.Mapping use AllLand, PointersFit, mapped_with, space_in
 from Rattle.arm64_loading.specs.Started use CanStart, Started
 from Rattle.arm64_processor.specs.Chip use arm64_chip
-from Rattle.arm64_theorems.specs.Lemmas.Linking use arm64_host
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.base.specs.Text use Bytes
 from Rattle.limits.specs.TheConstants use MAX_OFFSET
 from Rattle.link.specs.Link use definitions_of, image_size
 from Rattle.link.specs.Loading use file_of
 from Rattle.object.specs.Object use Object
-from Rattle.runtime_theory.specs.Lemmas.Memory.Loaded use ram_of
-from Rattle.x64_linking.specs.Lemmas.Tables use setting_at
+from Rattle.runtime_theory.specs.Items use items
+from Rattle.runtime_theory.specs.Loaded use ram_of
+from Rattle.runtime_theory.specs.Mapped use Mapped
+from Rattle.table_linking.specs.Chosen use recipe_for
+from Rattle.table_linking.specs.Loaded use executable_of
+from Rattle.x64_linking.specs.Growing use cache_growth
 from Rattle.x64_linking.specs.Objects use Choices, FitsBackend, HoldsCode
+from Rattle.x64_linking.specs.Tables use linking_for, loaded_for, setting_at
 from Rattle.x64_refinement.specs.Linking use abi_of
 use RattleBehavior.Behavior
 from RattleFunction.Function use Implements
 from RattleInstances.Program use Instances
 from RattleLanguage.Syntax use FunctionId
+from RattleTables.Encoding use IsLinked
+from RattleTables.Executable use Executable
+from RattleTables.Recipe use Recipe
+from RattleTables.Table use Item
 from RattleThreads.Build use Region
 from X86User.Linux.Execve.Loaded use
     Launch, ProcessImage, ProcessImage-Valid, ProcessImage-machine, WellFormed
 from X86User.Linux.State use Boot
 from std.List use List
-from std.Path use refl, ◌≡◌
+from std.Path use ◌≡◌
+
+-- The tables are linked, and each item has the recipe that `recipes` gives it. `IsLinked` alone says nothing of the recipe
+-- of an item that has none in the file. How the tables may grow depends on every item's recipe, so all of them are fixed
+-- here.
+pub record AreLinked (executable : Executable) (recipes : Item → Recipe) : Type 0 where
+  pub is_linked : IsLinked executable
+  pub are_recipes : (item : Item) → is_linked.recipe_of item ≡ recipes item
 
 mod _ (source : Behavior.Source) (choices : Choices) {objects : List Object}
     (holds : HoldsCode source.program choices (definitions_of objects)) (fits : FitsBackend source)
     (can : CanStart objects) (region : Region) where
-  -- Every function's code does what its MIR does, wherever the image is.
-  abbrev pub AllImplement : Image objects → Type 1
-  AllImplement image =
-      (ram : ℕ → ℕ) (started : Started can image ram) (id : FunctionId)
-      → let copies = choices.tables.copies in
-        let at = mapped can image copies in
+  mod _ (image : Image objects) (ram : ℕ → ℕ) where
+    abbrev pub mapped_by : PointersFit objects → AllLand image → Mapped
+    mapped_by pointers_fit all_land = mapped_with can image pointers_fit all_land choices.tables.copies
+
+    -- Three facts of the program as it was linked. The statement names no proof of them.
+    pub record IsSound : Type 0 where
+      pub pointers_fit : PointersFit objects
+      pub all_land : AllLand image
+      pub are_linked :
+          let mapped = mapped_by pointers_fit all_land in
+          AreLinked
+            (record (executable_of
+              (loaded_for source choices mapped (space_in can image ram))
+              choices.tables
+              (items mapped)) { copies = mapped.instances })
+            (recipe_for choices.tables holds.tables)
+
+    -- With any proof of them the function's code does what its MIR does.
+    abbrev pub ImplementsWith : IsSound → FunctionId → Type 1
+    ImplementsWith sound id =
+        let mapped = mapped_by sound.pointers_fit sound.all_land in
         let space = space_in can image ram in
-        let is_there = is_space can image ram started copies in
         Implements
           (processor_of arm64_chip (
             abi_of arm64_chip
-              (arm64_host source choices at space is_there holds fits refl region).linking))
-          (setting_at source choices at space region) id
+              (linking_for source choices mapped space (cache_growth sound.are_linked.is_linked))))
+          (setting_at source choices mapped space region) id
+
+  -- Every function's code does what its MIR does, wherever the image is.
+  abbrev pub AllImplement : Image objects → Type 1
+  AllImplement image =
+      (ram : ℕ → ℕ)
+      → Started can image ram
+      → IsSound image ram
+        × ((sound : IsSound image ram) (id : FunctionId) → ImplementsWith image ram sound id)
 
   abbrev pub WheneverLoaded : Bytes → Type 1
   WheneverLoaded bytes =
