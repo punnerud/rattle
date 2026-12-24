@@ -30,7 +30,7 @@ use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleFunction.Operations use wake_count
-from RattleFunction.Processor use Cpu, Image, Routine
+from RattleFunction.Processor use Cpu, Image, Rights, Routine
 from RattleInstances.Behavior use Source
 from RattleIntegers.Integer use pos, ℤ
 from RattleLanguage.Bytes use Range
@@ -67,6 +67,21 @@ keeps_stack_too (gets_number _ _ leaves _) = leaves.stack
 keeps_stack_too (gets_self _ leaves _ _) = leaves.stack
 keeps_stack_too (detaches _ leaves) = leaves.stack
 
+-- So no step of a thread's own changes SP.
+pub step_keeps_sp :
+    {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)} {image : Image}
+    → NeverWrites image
+    → (rights : Rights) (before after : Cpu Registers)
+    → (processor_of (darwin_chip quiet) abi).Step image rights before after
+    → after.registers.sp ≡ before.registers.sp
+step_keeps_sp never _ before _ step = elim step [
+  | inl (i, next, same) ↦
+      ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
+      ∙ keeps_sp i (machine_of before) (never _ _ i next.is_aligned next.has_word next.means)
+  | inr (inl (_, called, _)) ↦ keeps_stack_too called
+  | inr (inr (_, writes)) ↦ writes.leaves.stack
+]
+
 -- Whatever a thread promises of its SP alone, it keeps.
 pub keeps_of_sp :
     {quiet : Quiet} (Ok : (sp : ℕ) → Type 0) {abi : Running.Abi (darwin_chip quiet)}
@@ -77,16 +92,9 @@ pub keeps_of_sp :
         → after.sp ≡ before.sp)
     → ((parent child : Registers) → host.kernel.Forks parent child → Ok child.sp)
     → Keeps (processor_of (darwin_chip quiet) abi) (λ registers. Ok registers.sp) host
-keeps_of_sp Ok host never keeps_stack new_stack = record {
+keeps_of_sp Ok {abi = abi} host never keeps_stack new_stack = record {
   steps = λ rights before after _ step good.
-      let is_same : after.registers.sp ≡ before.registers.sp = elim step [
-        | inl (i, next, same) ↦
-            ap (λ (cpu : Cpu Registers). cpu.registers.sp) same
-            ∙ keeps_sp i (machine_of before) (never _ _ i next.is_aligned next.has_word next.means)
-        | inr (inl (_, called, _)) ↦ keeps_stack_too called
-        | inr (inr (_, writes)) ↦ writes.leaves.stack
-      ] in
-      subst⁻¹ Ok is_same good;
+      subst⁻¹ Ok (step_keeps_sp {abi = abi} never rights before after step) good;
   comes_back = λ before after result _ resumes good.
       subst⁻¹ Ok (keeps_stack before after result resumes) good;
   starts = λ parent child _ forks _. new_stack parent child forks;

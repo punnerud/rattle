@@ -2,11 +2,12 @@
 
 -- A program as the original's theorem about threads takes one, on macOS. `Serving.antt` has its routines.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Freed use freed_on_darwin
 from Rattle.arm64_darwin.specs.Lemmas.Kept use IsLinkedBut
+from Rattle.arm64_darwin.specs.Lemmas.Spawning use asked_or, mapped_size
 from Rattle.arm64_darwin.specs.Lemmas.Start use words_there
 from Rattle.arm64_darwin.specs.Lemmas.Unmapping use freed_is_inside
 from Rattle.arm64_darwin.specs.MachO use Name
@@ -48,7 +49,7 @@ from RattleFunction.Operations use IsRoutine
 from RattleFunction.Processor use Image, Processor, Routine
 from RattleInstances.Declaring use declaring
 from RattleInstances.Proofs.Calls.Trees use may_perform
-from RattleLanguage.Bytes use Range, in_range
+from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use bind, find
 from RattleLanguage.Syntax use Function
 from RattleLanguage.Value use Value
@@ -59,13 +60,13 @@ from RattleLinux.Proofs use
 from RattleLinux.SystemCalls use linux_calls, same_name
 from RattleLists.Cases use by_test
 from RattleMemory.Memory use Memory
-from RattleThreads.Build use Build, IsRegion, Region
+from RattleThreads.Build use Build, IsRegion, Region, guarded_by
 from RattleThreads.Kernel use Kernel
 from RattleThreads.Loaded use IsLaidOut, IsLoaded
 from RattleThreads.Machine use Host, code_bytes as code_in
 from RattleThreads.Start use no_pages
 from native.List use get_or, length
-from std.Bool use false, true
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none-ne-some, some, some-injective
@@ -211,6 +212,19 @@ region_is_allowed : (config : RuntimeConfig) (default least asked : ℕ)
 region_is_allowed _ _ _ _ covers fits =
     ((omega, omega), grind_qf only (covers, fits), λ is_huge. grind_qf only (covers, fits, is_huge))
 
+-- The same on macOS for a program that spawns: a region is whole pages of 16 KiB, and one more page is closed below it.
+macos_region_is_allowed : (config : RuntimeConfig) (default locals asked : ℕ)
+    → locals + 36919 ≤ config.thread_overhead
+    → (default ≤ config.stack_size) × (config.stack_size ≤ 2 ^ 46) × (locals ≤ 2 ^ 45)
+    → let size = mapped_size (asked_or default asked) locals - 16384 in
+      ((size % 4096 ≡ 0) × locals + 4128 ≤ size)
+      × bytes_for (16384 + size) ≤ thread_size config asked
+      × (bytes_for (16384 + size) ≡ 0 → bytes_for (asked + config.thread_overhead) ≡ 0)
+macos_region_is_allowed _ _ _ zero covers fits =
+    ((omega, omega), grind_qf only (covers, fits), λ is_huge. grind_qf only (covers, fits, is_huge))
+macos_region_is_allowed _ _ _ (suc _) covers fits =
+    ((omega, omega), grind_qf only (covers, fits), λ is_huge. grind_qf only (covers, fits, is_huge))
+
 -- No row of the table looks at what the trace has. The original's proof of it is in its part about Linux.
 abbrev IgnoresTrace : SystemCall → Type 0
 IgnoresTrace row = (a b : List Event) (it : Exchange) → row.allows a it ≡ row.allows b it
@@ -278,15 +292,27 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
     guard_is_pages = refl;
   }
 
-  mod _ (kernel : Kernel processor) where
+  -- `spawns` says whether the program is linked with `spawn`. Without it, there are no regions but the first thread's.
+  mod _ (kernel : Kernel processor) (spawns : Bool) where
     abbrev pub build : Build processor
     build =
         let it = build_of mapped space symbol_for kernel source in
         record it {
-          host = record it.host { freed = freed_on_darwin; freed_is_inside = freed_is_inside };
+          host = record it.host {
+            freed = freed_on_darwin;
+            freed_is_inside = freed_is_inside;
+            handed = cond spawns 3 0;
+            guard = cond spawns 16384 0;
+            guard_is_pages = elim spawns as (λ b. cond b 16384 0 % 4096 ≡ 0) [ true ↦ refl | false ↦ refl ];
+          };
+          region_size = λ asked.
+              cond spawns
+                (mapped_size (asked_or space.stack_size asked) (locals_size (linked_of mapped)) - 16384)
+                (it.region_size asked);
         }
 
-    -- `build` differs from the shared one in what unmapping frees, and none of the facts below is about that.
+    -- `build` differs from the shared one in what unmapping frees and in the regions of new threads, and none of the
+    -- facts below is about those.
     abbrev shared : Build processor
     shared = build_of mapped space symbol_for kernel source
 
@@ -328,13 +354,18 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
       main_locals_are_zero = it.main_locals_are_zero;
     }
 
-    -- The least that a thread's region is, which no thread but the first has.
+    -- The least that a thread's region is.
     abbrev pub least : ℕ
     least = locals_size (linked_of mapped) + reserved_stack source.program + 16
 
+    -- What a thread takes besides its stack, at most.
+    abbrev pub overhead : ℕ
+    overhead =
+        cond spawns (locals_size (linked_of mapped) + 36919) ((least + 4095) / 4096 * 4096)
+
     -- All that the theorem about threads asks for but the routines, whatever its threads promise.
     pub is_linked : (Good : processor.Registers → Type 0)
-        → (least + 4095) / 4096 * 4096 ≤ source.config.thread_overhead
+        → overhead ≤ source.config.thread_overhead
         → (space.stack_size ≤ source.config.stack_size)
           × (source.config.stack_size ≤ 2 ^ 46)
           × (least ≤ 2 ^ 45)
@@ -342,8 +373,26 @@ mod _ (quiet : Quiet) (source : Behavior.Source) (mapped : Mapped) (space : Spac
     is_linked _ covers sizes_fit = record {
       implements = λ region _. compiled.implements space is_space region;
       is_laid_out = laid_out_too (is_laid_out mapped space symbol_for kernel source is_space);
-      region_fits =
-          λ asked. region_is_allowed source.config space.stack_size least asked covers sizes_fit;
+      region_fits = λ asked.
+          let locals = locals_size (linked_of mapped) in
+          elim spawns
+            as (λ b.
+              cond b (locals + 36919) ((least + 4095) / 4096 * 4096) ≤ source.config.thread_overhead
+              → let usual = region_size_for space.stack_size least asked in
+                let size = cond b (mapped_size (asked_or space.stack_size asked) locals - 16384) usual in
+                let whole = (guarded_by build (cond b 16384 0) (range 0 size)).size in
+                ((size % 4096 ≡ 0) × least ≤ size)
+                × bytes_for whole ≤ thread_size source.config asked
+                × (bytes_for whole ≡ 0 → bytes_for (asked + source.config.thread_overhead) ≡ 0)) [
+              | true ↦ λ covers.
+                let ((is_whole, has_room), is_covered, is_huge) =
+                  macos_region_is_allowed source.config space.stack_size locals asked covers
+                    (sizes_fit.0, sizes_fit.1, omega only sizes_fit) in
+                ((is_whole, omega only has_room), is_covered, is_huge)
+              | false ↦ λ covers.
+                region_is_allowed source.config space.stack_size least asked covers sizes_fit
+            ]
+            covers;
       is_x86 = compiled.is_for_x86;
       same_calls = λ _. rw compiled.has_calls;
       ignores_refusals =

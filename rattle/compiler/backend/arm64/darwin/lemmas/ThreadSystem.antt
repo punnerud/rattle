@@ -1,0 +1,244 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A kernel that is as `IsDarwin` and `HasThreads` say, both at once, for any image that has no code at libSystem's
+-- addresses. It is the one of `System.antt` with the functions that only threads need. `ThreadExample` has threads that
+-- start, wait, wake and map with it, so neither `Forks` nor `Resumes` is empty.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Chip use
+    Silent, adds_zero, asks_error, darwin_chip, detaches_itself, quiet_of, silent_symbol, tells_id,
+    tells_self
+from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct, AreOutside, darwin_kernel, is_darwin
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use
+    Call, IsDarwin, MayCall, Returns, argument, gives_way, maps_pages, symbol_of, unmaps_pages
+from Rattle.arm64_darwin.specs.Threads use
+    Begins, ComesBack, Created, HasRoom, HasThreads, close_symbol, create_symbol, exit_symbol,
+    from_close, from_map, from_unmap, from_wait, from_wake, from_yield, wait_symbol, wake_symbol
+from Rattle.arm64_theory.specs.Chip use HasWord
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+use RattleDarwin.Mprotect
+use RattleDarwin.PthreadCreate
+use RattleDarwin.UlockWait
+use RattleDarwin.UlockWake
+from RattleFunction.Processor use Image
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use find, only_if
+from RattleLists.Cases use by_test
+from RattleThreads.Kernel use
+    Kernel, Service, closes, ends_thread, starts_thread, waits, wakes
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What only threads call, beside `Call`.
+pub data ThreadCall : Type 0 where
+  sleeps_there wakes_there creates closes_pages ends : ThreadCall
+
+abbrev pub thread_symbol : ThreadCall → Name
+thread_symbol sleeps_there = wait_symbol
+thread_symbol wakes_there = wake_symbol
+thread_symbol creates = create_symbol
+thread_symbol closes_pages = close_symbol
+thread_symbol ends = exit_symbol
+
+abbrev pub thread_calls : List ThreadCall
+thread_calls = [ sleeps_there, wakes_there, creates, closes_pages, ends ]
+
+abbrev pub thread_service : ThreadCall → (x : ℕ → ℕ) → Option Service
+thread_service sleeps_there x =
+    only_if (UlockWait.asks (x 0) (x 2) (x 4))
+      (waits (x 1) (x 2) (only_if (UlockWait.has_timeout (x 3)) (range 0 0)))
+thread_service wakes_there x =
+    cond (UlockWake.asks UlockWake.wakes_one (x 0) (x 2)) (some (wakes (x 1) (some 1)))
+      (only_if (UlockWake.asks UlockWake.wakes_all (x 0) (x 2)) (wakes (x 1) none))
+thread_service creates x = only_if (PthreadCreate.asks (x 0) (x 1) (x 2)) starts_thread
+thread_service closes_pages x =
+    only_if (Mprotect.asks (x 0) (x 1) (x 2)) (closes (range (x 0) (x 1)))
+thread_service ends _ = some ends_thread
+
+-- `dyld` finds each of these somewhere else too, and not in the program.
+pub record ThreadsAreDistinct (address_of : Name → ℕ) (image : Image) : Type 0 where
+  pub among : (a b : ThreadCall)
+      → address_of (thread_symbol a) ≡ address_of (thread_symbol b)
+      → a ≡ b
+  pub no_call : (one : ThreadCall) (call : Call)
+      → ¬ (address_of (thread_symbol one) ≡ address_of (symbol_of call))
+  pub no_silent : (one : ThreadCall) (which : Silent)
+      → ¬ (address_of (thread_symbol one) ≡ address_of (silent_symbol which))
+  pub outside : (one : ThreadCall) → in_range image.code (address_of (thread_symbol one)) ≡ false
+
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (image : Image)
+    (abi : Running.Abi (darwin_chip (quiet_of address_of may_call))) where
+  abbrev pub thread_call_at : (address : ℕ) → Option ThreadCall
+  thread_call_at address = find (λ one. eqb address (address_of (thread_symbol one))) thread_calls
+
+  abbrev rest : Kernel (processor_of (darwin_chip (quiet_of address_of may_call)) abi)
+  rest = darwin_kernel address_of may_call image abi
+
+  abbrev pub serves_at : Registers → Option Service
+  serves_at registers = elim (thread_call_at registers.pc) [
+    | some one ↦ thread_service one (argument registers)
+    | none ↦ rest.service_at registers
+  ]
+
+  abbrev pub thread_kernel : Kernel (processor_of (darwin_chip (quiet_of address_of may_call)) abi)
+  thread_kernel = record {
+    service_at = serves_at;
+    Resumes = λ before result after.
+        ((before.pc ≡ address_of create_symbol)
+          × (serves_at before ≡ some starts_thread)
+          × Created (quiet_of address_of may_call) before result after)
+        ⊎ ((¬ (before.pc ≡ address_of create_symbol))
+          × (service : Service) × (serves_at before ≡ some service)
+          × Returns service before result after);
+    Forks = λ parent child.
+        (parent.pc ≡ address_of create_symbol)
+        × Begins parent child
+        × MayCall may_call child.sp
+        × HasRoom may_call child.sp;
+  }
+
+  found_there : (address : ℕ) (among : List ThreadCall) (one : ThreadCall)
+      → find (λ one. eqb address (address_of (thread_symbol one))) among ≡ some one
+      → address ≡ address_of (thread_symbol one)
+  found_there _ [] one never = absurd (none-ne-some one never)
+  found_there address (first ∷ others) one found =
+      by_test (eqb address (address_of (thread_symbol first)))
+        (λ is.
+          let same : first ≡ one = some-injective _ _ (rw is at found) in
+          grind_qf only (is, ap (λ one. address_of (thread_symbol one)) same))
+        λ isnt. found_there address others one (rw isnt at found)
+
+  always_found : (address : ℕ) (one : ThreadCall)
+      → address ≡ address_of (thread_symbol one)
+      → ¬ (thread_call_at address ≡ none)
+  always_found _ sleeps_there is never = grind_qf only (is, never)
+  always_found _ wakes_there is never = grind_qf only (is, never)
+  always_found _ creates is never = grind_qf only (is, never)
+  always_found _ closes_pages is never = grind_qf only (is, never)
+  always_found _ ends is never = grind_qf only (is, never)
+
+  mod _ (distinct : AreDistinct address_of) (outside : AreOutside address_of image)
+      (apart : ThreadsAreDistinct address_of image) where
+    finds : (address : ℕ) (one : ThreadCall)
+        → address ≡ address_of (thread_symbol one)
+        → thread_call_at address ≡ some one
+    finds address one is = by_found (thread_call_at address) refl
+      where
+        by_found : (found : Option ThreadCall)
+            → thread_call_at address ≡ found
+            → thread_call_at address ≡ some one
+        by_found none same = absurd (always_found address one is same)
+        by_found (some other) same =
+            same ∙ ap some (apart.among other one (sym (found_there address thread_calls other same) ∙ is))
+
+    -- Everywhere else this is the kernel of `System.antt`.
+    elsewhere : (address : ℕ)
+        → ((one : ThreadCall) → ¬ (address ≡ address_of (thread_symbol one)))
+        → thread_call_at address ≡ none
+    elsewhere address isnt = by_found (thread_call_at address) refl
+      where
+        by_found : (found : Option ThreadCall)
+            → thread_call_at address ≡ found
+            → thread_call_at address ≡ none
+        by_found none same = same
+        by_found (some one) same = absurd (isnt one (found_there address thread_calls one same))
+
+    in_code : {address word : ℕ} → HasWord image address word → thread_call_at address ≡ none
+    in_code {address} has = elsewhere address λ one is.
+        grind_qf only (has.is_code 0 omega, apart.outside one, is, ap (in_range image.code) is)
+
+    at_call : (address : ℕ) (call : Call)
+        → address ≡ address_of (symbol_of call)
+        → thread_call_at address ≡ none
+    at_call address call at = elsewhere address λ one is. apart.no_call one call (sym is ∙ at)
+
+    at_silent : (address : ℕ) (which : Silent)
+        → address ≡ address_of (silent_symbol which)
+        → thread_call_at address ≡ none
+    at_silent address which at =
+        elsewhere address λ one is. apart.no_silent one which (sym is ∙ at)
+
+    old : IsDarwin abi rest image address_of may_call
+    old = is_darwin address_of may_call image abi distinct outside
+
+    pub both_darwin : IsDarwin abi thread_kernel image address_of may_call
+    both_darwin = record {
+      is_quiet = refl;
+      finds_error = old.finds_error;
+      is_not_run = λ rights cpu may.
+          let nobody : thread_call_at cpu.registers.pc ≡ none = elim may [
+            | inl runs ↦ in_code runs.1.has_word
+            | inr (inl (_, _, inl (_, inl at))) ↦ at_silent cpu.registers.pc asks_error at
+            | inr (inl (_, _, inl (_, inr (at, _)))) ↦ at_silent cpu.registers.pc adds_zero at
+            | inr (inl (_, _, inr (_, inl at))) ↦ at_silent cpu.registers.pc tells_self at
+            | inr (inl (_, _, inr (_, inr (at, _)))) ↦
+                at_silent cpu.registers.pc detaches_itself at
+            | inr (inr (_, at, _)) ↦ at_silent cpu.registers.pc tells_id at
+          ] in
+          rw nobody (old.is_not_run rights cpu may);
+      panics = λ registers has. rw (in_code has) (old.panics registers has);
+      overflows = λ registers has. rw (in_code has) (old.overflows registers has);
+      serves = λ registers call service at room asks.
+          rw (at_call registers.pc call at) (old.serves registers call service at room asks);
+      resumes = λ before after call service result at asks has. elim has [
+        | inl (is, _, _) ↦ absurd (apart.no_call creates call (sym is ∙ at))
+        | inr (_, found, serves, returns) ↦
+            old.resumes before after call service result at asks
+              (found, rw (at_call before.pc call at) at serves, returns)
+      ];
+      keeps_stack = λ _ _ _ has. elim has [
+        | inl (_, _, created) ↦ created.keeps_stack
+        | inr (_, _, _, returns) ↦ returns.keeps_stack
+      ];
+      new_stack_has_room = λ _ _ forks. forks.2;
+    }
+
+    comes_back_elsewhere : {symbol : Name}
+        → ComesBack symbol
+        → ¬ (address_of symbol ≡ address_of create_symbol)
+    comes_back_elsewhere from_wait same = absurd (cc only (apart.among sleeps_there creates same))
+    comes_back_elsewhere from_wake same = absurd (cc only (apart.among wakes_there creates same))
+    comes_back_elsewhere from_close same = absurd (cc only (apart.among closes_pages creates same))
+    comes_back_elsewhere from_yield same = apart.no_call creates gives_way (sym same)
+    comes_back_elsewhere from_unmap same = apart.no_call creates unmaps_pages (sym same)
+    comes_back_elsewhere from_map same = apart.no_call creates maps_pages (sym same)
+
+    pub both_threads : HasThreads abi thread_kernel address_of may_call
+    both_threads = record {
+      serves_wait = λ registers at _ asks. rw (finds registers.pc sleeps_there at, asks) refl;
+      serves_wake_one = λ registers at _ asks. rw (finds registers.pc wakes_there at, asks) refl;
+      serves_wake_all = λ registers at _ asks.
+          let x = argument registers in
+          let not_one : UlockWake.asks UlockWake.wakes_one (x 0) (x 2) ≡ false =
+            grind_qf only asks in
+          rw (finds registers.pc wakes_there at, not_one, asks) refl;
+      serves_create = λ registers at _ asks. rw (finds registers.pc creates at, asks) refl;
+      is_created = λ before after result at _ _ has. elim has [
+        | inl (_, _, created) ↦ created
+        | inr (isnt, _, _, _) ↦ absurd (isnt at)
+      ];
+      serves_map = λ registers at room asks.
+          both_darwin.serves registers maps_pages _ at room (rw asks refl);
+      serves_close = λ registers at _ asks. rw (finds registers.pc closes_pages at, asks) refl;
+      serves_exit = λ registers at _. rw (finds registers.pc ends at) refl;
+      serves_yield = λ registers at room.
+          both_darwin.serves registers gives_way _ at room refl;
+      serves_unmap = λ registers at room asks.
+          both_darwin.serves registers unmaps_pages _ at room (rw asks refl);
+      returns = λ before after service result comes at _ asked has. elim has [
+        | inl (is, _, _) ↦ absurd (comes_back_elsewhere comes (sym at ∙ is))
+        | inr (_, found, serves, returns) ↦
+            subst (λ service. Returns service before result after)
+              (some-injective _ _ (sym serves ∙ asked)) returns
+      ];
+      keeps_stack = both_darwin.keeps_stack;
+      new_stack_has_room = λ _ _ forks. forks.3;
+      begins = λ _ _ _ forks. forks.1;
+    }

@@ -4,7 +4,8 @@
 -- What the runtime needs of macOS for threads: `HasThreads`, beside `IsDarwin`.
 --
 -- The numbers are in `logic/darwin`. Here is where arm64 code has them, and how a thread begins and ends. `Lemmas.Spawns`
--- and `Lemmas.Promise` use it. Nothing proves yet that there is such a kernel.
+-- and `Lemmas.Promise` use it. `Lemmas.ThreadSystem` has a
+-- kernel that is as this and `IsDarwin` say, and `Lemmas.ThreadExample` a thread that starts another with it.
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
@@ -23,15 +24,16 @@ use RattleDarwin.UlockWake
 from RattleDarwin.Words use int
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, in_range, range
-from RattleLanguage.Options use only_if
+from RattleLanguage.Options use is_some, only_if
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Kernel use
     Kernel, Service, closes, ends_thread, maps, starts_thread, unmaps, waits, wakes, yields
-from RattleThreads.Machine use Host, Process, Task, absent, executing, in_kernel, ready
-from RattleThreads.Runs use ProcessSteps
+from RattleThreads.Machine use
+    Host, Label, Process, ProcessStep, Task, absent, executing, in_kernel, ready
 from native.Bool use eqb, leb
-from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use [], ◌∷◌
+use std.Option as Maybe
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -93,7 +95,7 @@ pub record Created (quiet : Quiet) (before : Registers) (result : ℤ) (after : 
   pub keeps_doubles :
       (number : ℕ) → 8 ≤ number → number < 16 → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
 
--- A new thread at its routine. Its stack is libSystem's (see `StacksAreApart`).
+-- A new thread at its routine. Its stack is libSystem's (see `KeepsStacks`).
 pub record Begins (parent child : Registers) : Type 0 where
   pub at_routine : child.pc ≡ argument parent 2
   pub has_argument : child.x 0 ≡ argument parent 3
@@ -169,6 +171,10 @@ pub record HasThreads {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
       → let x = argument registers in
         Munmap.asks (x 0) (x 1) ≡ true
         → kernel.service_at registers ≡ some (unmaps (range (x 0) (x 1)))
+  --
+  -- `mmap`'s answer is at a multiple of 16 KiB here (`Gives` in `System.antt`), as macOS's is. The machine that Linux and
+  -- macOS share lets a kernel choose any multiple of 4 KiB (`grants_pages`). So after such an answer the call can't return,
+  -- and nothing useful is said of that run, which macOS doesn't make.
   pub returns : (before after : Registers) (service : Service) (result : ℤ) {symbol : Name}
       → ComesBack symbol
       → before.pc ≡ address_of symbol
@@ -191,29 +197,67 @@ pub record HasThreads {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
 
 -- What C uses of the stack that SP is on: this many bytes below SP, and this many from SP up, where its caller's frames
 -- and what `pthread_exit` needs of the thread are.
+--
+-- For the first thread `below` is at most 64 KiB (65536): `main`'s stack is part of the one that `dyld` gives, and ends
+-- that far below SP (`stack_end` in `Correct`), so with more the promise below fails before the first step
+-- (`main_stack_is_apart` in `Lemmas.Apart`). A new thread has macOS's 512 KiB or more, and nothing of the program's there.
 abbrev pub stack_around : (below above sp : ℕ) → Range
 stack_around below above sp = range (sp - below) (below + above)
 
 mod _ {quiet : Quiet} {abi : Running.Abi (darwin_chip quiet)} where
-  abbrev pub registers_in : Task (processor_of (darwin_chip quiet) abi) → Option Registers
-  registers_in (ready registers) = some registers
-  registers_in (executing registers _) = some registers
-  registers_in (in_kernel registers _ _) = some registers
-  registers_in absent = none
+  abbrev pub sp_in : Task (processor_of (darwin_chip quiet) abi) → Option ℕ
+  sp_in (ready registers) = some registers.sp
+  sp_in (executing registers _) = some registers.sp
+  sp_in (in_kernel registers _ _) = some registers.sp
+  sp_in absent = none
 
-  -- An assumption about macOS, which nothing here can show, since the model has no memory for these stacks: `mmap` gives
-  -- no page of a thread's libSystem stack, and `pthread_create` gives a new thread a stack where the program has
-  -- nothing mapped. So at each time, each thread's stack is apart from all that the program has mapped, also from
-  -- the pages that it has closed.
-  abbrev pub StacksAreApart :
-      (host : Host (processor_of (darwin_chip quiet) abi)) (below above : ℕ)
-      (first : Process (processor_of (darwin_chip quiet) abi)) → Type 0
-  StacksAreApart host below above first =
-      (labels : _) (now : Process (processor_of (darwin_chip quiet) abi))
-      → ProcessSteps host first labels now
-      → now.ended ≡ none
-      → (id : ThreadId) (registers : Registers)
-      → registers_in (now.tasks id) ≡ some registers
-      → (address : ℕ)
-      → in_range (stack_around below above registers.sp) address ≡ true
-      → now.mapped address || now.leaving address ≡ false
+  -- The SP that each thread began with, after a step that may have started one.
+  abbrev pub stacks_after :
+      (stacks : ThreadId → ℕ) (now next : Process (processor_of (darwin_chip quiet) abi))
+      → ThreadId → ℕ
+  stacks_after stacks now next id =
+      cond (eqb next.task_count now.task_count || not (eqb id now.task_count)) (stacks id)
+        (Maybe.get_or (sp_in (next.tasks id)) 0)
+
+  mod _ (host : Host (processor_of (darwin_chip quiet) abi)) (below above : ℕ) where
+    -- An assumption about macOS, of a step that it takes. The model can't show it, since it has no memory for these
+    -- stacks, and lets `mmap` give any free pages. So it is asked of the steps of a run, not of all that the model allows:
+    -- of those it would be false once a program maps anything.
+    --
+    -- `Lemmas.ApartWitness` has a run that keeps it, and a step of the model's that doesn't.
+    --
+    -- It says nothing of where the program puts SP later: `stacks` has what SP was when each thread began.
+    pub record KeepsStacks (stacks : ThreadId → ℕ)
+        (now next : Process (processor_of (darwin_chip quiet) abi)) : Type 0 where
+      -- `mmap` gives no page of the stack that a living thread began on.
+      pub maps_apart : (id : ThreadId) (address : ℕ)
+          → is_some (sp_in (now.tasks id)) ≡ true
+          → in_range (stack_around below above (stacks id)) address ≡ true
+          → now.mapped address ≡ false
+          → next.mapped address ≡ false
+      -- `pthread_create` gives a new thread a stack where the program has nothing mapped, closed pages included.
+      pub begins_apart : (sp address : ℕ)
+          → eqb next.task_count now.task_count ≡ false
+          → sp_in (next.tasks now.task_count) ≡ some sp
+          → in_range (stack_around below above sp) address ≡ true
+          → next.mapped address || next.leaving address ≡ false
+
+    -- A run whose steps keep that promise, and the SP that each thread began with.
+    pub data RunsApart (first : Process (processor_of (darwin_chip quiet) abi))
+        : (ThreadId → ℕ) → Process (processor_of (darwin_chip quiet) abi) → Type 0 where
+      at_first : {stacks : ThreadId → ℕ}
+          → ((id : ThreadId) (sp : ℕ)
+              → sp_in (first.tasks id) ≡ some sp
+              → (sp ≡ stacks id)
+                × ((address : ℕ)
+                  → in_range (stack_around below above sp) address ≡ true
+                  → first.mapped address || first.leaving address ≡ false))
+          → RunsApart first stacks first
+      goes_on :
+          {stacks : ThreadId → ℕ} {now next : Process (processor_of (darwin_chip quiet) abi)}
+          {label : Label} (id : ThreadId)
+          → RunsApart first stacks now
+          → now.ended ≡ none
+          → ProcessStep host now id label next
+          → KeepsStacks stacks now next
+          → RunsApart first (stacks_after stacks now next) next
