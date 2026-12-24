@@ -216,7 +216,7 @@ theorem above.
   `Starts.antt` is about any program with that start code and no thread locals.
 - **That the strings lie one after another is assumed** (10 below), not checked. The start code could compare each pointer
   with the end of the string before it, and give up before `main` where they differ, as it does without room for a stack.
-  Then it would be a refusal and no assumption. What it takes is a loop inside the scan's loop, and MIR's first memory for
+  Then it would be a refusal and no assumption, also for the restricted process of 10, where the assumption is false. What it takes is a loop inside the scan's loop, and MIR's first memory for
   a process that gives up, whose strings then lie anywhere: `IsLaunched` has their places and their bytes in one record.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
 - Nothing ties this to the source language yet, as `FollowsSource` does for x86. That needs the runtime's other
@@ -295,9 +295,13 @@ following.
 10. The entry point gets `argc`, `argv` and `envp` in X0 to X2. Both lists end in a null pointer, `envp` starts
     where `argv` ends, and the strings end in a zero. **The strings lie one right after another**: the arguments in their
     order, then the environment, all of it above the lists and in the stack. **At least a word lies between SP and `argv`**:
-    the kernel puts `argc` there (`exec_copyout_strings`). Apple's documents promise neither. Both are
-    what that function of the kernel does, and the first is what a test on macOS 26.7.2 found with six shapes of them, up to
-    2000 arguments and 500 variables. MIR has them as one array of bytes, as on Linux, so it has to be so.
+    the kernel puts `argc` there. Apple's documents promise neither. Both were read in `exec_copyout_strings`, in
+    `bsd/kern/kern_exec.c` of XNU 12377.121.6, the newest that Apple has published. The macOS 26.7.2 that the tests ran on
+    has 12377.161.15. There a test found the first with six shapes of them, up to 2000 arguments and 500 variables. MIR has
+    them as one array of bytes, as on Linux, so it has to be so.
+    **It isn't so for a restricted process with a variable whose name begins with `DYLD_`.** `dyld` takes those out of `envp`
+    and leaves their strings (`pruneEnvVars` in `dyld/DyldProcessConfig.cpp` of dyld 1378). A program signed with the hardened
+    runtime is such a process, and a test on macOS 26.7.2 saw the gap. **No theorem here covers that start.**
 
 **libSystem** (`System.antt`)
 
