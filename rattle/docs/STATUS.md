@@ -225,9 +225,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [ ] **Pages that go from one thread to another by way of the kernel.** Shown for two threads, one that unmaps a page and one that maps it:
       no order of turns has a race, and the new owner loads 0 on ARM64 ([`Mapped.antt`](../compiler/backend/arm64/order/lemmas/Mapped.antt)).
       It isn't joined to a process yet, so the theorem above says nothing of a program that maps pages.
-      It rests on one assumption about macOS: all mappings and unmappings in a process happen one at a time, each sees the table the one before
+      It rests on two assumptions about macOS. The first: all mappings and unmappings in a process happen one at a time, each sees the table the one before
       left, and a page is given out only if it's free there, and as zeros. In xnu-12377.1.9 `vm_map_enter` and `vm_map_remove_guard` take
-      `vm_map_lock(map)`. We haven't followed every path there, and Apple promises none of it.
+      `vm_map_lock(map)`. The second: an unmapping is done with the page before the table shows it as free, and a mapping has its place in the table
+      before the zeros land. The program's own barriers aren't enough without that, which is shown (`Reused.antt`). The lock's acquire and release are
+      what we found for it. We haven't followed every path there, and Apple promises none of it.
+    - [ ] The memory that the allocator hands from one thread to another without a call. [Listed](../compiler/backend/arm64/order/HANDOVERS.md)
+      with the word that should order each, by reading only.
     - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
       yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.

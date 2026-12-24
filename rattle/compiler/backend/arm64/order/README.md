@@ -257,7 +257,7 @@ its own kernel. It asks `linked`, `starts` and `to_system` of the looser one, an
   after some of the pages are gone, or pages that go after the call is back.
 
 **A page can go from one thread to another by way of the kernel.** [`Mapped.antt`](lemmas/Mapped.antt) has the first two threads that do it: one
-stores to a page and unmaps it, and the other asks for a mapping and loads from what it gets. What it takes of macOS is one thing:
+stores to a page and unmaps it, and the other asks for a mapping and loads from what it gets. What it takes of macOS is this, and the order inside a call that is described below:
 
 > All mappings and unmappings in a process happen one at a time, each sees the table the one before left, and a page is given out only if it's free
 > there, and as zeros.
@@ -275,15 +275,35 @@ How `Calls` says it:
 - The table has a byte for each page of 16 KiB below 2^47, and lies past all that an address of 64 bits can reach. **A call loads and stores all of it
   as one access.** No processor has one so large. It is the kernel's lock that makes the update one step, and the table is no memory of the program. So
   it has a kind of its own (`remakes` in `Stepped`), and the rule that LDAR, STLR and the updates are of aligned words is as strict as before.
-- A mapping takes the pages in the table and then stores zeros to them, and an unmapping leaves anything in the pages and then gives them back. A
-  `DMB ISH` lies between the two steps. That one is our description of the kernel and no word of the program's.
-- **The kernel's updates order nothing else** (`by_system` in `Graph`). A CASAL is an acquire and a release, but nobody says that of a lock in the kernel, so
-  the program's own `DMB ISH` before and after the call are still asked for. `Reused` has the events at one byte of the page: with no barrier the new
-  owner may load the old 7, and with one between the page and the table on each side it can't. Those two are the ones inside the calls, so by our
-  description of the kernel the program's own may be more than what is needed.
+- A mapping takes the pages in the table and then stores zeros to them, and an unmapping leaves anything in the pages and then gives them back. **A
+  `DMB ISH` lies between the two steps of each call. That is a second assumption about macOS**, and no word of the program's. See below.
+- **The kernel's updates order nothing else** (`by_system` in `Graph`). A CASAL is an acquire and a release, but we don't claim that of the update, so
+  the program's own `DMB ISH` before and after the call are asked for.
 - A call that fails touches no table, as it may never have taken the lock.
 
+**The program's own barriers aren't enough without the order inside the calls.** `Reused` has the events at one byte of the page, and Arm's rules allow
+these:
+
+| Order inside the unmapping | Order inside the mapping | What the new owner may load |
+|---|---|---|
+| no | no | the old owner's 7 (`old_value_with_outer_barriers`) |
+| yes | no | what the unmapping left (`left_value_without_order_in_mapping`) |
+| no | yes | what the unmapping left (`left_value_without_order_in_unmapping`) |
+
+The theorems in turns, `no_races` among them, don't use it. `new_page_on_arm64` does: `HasEvents` asks for a barrier between a call's step and each
+other access of its thread, and the two steps of one call are such a pair. What we read in xnu-12377.1.9:
+- *The lock.* `vm_map_lock` is `lck_rw_lock_exclusive`, whose compare-exchange has `memory_order_acquire_smp`, and `vm_map_unlock` is `lck_rw_done`, with
+  `memory_order_release_smp` (`osfmk/kern/lock_rw.c`).
+- *Unmapping.* `vm_map_delete` calls `pmap_remove` while the lock is held, and `vm_map_remove_and_unlock` gives the lock up after that. So the release orders it.
+- *Mapping.* The zeros aren't stored in the call. They come at the first access to the page, in `vm_fault_internal`, after it has taken the same lock as a reader,
+  with acquire. A comment on that path says that it holds the lock while it stores the zeros. We haven't followed the other paths to a page of zeros.
+
+A `DMB ISH` says more than this lock does, as it orders the program's own accesses too. So a missing barrier of the program's may be hidden by it here, and
+the two variants without one are refused only because `HasEvents` asks for them.
+
 **It isn't joined to a process yet.** `Safe.antt` asks that no word is for the table (`no_pages`), and still has `munmap` as one store of 0.
+
+What the allocator hands from thread to thread without a call is listed in [`HANDOVERS.md`](HANDOVERS.md), and isn't proved.
 
 Thread starts aren't here, nor are values through other calls.
 
