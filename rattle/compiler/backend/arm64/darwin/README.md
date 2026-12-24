@@ -230,7 +230,8 @@ theorem above.
   `Starts.antt` is about any program with that start code and no thread locals.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
 - A plan holds one table of 1 to 2048 imports, names below 1 KiB, a file below 4 GiB and no alignment past
-  16 KiB. `Complete.antt` also wants no thread locals.
+  16 KiB. `Complete.antt` also wants no thread locals, and at most 1 GiB before the zeroed
+  memory.
 - An alignment above 16 KiB can't be promised, since `dyld` slides by whole pages. So `write` refuses a
   program that asks for one (`IsLinked`'s `is_aligned`). `parse` doesn't read a section's alignment, and `IsLoaded` promises none beyond a page.
 - A written file is an executable, with no relocations left. The linker's own have no addend, only a place, a kind and
