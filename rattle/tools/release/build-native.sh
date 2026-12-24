@@ -51,10 +51,10 @@
 #   --m6-native-arm64   opt in to native O3 integer leaves (implies --m6-mir-arm64)
 #   --m6-mir-arm64      opt in to unproved O3 MIR passes with baseline Mach-O emission
 #   --m6-arm64          experimental ARM64 scaled products (implies --quick-arm64)
-#   --quick-arm64       experimental ARM64 Quick with baseline fallback
+#   --quick-arm64       Quick with the older encoder, for the baseline too. It isn't proved, and is here to compare with
 #   --compact           experimental ARM64 function bodies with one wide retry on LargeCode
-#   --proved-quick      experimental: Quick with its proved encoder on top of the default. A function with a form that has
-#                       no proved words gets the baseline's code. It has no bundle, and can't go with the five above
+#   --proved-quick      what releases are built with: Quick with its proved encoder on top of the default. A function with a
+#                       form that has no proved words gets the baseline's code. It can't go with the five above
 #   --no-bundle         don't build the library bundle
 # The caller is expected to run it under nice -n 10.
 set -euo pipefail
@@ -82,7 +82,7 @@ while [ $# -gt 0 ]; do
     --m6-arm64) m6_arm64=1; quick_arm64=1; shift ;;
     --quick-arm64) quick_arm64=1; shift ;;
     --compact) compact=1; shift ;;
-    --proved-quick) proved_quick=1; bundle=0; shift ;;
+    --proved-quick) proved_quick=1; shift ;;
     --no-bundle) bundle=0; shift ;;
     -h | --help) usage ;;
     *) echo "error: unknown argument $1" >&2; usage ;;
@@ -186,7 +186,9 @@ if [ -z "$antt" ]; then
   if [ ! -x "$antt" ]; then
     say "building antt (tree $antt_tree) into $cache/antt/$antt_tree"
     take "$cargo_slot"
+    # antt's allocator, in C, has the time of its build in a text, so the time is fixed. sccache doesn't pass that on.
     (cd "$work/tree/antt" && env -i PATH="$(dirname "$rustc"):/usr/bin:/bin:/usr/sbin:/sbin" HOME="$HOME" "${rust_env[@]}" RUSTC="$rustc" \
+      SOURCE_DATE_EPOCH=0 RUSTC_WRAPPER= \
       "$cargo" build --release --offline -p antt -j "$cargo_jobs" \
       --target-dir "$cache/antt/$antt_tree/target") >> "$work/antt.log" 2>&1 || die "antt's build failed ($work/antt.log)"
     give "$cargo_slot"
@@ -196,7 +198,14 @@ fi
 mkdir -p "$R/build/cargo-mac/release"
 install -m 755 "$antt" "$R/build/cargo-mac/release/antt"
 (cd "$R" && RATTLE_TARGET=$encoder ANTT="$R/build/cargo-mac/release/antt" \
-  bash tools/arm64-port/W8.4/generate.sh .) >> "$work/generate.log" 2>&1 || die "generate.sh failed ($work/generate.log)"
+  bash tools/arm64-port/W8.4/generate.sh .) >> "$work/generate.log" 2>&1 || {
+  # antt reserves 1 GiB for each thread's stack. With too little address space it goes on with fewer threads, and may
+  # refuse a sound file, with an error that doesn't name the cause.
+  grep 'the system started only' "$work/generate.log" | tail -1 | tee -a "$log" >&2 || true
+  limit=$(ulimit -v)
+  [ "$limit" = unlimited ] || say "this shell limits the address space (ulimit -v $limit), and antt may have run out of it: try again with a higher limit or none"
+  die "generate.sh failed ($work/generate.log)"
+}
 "$M42/gen-crates.sh" "$R" > "$work/tree.crates"
 source_hash=$(grep -o '"[0-9a-f]\{16\}"' "$R/build/compiler/cli/source-hash/src/lib.rt" | tr -d '"' | head -1)
 end "antt sha256 $(sha "$antt" | cut -c 1-16); compiler_source $source_hash"

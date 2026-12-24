@@ -4,7 +4,8 @@
 
 # run.sh WORK [NAME...]: builds each example of expected.tsv with tools/rattle-mac/build.sh, runs it in a
 # fresh folder, and compares its exit status and stdout. Prints one row per example and exits 1 if any
-# fails. STORE, JOBS, RATTLE_BIN, RUSTC and CARGO go to build.sh; SELF_LINK=1 adds --self-link.
+# fails. Without names, a row that needs a compiler with Quick says SKIP when the compiler has none.
+# STORE, JOBS, RATTLE_BIN, RUSTC and CARGO go to build.sh; SELF_LINK=1 adds --self-link.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../../tools/rattle-mac/build.sh
@@ -23,6 +24,9 @@ while IFS=$'\t' read -r name crates status stdout options; do
   "$build" "$here/$crates" -o "$work/$name/$name" --work "$work/$name/build" "${opts[@]}" > "$work/$name.build.log" 2>&1
   built=$?
   secs=$(( $(date +%s) - start ))
+  if [ $# = 0 ] && [ $built != 0 ] && grep -q 'needs a matching Quick compiler' "$work/$name.build.log"; then
+    printf '%-30s SKIP  needs a compiler with Quick\n' "$name"; continue
+  fi
   if [ $built != 0 ] && [ $built != 3 ]; then
     printf '%-30s FAIL  build exit %s (%s s), %s\n' "$name" "$built" "$secs" "$work/$name.build.log"; failed=1; continue
   fi

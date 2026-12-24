@@ -4,8 +4,8 @@
 
 from Arm64.Decode use Instr, decode, richer
 use Arm64.Richer as Richer
-from Arm64.Richer use Lanewise
-from Arm64.RicherRuns use lanewise_result
+from Arm64.Richer use Lanewise, Shuffle
+from Arm64.RicherRuns use gathered, lane_at, lanewise_result, shuffled
 from Arm64.State use Registers, vector
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
@@ -15,7 +15,7 @@ from Rattle.arm64_performs.specs.Lemmas.Gathered use are_lanes, in_lanes, log_of
 from Rattle.arm64_performs.specs.Lemmas.LaneDecoding use
     AreSmall, is_add_16, is_add_32, is_add_64, is_add_8, is_and, is_bic, is_cmeq_16, is_cmeq_32, is_cmeq_8, is_eor,
     is_mul_16, is_mul_32, is_mul_8, is_orr, is_sub_16, is_sub_32, is_sub_64, is_sub_8, is_umax_16, is_umax_32, is_umax_8,
-    is_umin_16, is_umin_32, is_umin_8
+    is_umin_16, is_umin_32, is_umin_8, is_zip1_8, is_zip1_16, is_zip1_32, is_zip1_64, is_zip2_8, is_zip2_16, is_zip2_32, is_zip2_64
 from Rattle.arm64_performs.specs.Lemmas.Sites use Sound, refused
 from Rattle.arm64_performs.specs.Lemmas.Stepping use Stands, sets_vector
 from Rattle.assembler.specs.Encoding use three_registers
@@ -27,9 +27,10 @@ from Rattle.x64.specs.State use Core
 from Rattle.x64.types use
     Coding, Inst, Op-Type as Op, Xm, vector-LaneOp as LaneOp, vector-PackedOp as PackedOp, vector-Whole as Whole
 from Rattle.x64_theory.specs.Lemmas.Packed use
-    add_law, and_law, and_not_law, eq_law, max_unsigned_law, min_unsigned_law, mul_law, or_law, sub_law, whole-lt, xor_law
+    add_law, and_law, and_not_law, eq_law, max_unsigned_law, min_unsigned_law, mul_law, or_law, sub_law, unpack_high_law, unpack_low_law, whole-lt, xor_law
 from RattleFunction.Processor use Cpu
 from RattleLemmas.Instructions use perform
+from RattleLemmas.Lanes use interleave_low, join_lanes, lanes
 from RattleLemmas.Memory use update
 from RattleLemmas.Processor use IsWellFormed, at
 from RattleLemmas.Proofs.Tests use lt_of_ltb
@@ -160,6 +161,55 @@ greatest w a b =
     either : (x y : ℕ) → cond (ltb x y) y x ≡ cond (ltb y x) x y
     either x y = grind_qf
 
+-- ## Lanes in turn
+
+abbrev zipped : Width → Shuffle → (a b : ℕ) → ℕ
+zipped w op a b =
+    let count = 8 * 2 ^ log_of w in
+    gathered count (128 / count) λ i. shuffled op (128 / count) i (lane_at count a) (lane_at count b)
+
+mod _ where
+  unfolding gathered join_lanes lanes
+  zips_low : (w : Width) (a b : ℕ) → zipped w Shuffle.zip1 a b ≡ interleave_low 16 (width w) (a % 2 ^ 128) (b % 2 ^ 128)
+  zips_low Width.W8 a b = omega
+  zips_low Width.W16 a b = omega
+  zips_low Width.W32 a b = omega
+  zips_low Width.W64 a b = omega
+
+  zips_high : (w : Width) (a b : ℕ)
+      → zipped w Shuffle.zip2 a b ≡ interleave_low 16 (width w) (a % 2 ^ 128 / 2 ^ 64) (b % 2 ^ 128 / 2 ^ 64)
+  zips_high Width.W8 a b = omega
+  zips_high Width.W16 a b = omega
+  zips_high Width.W32 a b = omega
+  zips_high Width.W64 a b = omega
+
+interleaves_low : (w : Width) → Gives (zipped w Shuffle.zip1) (Whole.Lanes LaneOp.UnpackLow w)
+interleaves_low w a b =
+    bounded (Whole.Lanes LaneOp.UnpackLow w) (zipped w Shuffle.zip1 a b) (a % 2 ^ 128) (b % 2 ^ 128) (zips_low w a b ∙ sym (unpack_low_law w _ _))
+
+interleaves_high : (w : Width) → Gives (zipped w Shuffle.zip2) (Whole.Lanes LaneOp.UnpackHigh w)
+interleaves_high w a b =
+    bounded (Whole.Lanes LaneOp.UnpackHigh w) (zipped w Shuffle.zip2 a b) (a % 2 ^ 128) (b % 2 ^ 128) (zips_high w a b ∙ sym (unpack_high_law w _ _))
+
+mod _ (sets : Bool) (coding : Coding) (by : Whole) (opcode : ℕ) (fits : opcode < 2 ^ 31) where
+  shuffle_is_sound : (op : Shuffle) (w : Width)
+      → ((d n m : ℕ) → AreSmall d n m → decode (three_registers opcode d n m) ≡ some (richer (Richer.shuffle op (log_of w) d n m)))
+      → Gives (zipped w op) by
+      → (d first second : Vreg)
+      → Sound sets (operated by d first second coding) (word_of_three (some opcode) d first second)
+  shuffle_is_sound op w decodes gives d first second =
+      tested_word_is_sound sets _ _ ((d.n < 16) × (first.n < 16) × (second.n < 16)) (three_ours d first second)
+        _ (richer (Richer.shuffle op (log_of w) d.n first.n second.n))
+        (λ core. becoming coding d.n (whole_val by (core.vec first.n) (core.vec second.n)) core)
+        (λ _. refl) (refl, λ _. refl, λ _. (refl, refl, refl, refl, refl))
+        (λ small. (decodes d.n first.n second.n (omega only small), omega only (small, fits)))
+        (runs by d first second coding) (λ core. same_flags coding d.n _ core)
+        λ core cpu small well stands. any_coding coding d.n core _
+          (sets_vector d.n _ _
+            (gives (vector cpu.registers first.n) (vector cpu.registers second.n)
+              ∙ ap₂ (whole_val by)
+                (omega only (stands.vec first.n small.1)) (omega only (stands.vec second.n small.2))) stands)
+
 -- ## By bits
 
 mod _ (sets : Bool) (coding : Coding) (d first second : Vreg) where
@@ -260,6 +310,22 @@ lanes_are_sound sets coding (Whole.Lanes LaneOp.MaxUnsigned Width.W16) d first s
 lanes_are_sound sets coding (Whole.Lanes LaneOp.MaxUnsigned Width.W32) d first second =
     lanewise_is_sound sets coding _ 0x6EA06400 omega Lanewise.umax Width.W32 is_umax_32 (greatest Width.W32) d first second
 lanes_are_sound _ _ (Whole.Lanes LaneOp.MaxUnsigned Width.W64) _ _ _ = refused
+lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W8) d first second =
+    shuffle_is_sound sets coding _ 0x4E003800 omega Shuffle.zip1 Width.W8 is_zip1_8 (interleaves_low Width.W8) d first second
+lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W16) d first second =
+    shuffle_is_sound sets coding _ 0x4E403800 omega Shuffle.zip1 Width.W16 is_zip1_16 (interleaves_low Width.W16) d first second
+lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W32) d first second =
+    shuffle_is_sound sets coding _ 0x4E803800 omega Shuffle.zip1 Width.W32 is_zip1_32 (interleaves_low Width.W32) d first second
+lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackLow Width.W64) d first second =
+    shuffle_is_sound sets coding _ 0x4EC03800 omega Shuffle.zip1 Width.W64 is_zip1_64 (interleaves_low Width.W64) d first second
+lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackHigh Width.W8) d first second =
+    shuffle_is_sound sets coding _ 0x4E007800 omega Shuffle.zip2 Width.W8 is_zip2_8 (interleaves_high Width.W8) d first second
+lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackHigh Width.W16) d first second =
+    shuffle_is_sound sets coding _ 0x4E407800 omega Shuffle.zip2 Width.W16 is_zip2_16 (interleaves_high Width.W16) d first second
+lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackHigh Width.W32) d first second =
+    shuffle_is_sound sets coding _ 0x4E807800 omega Shuffle.zip2 Width.W32 is_zip2_32 (interleaves_high Width.W32) d first second
+lanes_are_sound sets coding (Whole.Lanes LaneOp.UnpackHigh Width.W64) d first second =
+    shuffle_is_sound sets coding _ 0x4EC07800 omega Shuffle.zip2 Width.W64 is_zip2_64 (interleaves_high Width.W64) d first second
 lanes_are_sound sets coding (Whole.Packed PackedOp.Andps) d first second = ands sets coding d first second
 lanes_are_sound sets coding (Whole.Packed PackedOp.Orps) d first second = ors sets coding d first second
 lanes_are_sound sets coding (Whole.Packed PackedOp.Xorps) d first second = xors sets coding d first second

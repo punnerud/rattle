@@ -22,6 +22,18 @@ Keep the original absolute source paths and Xcode toolchain. The test
 assumes trusted build tools and inputs. The two stages share native
 runtime objects. Byte equality checks compiler self-reproduction only.
 
+## The file that a release has
+
+A build on your own Mac can differ from GitHub's: the runtime's two C objects and the last link come from Xcode, and another version
+gives other bytes. So a release has a file that two machines built alike, and not one that was built here:
+
+1. Start [mac-reproduce](../../../.github/workflows/mac-reproduce.yml) on the commit. `compare` has to pass: machines a and b then
+   had the same Xcode and gave the same program, library bundle and AnTT.
+2. Fetch what machine a built: `gh run download RUN -n built-a -n host-a`.
+3. See that the sums of `rattle-aarch64-macos` and `rattle-lib-aarch64-macos.tar.gz` are those in `host-a/report`.
+4. Run the release's tests on a Mac with exactly these two files. An artifact doesn't keep the mode, so run `chmod +x` first.
+5. Publish these two files, and name the run in the release's text.
+
 ## Local result
 
 On 21 December 2026 the Quick-enabled build from [80de3b358](https://github.com/punnerud/rattle-mpe/commit/80de3b358b93017c72f983d30b2c3b1437f93202)

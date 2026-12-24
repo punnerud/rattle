@@ -1,0 +1,44 @@
+# Theorems that aren't checked on ARM64
+
+These crates have code and rest on a file that the port changes, and no `prove.py` checks their theorem for ARM64. The original's theorem
+about the same crate is for x86-64, where our checks run it. The right column says what isn't known on ARM64 because of it. It is written
+from each crate's own description. The work belongs to [M7.8](../../../docs/STATUS.md).
+
+## Passes on MIR. These come first, as they change every program
+
+| Crate | What isn't known |
+| --- | --- |
+| `mir_optimizer` | that the optimizer's own functions meet their contracts: what it inlines and specializes for O3 |
+| `rewrite` | that one run of the MIR optimizer gives what its record says |
+| `apply` | that the optimizer's functions are put in place of the crates' own only if they fit |
+| `inlined` | that an executable of the inlined program is one of the program as written |
+| `recurred` | the same after the pass on recursion |
+| `pruning`, `pruned` | that dropping what `main` can't reach is done as specified, and leaves an executable of the same program |
+| `specialized` | that an executable of the specialized program is one of the program as written |
+| `plain_atomics`, `one_thread` | that making atomics plain is only done where no thread is ever started, and leaves an executable of the same program |
+
+## The build
+
+| Crate | What isn't known |
+| --- | --- |
+| `backend` | that the stages put together, from a program's MIR to its executable, give an executable of that program. Its statement is about an x86-64 process on Linux |
+| `rewrite_theory` | the step from the optimizer's runs to that executable |
+| `specializing` | that Quick's build of a proved program (specialize, compile, link) meets its contract |
+| `lanes` | that compiling on several threads gives what one thread gives |
+| `beside`, `assembled` | what a program with code from outside MIR, such as an `asm fn`, does |
+| `objects` | only that its functions meet their contracts. It serves builds with no verdict, and the original says that no theorem covers the code it writes |
+| `o3_worker` | that a thread's tables for O3 are set up as O3 needs them |
+
+## Commands
+
+| Crate | What isn't known |
+| --- | --- |
+| `link_versions` | that an unproved link refuses objects compiled against other interfaces |
+| `rattle`, `driver`, `cli`, `prover` | that the commands' own functions meet their contracts when they run on ARM64. What is proved of a program is checked by AnTT, not by these |
+
+## Theory
+
+| Crate | What isn't known |
+| --- | --- |
+| `runtime_theory` | that runtime and linker give the theorem about executables what it needs. Its theorem is written, but not merged |
+| `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |

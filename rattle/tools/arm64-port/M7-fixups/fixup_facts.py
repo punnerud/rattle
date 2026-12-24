@@ -26,7 +26,7 @@ def commands(data):
             require(size >= 72, "short segment")
             name, vm, span, file, n, maximum, initial = struct.unpack_from("<16s4Q2I", data, p+8)
             require(n <= span and file+n <= len(data) and vm+span <= 2**64, "bad segment")
-            segments.append((name.rstrip(b"\0"), vm, file, n, maximum, initial))
+            segments.append((name.rstrip(b"\0"), vm, file, n, maximum, initial, span))
         elif cmd == 0x80000022:
             require(size == 48 and info is None, "invalid dyld info")
             info = struct.unpack_from("<II", data, p+8)
@@ -36,7 +36,7 @@ def commands(data):
     require(p == limit and info and [s[0] for s in segments] ==
             [b"__PAGEZERO", b"__TEXT", b"__DATA_CONST", b"__DATA", b"__LINKEDIT"], "unexpected layout")
     start, size = info
-    _, _, file, n, _, _ = segments[-1]
+    _, _, file, n, *_ = segments[-1]
     require(file <= start < start+size <= file+n, "rebase outside linkedit")
     return segments, data[start:start+size]
 
@@ -44,9 +44,12 @@ def commands(data):
 def decode(stream, segments, data):
     p = 1
     require(stream[:1] == b"\x11", "pointer type required")
-    _, text, _, length, maximum, initial = segments[1]
+    _, text, _, length, maximum, initial, _ = segments[1]
     require(maximum == initial == 5, "expected RX text")
     end = text + length
+    # A constant may also hold the address of a variable, whose bytes needn't be in the file.
+    _, data_start, _, _, _, _, span = segments[3]
+    data_end = data_start + span
 
     def uleb():
         nonlocal p
@@ -79,21 +82,28 @@ def decode(stream, segments, data):
             continue
         require(0x51 <= op <= 0x60, "unsupported opcode")
         count = uleb() if op == 0x60 else op & 15
-        _, vm, file, n, maximum, initial = segment
+        _, vm, file, n, maximum, initial, _ = segment
         require(maximum == initial == 3 and 0 < count and off + 8*count <= n, "invalid run")
         for i in range(count):
             slot = vm + off + 8*i
             pos = file + off + 8*i
             target, = struct.unpack_from("<Q", data, pos)
-            require(slot >= previous and slot % 8 == 0 and text <= target < end, "invalid pointer")
-            rows.append((slot, target, text, end, vm, n, file, off, count, i, pos))
+            low, high = (data_start, data_end) if target >= data_start else (text, end)
+            require(slot >= previous and slot % 8 == 0 and low <= target < high, "invalid pointer")
+            rows.append((slot, target, low, high, vm, n, file, off, count, i, pos, end))
             previous = slot + 8
         off += 8 * count
     raise ValueError("missing DONE")
 
 
 def theorem(label, row):
-    slot, target, text, end, vm, n, file, off, count, i, pos = row
+    slot, target, text, end, vm, n, file, off, count, i, pos, code_end = row
+    if end != code_end:
+        args = f"{code_end} {text} {end} {vm} {n} {file}"
+        return f"""
+pub {label} : SafeData {args} {pos} {slot} {target}
+{label} = safe-data {args} {off} {count} {i} {target} refl
+"""
     args = f"{text} {end} {vm} {n} {file}"
     return f"""
 pub {label} : Safe {args} {pos} {slot} {target}
@@ -108,11 +118,12 @@ def fixup_source(data):
     entries = [row for row in rows if row[0] >= segments[3][1]]
     require([row[:2] for row in entries] == [
         (0x100028000, 0x100004010), (0x100028010, 0x100004070)], "unexpected __DATA entries")
-    (a, x, text, end, vm, n, file, _, _, _, pa), (b, y, *_, pb) = entries
+    require(all(row[3] == row[11] for row in entries), "a __DATA entry outside the text")
+    (a, x, text, end, vm, n, file, _, _, _, pa, _), (b, y, *_, pb, _) = entries
     return ((HERE/"Lib.antt").read_text()
             + theorem("child-slot", entries[0]) + theorem("caller-slot", entries[1]) + f"""
 abbrev pub pointer-end : ℕ
-pointer-end = {vm+n}
+pointer-end = {vm+segments[3][6]}
 
 abbrev pub fixed-entries : Bytes → ℕ → Bytes
 fixed-entries m z =
@@ -125,7 +136,7 @@ pub entry-pointers : (m : Bytes) (z : ℕ) → pointer-end + z ≤ 2 ^ 64 → z 
     × (load 8 (fixed-entries m z) ({b} + z) ≡ {y} + z)
 entry-pointers m z fits aligned =
     pair-loaded m {text} {end} {vm} {n} {file} {pa} {pb} {a} {b} {x} {y} z
-        child-slot caller-slot omega omega omega omega fits aligned
+        child-slot caller-slot omega omega omega omega omega aligned
 
 pub child-pointer : (m : Bytes) (z : ℕ) → pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 →
     load 8 (fixed-entries m z) ({a} + z) ≡ {x} + z

@@ -343,6 +343,17 @@ WRONG = [
     ], None, "arm64_performs contracts"),
     ("the encoder's ANDNPS clears in the other operand", A + "performs/src/lanes.rt", "of_three(0x4E601C00, d, second, first)", "of_three(0x4E601C00, d, first, second)", "arm64_performs theorem"),
     ("the encoder adds lanes of another width", A + "performs/src/lanes.rt", "Width::W16 => 0x400000,", "Width::W16 => 0x800000,", "arm64_performs theorem"),
+    ("the lower lanes in turn are the upper", LANES, [
+        (LANES, "some (0x4E003800", "some (0x4E007800"),
+        (LANE_LEMMAS, "0x4E003800 omega Shuffle.zip1 Width.W8 is_zip1_8", "0x4E007800 omega Shuffle.zip2 Width.W8 is_zip2_8"),
+    ], None, "arm64_performs contracts"),
+    ("the encoder's lanes in turn begin with the second operand", A + "performs/src/lanes.rt", "of_any(0x4E003800, w, d, first, second)", "of_any(0x4E003800, w, d, second, first)", "arm64_performs theorem"),
+    ("a shuffle takes its lanes from V0", VECTORS, "0x6E040600 + to", "0x6E040400 + to", "arm64_performs contracts"),
+    ("a shuffle reads its order from the other end", VECTORS, [
+        (VECTORS, "place_word 0 (order % 4) d", "place_word 0 (order / 4 / 4 / 4 % 4) d"),
+        (A + "performs/lemmas/Shuffling.antt", "small.0 0 (order % 4) 0 (here", "small.0 0 (order / 4 / 4 / 4 % 4) 0 (here"),
+    ], None, "arm64_performs contracts"),
+    ("the encoder puts two lanes in one place", VECTOR_CODE, "placed(2, order / 4 / 4 % 4, d)", "placed(1, order / 4 / 4 % 4, d)", "arm64_performs theorem"),
     ("the encoder stores 128 bits of another register", VECTOR_CODE, "0x3C800000, 0, src.n", "0x3C800000, 0, 0", "arm64_performs theorem"),
     ("the lower halves change places", VECTORS, "low_halves_word = three_registers 0x4EC03800", "low_halves_word d n m = three_registers 0x4EC03800 d m n", "arm64_performs contracts"),
     ("a turn goes down", SHIFTS, "ShiftOp.Rol d count = some (extract_word wide d d d (up_from wide count))", "ShiftOp.Rol d count = some (extract_word wide d d d count)", "arm64_performs contracts"),
