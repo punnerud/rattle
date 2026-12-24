@@ -772,7 +772,7 @@ WRONG_ORDERS = [
     ("STUR for STLR, and the claim is a plain store", STORE_FOR_RELEASE + weaker("stores", "StoreRelease w _ _"), ORDERS_LOST),
     ("STUR for STLR", STORE_FOR_RELEASE, ORDERS_LOST | {"is_ordered"}),
     ("the barrier after a CASAL that stores, and not after one that fails", respelled("0x54000040", "0x54000041", [
-        (DECODING, "≡ some (branch_if 0 2)", "≡ some (branch_if 1 2)"), (ATOMIC, "holds 0 now", "holds 1 now")]), {"encodes"}),
+        (DECODING, "≡ some (branch_if 0 2)", "≡ some (branch_if 1 2)"), (ATOMIC, "holds 0 now", "holds 1 now")]), {"encodes", "is_exchange"}),
     ("a NOP for the barrier after a CASAL that fails", respelled("0xD50339BF", "0xD503201F", [
         (DECODING, "≡ some (richer barrier)", "≡ some hint")]), {"leads_to_barrier", "meets_by"}),
 ]
