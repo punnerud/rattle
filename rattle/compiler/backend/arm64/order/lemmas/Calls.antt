@@ -1,12 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- What a thread carries out: a word, or a call of the system that takes its place. One call is `munmap`, from where the
--- thread branches to it until it is back. A number that no word has stands for it in the program, and
--- another for the calls that touch no memory of the program.
+-- What a thread carries out: a word, or a call of the system that takes its place. A number that no word has stands for a call in the program.
 --
--- **This is trusted, and Apple promises none of it.** What `munmap` does to a page is taken as a plain store of 0 to each of its
--- bytes, as the original has it: `plain_access` in `logic/semantics/machine/src/World.antt` says that `unmap_pages` writes the range. So
--- a thread that touches a page while another unmaps it has a race. `HasEvents` says that the call lies between two `DMB ISH`.
+-- **This is trusted, and Apple promises none of it.** A call of `munmap` leaves anything in the pages and then marks them as no one's in the
+-- kernel's table, and a call of `mmap` marks pages there that no one has and then stores zeros to them. The original has an unmapping as a
+-- write to its pages too: `plain_access` in `logic/semantics/machine/src/World.antt` says that `unmap_pages` writes the range. So a thread
+-- that touches a page while another unmaps it has a race.
 
 from Arm64.Decode use Instr, decode
 from Arm64.Execute use Access, Bytes, Machine, access_of, execute, set_bytes, updates, writes
@@ -17,23 +16,34 @@ from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
--- What the kernel does of a mapping and of an unmapping, in two steps right after each other. A stub has more words, and these two numbers
--- stand for them.
+-- What the kernel does of a mapping and of an unmapping, in two steps right after each other.
 pub data PageStep : Type 0 where
   takes : PageStep  -- marks pages in the table that no one has
   clears : PageStep  -- and stores zeros to them
   spoils : PageStep  -- leaves anything in the pages
   gives : PageStep  -- and marks them as no one's
 
-pub data Op : Type 0 where
-  pages : PageStep → Op
-  chip : Instr → Op
-  frees_pages : Op
-  only_returns : Op
+-- How large a page is, where the table begins and how many pages it has. `macos` is the kernel that the theorems are about. `tiny` is for
+-- examples whose events are few enough to go through them all: a page of one byte, and a table of the pages 0 and 1 in the bytes 8 and 9.
+pub data Sizes : Type 0 where
+  macos tiny : Sizes
 
--- A word has 32 bits.
-abbrev pub call_of_munmap : ℕ
-call_of_munmap = 0x100000000
+abbrev pub page_bytes : Sizes → ℕ
+page_bytes macos = 2 ^ 14
+page_bytes tiny = 1
+
+abbrev pub table_at : Sizes → ℕ
+table_at macos = 2 ^ 65
+table_at tiny = 8
+
+abbrev pub table_size : Sizes → ℕ
+table_size macos = 2 ^ 33
+table_size tiny = 2
+
+pub data Op : Type 0 where
+  pages : Sizes → PageStep → Op
+  chip : Instr → Op
+  only_returns : Op
 
 -- One that touches none of the program's memory: `__ulock_wait2`, `__ulock_wake` and `sched_yield`. The kernel reads the word that a thread
 -- waits for, but nothing is claimed of what it found: a wait may come back at any time, for no reason, as the original's machine lets it
@@ -53,22 +63,32 @@ to_spoil = 0x100000004
 abbrev pub to_give : ℕ
 to_give = 0x100000005
 
+-- The small kernel's are the same but for the 0x10.
+abbrev pub tiny_words : ℕ
+tiny_words = 0x10
+
 abbrev pub is_for_pages : (word : ℕ) → Bool
-is_for_pages word = ltb call_of_others word && ltb word 0x100000006
+is_for_pages word =
+    ltb call_of_others word && ltb word 0x100000006 || ltb (call_of_others + tiny_words) word && ltb word (0x100000006 + tiny_words)
+
+abbrev pub sizes_of : (word : ℕ) → Sizes
+sizes_of word = cond (ltb word 0x100000006) macos tiny
+
+abbrev pub step_of : (kind : ℕ) → PageStep
+step_of kind = cond (eqb kind to_take) takes (cond (eqb kind to_clear) clears (cond (eqb kind to_spoil) spoils gives))
 
 abbrev pub page_step : (word : ℕ) → PageStep
-page_step word = cond (eqb word to_take) takes (cond (eqb word to_clear) clears (cond (eqb word to_spoil) spoils gives))
+page_step word = step_of (cond (ltb word 0x100000006) word (word - tiny_words))
 
 abbrev pub op_of : (word : ℕ) → Option Op
 op_of word =
-    cond (eqb word call_of_munmap) (some frees_pages)
-      (cond (eqb word call_of_others) (some only_returns)
-        (cond (is_for_pages word) (some (pages (page_step word)))
-          (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))
+    cond (eqb word call_of_others) (some only_returns)
+      (cond (is_for_pages word) (some (pages (sizes_of word) (page_step word)))
+        (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))
 
 -- Whether a number in the program's place is for a call and is no word.
 abbrev pub is_for_call : (word : ℕ) → Bool
-is_for_call word = eqb word call_of_munmap || eqb word call_of_others
+is_for_call word = eqb word call_of_others || is_for_pages word
 
 -- The model has registers past X31 that no word reads or writes. Here they are what the system will answer, whatever that is: X32 to X63
 -- say what the first call leaves in X0 to X31, X64 to X95 what it leaves in the vector registers, and X96 to X99 the flags. Each call
@@ -101,14 +121,10 @@ returned s = returned_with (result s) s
 abbrev pub returned_from_others : Registers → Registers
 returned_from_others s = returned_with (answer s 0) s
 
--- X0 has the start and X1 the size. If it answers something else than 0, all is as before.
-abbrev pub freed_size : Registers → ℕ
-freed_size s = cond (eqb (answer s 0) 0) (s.x 1 % 2 ^ 64) 0
-
 -- ## The table of pages
 
 -- The kernel's table has a byte for each page of 16 KiB below 2^47: 0 if no one has the page. It lies past all that an address of 64 bits
--- can reach, so no word of the program touches it.
+-- can reach, so no word of the program touches it (`macos`).
 --
 -- **This is what we take of macOS, and Apple promises none of it:** all mappings and unmappings in a process happen one at a time, each
 -- sees the table the one before left, and a page is given out only if it's free there, and as zeros. In xnu-12377.1.9 `vm_map_enter`
@@ -128,24 +144,6 @@ freed_size s = cond (eqb (answer s 0) 0) (s.x 1 % 2 ^ 64) 0
 --
 -- An access of another thread's that began before the unmapping and isn't done would be a race, and `NoRaces` rules it out, as an unmapping counts
 -- as a write to the page. So nothing is claimed of what TLBI and DSB in `pmap_remove` do for it.
-abbrev pub page_bytes : ℕ
-page_bytes = 2 ^ 14
-
-abbrev pub table_at : ℕ
-table_at = 2 ^ 65
-
-abbrev pub table_size : ℕ
-table_size = 2 ^ 33
-
-abbrev pub pages_in : (size : ℕ) → ℕ
-pages_in size = (size + (page_bytes - 1)) / page_bytes
-
-abbrev pub entry_of : (start : ℕ) → ℕ
-entry_of start = table_at + start / page_bytes
-
-abbrev pub has_entry : (start size address : ℕ) → Bool
-has_entry start size address = not (ltb address (entry_of start)) && ltb address (entry_of start + pages_in size)
-
 unfoldable pub are_free : Bytes → (entry count : ℕ) → Bool
 are_free _ _ zero = true
 are_free bytes entry (suc count) = eqb (bytes (entry + count)) 0 && are_free bytes entry count
@@ -153,59 +151,73 @@ are_free bytes entry (suc count) = eqb (bytes (entry + count)) 0 && are_free byt
 abbrev pub size_asked : Registers → ℕ
 size_asked s = s.x 1 % 2 ^ 64
 
--- **The kernel's answer is where it would like to map, and the table it finds decides.** If one of the pages is taken, none is given.
-abbrev pub is_granted : Registers → Bytes → Bool
-is_granted s bytes =
-    (ltb 0 (answer s 0) && eqb (answer s 0 % page_bytes) 0)
-    && (not (ltb (2 ^ 47) (answer s 0 + pages_in (size_asked s) * page_bytes))
-      && are_free bytes (entry_of (answer s 0)) (pages_in (size_asked s)))
+-- What a mapping that failed answers, C's `MAP_FAILED`.
+abbrev pub no_pages : ℕ
+no_pages = 2 ^ 64 - 1
 
-abbrev pub granted : Registers → Bytes → ℕ
-granted s bytes = cond (is_granted s bytes) (answer s 0) 0
-
+-- **The second step of a call is at the same place, 2^64 further on.** No word of the program ever goes there, as an address has 64 bits.
 abbrev pub next_in_call : (result : ℕ) → Registers → Registers
-next_in_call result s = record s { x = λ n. cond (eqb n 0) result (s.x n); pc = s.pc + 4 }
+next_in_call result s = record s { x = λ n. cond (eqb n 0) result (s.x n); pc = s.pc + 2 ^ 64 }
 
--- A call that fails may never have taken the lock, so it isn't in the table's order.
-abbrev pub page_access : PageStep → Registers → Option Access
-page_access takes s = cond (eqb (answer s 0) 0) none (some (updates table_at table_size))
-page_access clears s = some (writes (s.x 0 % 2 ^ 64) (cond (eqb (s.x 0) 0) 0 (pages_in (size_asked s) * page_bytes)))
-page_access spoils s = some (writes (s.x 0 % 2 ^ 64) (cond (eqb (answer s 0) 0) (pages_in (size_asked s) * page_bytes) 0))
-page_access gives s = cond (eqb (answer s 0) 0) (some (updates table_at table_size)) none
+mod _ (its : Sizes) where
+  abbrev pub pages_in : (size : ℕ) → ℕ
+  pages_in size = (size + ((page_bytes its) - 1)) / (page_bytes its)
 
--- After an unmapping the bytes may be anything. That new pages are zeros is a mapping's doing.
-abbrev pub page_sets : PageStep → Registers → Bytes → (address : ℕ) → ℕ
-page_sets takes s bytes = λ a. cond (is_granted s bytes && has_entry (answer s 0) (size_asked s) a) 1 (bytes a)
-page_sets clears _ _ = λ _. 0
-page_sets spoils s _ = λ _. answer s 69 % 256
-page_sets gives s bytes = λ a. cond (has_entry (s.x 0 % 2 ^ 64) (size_asked s) a) 0 (bytes a)
+  abbrev pub entry_of : (start : ℕ) → ℕ
+  entry_of start = (table_at its) + start / (page_bytes its)
 
-abbrev pub after_pages : PageStep → Registers → Bytes → Registers
-after_pages takes s bytes = next_in_call (granted s bytes) s
-after_pages clears s _ = returned_with (s.x 0) s
-after_pages spoils s _ = next_in_call (s.x 0) s
-after_pages gives s _ = returned s
+  abbrev pub has_entry : (start size address : ℕ) → Bool
+  has_entry start size address = not (ltb address (entry_of start)) && ltb address (entry_of start + pages_in size)
+
+  -- **The kernel's answer is where it would like to map, and the table it finds decides.** If one of the pages is taken, none is given. The
+  -- last page below 2^47 is never given.
+  abbrev pub is_granted : Registers → Bytes → Bool
+  is_granted s bytes =
+      (ltb 0 (answer s 0) && eqb (answer s 0 % (page_bytes its)) 0)
+      && (not (ltb (2 ^ 47) (answer s 0 + pages_in (size_asked s) * (page_bytes its) + (page_bytes its)))
+        && are_free bytes (entry_of (answer s 0)) (pages_in (size_asked s)))
+
+  abbrev pub granted : Registers → Bytes → ℕ
+  granted s bytes = cond (is_granted s bytes) (answer s 0) no_pages
+
+  -- A call that fails may never have taken the lock, so it isn't in the table's order.
+  abbrev pub page_access : PageStep → Registers → Option Access
+  page_access takes s = cond (eqb (answer s 0) 0) none (some (updates (table_at its) (table_size its)))
+  page_access clears s = some (writes (s.x 0 % 2 ^ 64) (cond (eqb (s.x 0) no_pages) 0 (pages_in (size_asked s) * (page_bytes its))))
+  page_access spoils s = some (writes (s.x 0 % 2 ^ 64) (cond (eqb (answer s 0) 0) (pages_in (size_asked s) * (page_bytes its)) 0))
+  page_access gives s = cond (eqb (answer s 0) 0) (some (updates (table_at its) (table_size its))) none
+
+  -- After an unmapping the bytes may be anything. That new pages are zeros is a mapping's doing.
+  abbrev pub page_sets : PageStep → Registers → Bytes → (address : ℕ) → ℕ
+  page_sets takes s bytes = λ a. cond (is_granted s bytes && has_entry (answer s 0) (size_asked s) a) 1 (bytes a)
+  page_sets clears _ _ = λ _. 0
+  page_sets spoils s _ = λ _. answer s 69 % 256
+  page_sets gives s bytes = λ a. cond (has_entry (s.x 0 % 2 ^ 64) (size_asked s) a) 0 (bytes a)
+
+  abbrev pub after_pages : PageStep → Registers → Bytes → Registers
+  after_pages takes s bytes = next_in_call (granted s bytes) s
+  after_pages clears s _ = returned_with (s.x 0) s
+  after_pages spoils s _ = next_in_call (s.x 0) s
+  after_pages gives s _ = returned s
 
 abbrev pub accesses_of : Op → Registers → Option Access
 accesses_of (chip i) s = access_of i s
-accesses_of (pages it) s = page_access it s
+accesses_of (pages its it) s = page_access its it s
 accesses_of only_returns _ = none
-accesses_of frees_pages s = some (writes (s.x 0 % 2 ^ 64) (freed_size s))
 
 -- Only the bytes of the access count, so it needn't say of the others that they stay.
 abbrev pub sets : Op → Registers → Bytes → (address : ℕ) → ℕ
 sets (chip i) s bytes = set_bytes i s bytes
-sets (pages it) s bytes = page_sets it s bytes
+sets (pages its it) s bytes = page_sets its it s bytes
 sets only_returns _ bytes = bytes
-sets frees_pages _ _ = λ _. 0
 
 abbrev pub carries_out : Op → Machine → Machine
 carries_out (chip i) now = execute i now
-carries_out (pages it) now =
-    record { registers = after_pages it now.registers now.bytes; bytes = page_sets it now.registers now.bytes }
+carries_out (pages its it) now =
+    record { registers = after_pages its it now.registers now.bytes; bytes = page_sets its it now.registers now.bytes }
 carries_out only_returns now = record { registers = returned_from_others now.registers; bytes = now.bytes }
-carries_out frees_pages now = record { registers = returned now.registers; bytes = λ _. 0 }
 
 -- A call that fails frees nothing.
-pub failed_frees_nothing : (s : Registers) → eqb (answer s 0) 0 ≡ false → freed_size s ≡ 0
-failed_frees_nothing s fails = rw fails refl
+pub failed_frees_nothing : (its : Sizes) (s : Registers) → eqb (answer s 0) 0 ≡ false
+    → (page_access its spoils s ≡ some (writes (s.x 0 % 2 ^ 64) 0)) × (page_access its gives s ≡ none)
+failed_frees_nothing its s fails = (rw fails refl, rw fails refl)
