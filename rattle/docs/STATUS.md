@@ -141,8 +141,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         accepted, 678 steps in 25 jobs and no faults. None of Quick's own steps was reused. The baseline's part took 219 steps from
         the baseline's run above, and the compiler and AnTT came from there too. GitHub shows it as failed, as it does each run of
         only some parts.
-      - **35 wrong variants** were refused, each at the claim that it breaks, and a control was accepted, on GitHub without reuse. Four
-        of them were made sharper after that commit, and those versions ran on an M3 Pro with a store.
+      - **Wrong variants: 35 were refused on GitHub, without reuse, but only 22 of those refusals show that the variant is wrong.** 13 are at a
+        claim, 8 at the changed function's own promise and 1 at which instruction the word is. The other 13 show nothing: nine were refused
+        only because a lemma still spells the old text, and four because a name in the proof was gone. We found that on 24 December, after
+        the box was ticked, and are rewriting them. None was accepted, and the theorems don't rest on them. A control was accepted, as it should be.
       - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
         shares with O3. None of them rests on an axiom.
         It read the terms of GitHub's run too, on an M3 Pro, with the same result: both kernels accept all 32, and no statement differs.
@@ -204,8 +206,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         not a proof. The verdict names the crates that are accepted in part, and what is left out of them.
         O3's and Quick's steps were also compared with an earlier run that had a store: 713 have a counterpart there, and it had taken 704 of
         those from its store. The other 337 were accepted on GitHub all the same, and only the comparison lacks them.
-      - **239 wrong variants** were refused on GitHub, and two controls accepted, as in our own runs before O3 was joined with Quick. In those we
-        read each refusal by hand. GitHub's were compared by name.
+      - **Wrong variants: 239 were refused, but only 151 of those refusals show that the variant is wrong.** 63 are at the changed function's
+        postcondition, 70 at a claim about what the instruction does or needs, and 18 at which instruction the word is. The other 88 were
+        refused only because a lemma still spells the old word, which shows nothing. We found that after the box was ticked, and are
+        rewriting them. No wrong variant was accepted, and the theorems don't rest on them: what's missing is the evidence that the proof
+        catches those 88 mistakes. Two controls were accepted, as they should be.
       - **AnTT's second checker** read O3's theorems on GitHub too, with two kernels: 23 theorems, none of them on an axiom.
       - **Tests.** Of 921 of the original's tests with native O3, 900 pass and 21 fail. 19 of these fail with the baseline too. The other two,
         `ffi/reserve` and `ffi/chosen_reserve`, differ from the baseline: they recurse without end and have to run out of stack, and O3 makes
