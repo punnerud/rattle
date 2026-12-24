@@ -109,8 +109,10 @@ what they give the compiler (`parts.py`), so it doesn't matter why a module is m
 | `x86/assembler` (`assembler`) | 31 of 32 modules | `lemmas/Stubs`: code that was given the linker's stubs does what it did before | Not used by the port: see below |
 | `codegen` | 138 of 139 modules | `specs/Lemmas/AnyClaim`: a claim that is verified of a program's MIR also holds of the built file | Not used by the port: see below. So it is not shown for ARM64 |
 
-`runtime_theory` has only lemmas and no function, so its row in `statements.tsv`, that all its functions meet their contracts, says nothing
-by itself. AnTT checks the lemmas of the 42 modules. What they show for a program is in the theorems that use them, as `linked_image`.
+Twelve crates in `statements.tsv` have only lemmas and no function: `arm64_darwin`, `arm64_decoding`, `arm64_loading`, `arm64_processor`,
+`arm64_theorems`, `arm64_theory`, `arm64_witness`, `o3_interface`, `runtime_theory`, `table_linking`, `x64_linking` and `x64_refinement`.
+Their row `Rattle-CRATE-crate-link.theorem`, that all functions meet their contracts, says nothing by itself. AnTT checks their lemmas. What
+those show for a program is in the theorems that use them, as `linked_image` uses `runtime_theory`'s.
 
 The original leaves out neither of the table's last two, as both hold for x86-64. Here both are in `over/absent`:
 
