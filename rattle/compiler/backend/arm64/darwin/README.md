@@ -72,6 +72,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Asking.antt`, `AskingProgram.antt`, `AskingCode.antt`, `AdapterCode.antt` | A `main` that calls `getpid` through `extern "C"`, that it's safe, its code, and the adapter's | proved |
 | `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
 | `lemmas/Copying.antt` | `copying_is_not_covered`: the check that no word writes SP refuses a `_call_c` that copies arguments to the stack | proved |
+| `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -255,6 +256,28 @@ What an ARM64 entry beside `x86_64` in `logic/semantics/language/src/Target.antt
 calls and `linux_calls`, the size of a page (4 KiB there, 16 KiB here), the memory order of `RattleMachine`, and
 each premise that says `is_for_x86` (`FitsBackend`). None of that matters to a program without system
 calls, mappings and threads, so it is left for the steps that need it.
+
+## The way in from C
+
+C reaches the program's code through `_enter`: when it calls back, and when it calls a function of a Rattle library.
+`enter_gives_back` (`EnteredWhole.antt`) follows all its 74 words on the processor's model. C gets back SP, X19 to X30 and
+V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
+
+- **The words are the runtime's.** `is_what_is_written` says that they are what `enter` in `runtime/specs/Darwin.antt`
+  writes, and `has_enter` that a linked program has them, with a `BL` to each of the two routines that the linker chose.
+- **X21 and X22 don't matter.** The program's code may use them as it likes. `_enter` finds its frame again by the word at the
+  SP that the code got, and the frame has all of C's registers, these two as well.
+- **Premises about our own code**: `_lend`, the program's code and `_take_back` each come to the word after the call to it. They
+  may ask the kernel on the way (`Way`), and what the thread may read and write can be something else afterwards, as when
+  `_lend` maps a stack. After each of them the thread still has the block, the frame and the 4096 bytes below the block (`IsReady`).
+  **None of this is proved from the two routines' own words**, and no contract says yet which words they are.
+- **That they leave SP and `_enter`'s frame alone is no premise where they run with rights that leave the frame out**
+  (`code_keeps`, `lend_keeps`, `take_back_keeps`, by `Within.antt`): no step of theirs writes SP or what they may not write.
+  This covers only a stretch that asks the kernel for nothing. `_lend` asks it when it maps a stack, and so may the program's
+  code, so for those it is still a premise.
+- **What it assumes about C** is 22 [below](#what-is-assumed).
+- **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
+  about `from_c`, by which a thread's end comes in.
 
 ## `read`, `write` and `exit_group`
 
@@ -445,6 +468,12 @@ following.
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
 21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16.
+
+**For code that C calls** (`HasRun` in `CalledFromC.antt`, a premise of `enter_gives_back`)
+
+22. C that the program's code calls in turn leaves two places alone: the 8 bytes at the SP that the code got from `_enter`, and
+    the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
+    this: it says nothing of a program that C calls back.
 
 **A read with no room** is a `pread` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
 waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
