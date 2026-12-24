@@ -416,9 +416,9 @@ compiler's:
   doesn't read their proofs. For those in `library/`, `check.sh` then runs `targets.py`, which proves them. The others' theorems
   are the ones that the x86 build runs, on the same files. Those of `core`, `alloc` and `std` leave out the modules that their
   `BUILD.bazel` lists as `unproved`.
-- **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps. The next section
-  lists the differences. `targets.tsv` lists every crate whose theorem depends on the target, and for which targets
-  `check.sh` proves it. The library is proved for both.
+- **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps.
+  [The next section](#what-the-shipped-compiler-has-and-this-proof-doesnt) says what that leaves out. `targets.tsv` lists every
+  crate whose theorem depends on the target, and for which targets `check.sh` proves it.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
   `codegen/common/linking` that name x86's crates, and those that need them: [30 of 72 and 2 of 29](#what-is-left-out). A
@@ -455,26 +455,31 @@ compiler's:
 
 ## What the shipped compiler has and this proof doesn't
 
-The compiler for Macs is built for `aarch64-macos` and with the encoder in `assembler/` and `encode/`. In the crates that
-`prove.py` reads, these lines differ from what it proves.
+The theorems about the compiler are about its sources as for `x86_64-linux`: that is the target that `prove.py` gives in all
+steps. The compiler for Macs is built for `aarch64-macos`, with the files of `over/` on its sources, as `prove.py` has them
+([`M7-proved/enable.py`](../../../tools/arm64-port/M7-proved/enable.py)). So what differs is what a `cfg` chooses. A `cfg` for
+macOS takes its code out of a proof for `x86_64-linux` altogether. No `cfg` in the compiler or the library chooses by the
+processor.
 
-By `cfg`:
+**These sources ship, and no proof for any target reads them:**
 
-| File | On macOS |
-| --- | --- |
-| `library/std/src/sys.rs` | libSystem (`darwin`, `macos`) in place of Linux's system calls, unless std has the feature `linux-calls` |
-| `library/std/src/os.rs` | also `os::darwin`, on the same condition |
-| `library/heap/src/host.rs` | large blocks aren't mapped 4 KiB longer than whole units |
-| `library/std/src/env/consts.rs` | other values of `ARCH`, `OS`, `DLL_EXTENSION` and `DLL_SUFFIX` |
-| `compiler/backend/macho/image/src/sign/digest.rs` | Apple's `CC_SHA256` in place of our SHA-256 |
+- `library/std/src/sys/macos.rt` and `sys/macos/`, `sys/darwin.rt`, `sys/interpreted.rt`, `os/darwin.rt` and `os/darwin/`, about
+  3,260 lines: std's system calls through libSystem, which `sys.rs` and `os.rs` choose on macOS unless std has the feature
+  `linux-calls`. The functions of libSystem have no contracts.
+- `compiler/cli/src/imports/host.rt`, which `imports.rs` chooses on macOS. `cli` has no theorem on ARM64 at all.
 
-The functions of libSystem have no contracts, so nothing that calls them can be proved yet.
+**The compiler's own binary links that layer of std**, and so does a program that is built without `--prove`. The theorems about
+the compiler assume the contracts of std as for Linux. A build with `--prove` has std with `linux-calls` instead, and its system
+calls go through `runtime/darwin/shim.c`, which is C and isn't proved.
 
-By `Instruction::WRITES_A64`, a constant of the encoder that is true only in `assembler/`:
+For `aarch64-macos` only the library is proved, and no crate of the compiler. The last run that we know of for `std` and what it
+uses (`core`, `access`, `alloc`, `global`, `heap` and `os`) is the step that compares direct and proved programs in
+[run 51514347451](https://github.com/punnerud/rattle-mpe/actions/runs/51514347451), of commit 10ccd2378. It reads what a `cfg`
+chooses for macOS in `heap/src/host.rs` (large blocks aren't mapped 4 KiB longer than whole units) and in `std/src/env/consts.rs`.
+`arena` and `bump` aren't among them: see [ci-proofs](../../../tools/ci-proofs/README.md#the-librarys-proofs-for-macos).
 
-| File | With it |
-| --- | --- |
-| `codegen/baseline/src/statics/main_thunk.rt` | the start keeps the return address in a frame |
-| `codegen/baseline/src/memory/routines.rt` | copying and comparing leave out x86's string instructions and alignment |
-| `abi/tables/src/line.rt` | the tables' routines save and restore the return address |
-| `runtime/src/lib.rt` | the macOS start and thread routines in place of Linux's |
+One more file differs by `cfg`, `macho/image/src/sign/digest.rs`. The compiler that we ship has our own SHA-256 there, which is the
+one that the proof reads. Only a build with an experimental option uses Apple's `CC_SHA256`. Such a build also has the older
+encoder, `assembler/`, which no proof covers, and with its `Instruction::WRITES_A64` other code in
+`codegen/baseline/src/statics/main_thunk.rt`, `codegen/baseline/src/memory/routines.rt`, `abi/tables/src/line.rt` and
+`runtime/src/lib.rt`.

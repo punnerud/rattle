@@ -373,6 +373,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     through library stubs to the named imports. The system supplies the addresses.
     That proof and those about the start's C helper aren't checked today: clang's helper has another layout, and
     [M7-validate](../tools/arm64-port/M7-validate/) then assumes the full helper contract.
+    No proof reads std's macOS system calls, which the compiler itself links: [what the proofs leave out](../compiler/backend/arm64/README.md#what-the-shipped-compiler-has-and-this-proof-doesnt).
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
