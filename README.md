@@ -82,7 +82,7 @@ is what the rest of M7 is for.
 - [ ] Upstream's test suites, the oldest supported macOS, and releases tested on a clean Mac
   - [ ] `rattle/tests`: run by hand on a Mac, with some failures and some left out ([counts](rattle/tools/arm64-port/upstream-tests/COUNTS.md)). The compiler has changed since
   - [ ] `//compiler:runs`, and the tests of the library, the examples and the tools: not run
-  - [ ] AnTT's own `cargo test`: two of its packages run by hand
+  - [ ] AnTT's own `cargo test`: some of its packages run by hand on a Mac. Four tests and a part of a fifth can only run on Linux, and no run there is recorded
   - [ ] The memory and allocator tests of `rattle/bootstrap/image`: not run
 
 The whole check of today's proofs passed on GitHub for the first time on 2026-12-24, from nothing: [865 steps in 17 jobs](https://github.com/punnerud/rattle-mpe/actions/runs/51455722352). It doesn't cover what the compiler itself writes for ARM64.
