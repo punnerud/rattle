@@ -99,11 +99,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   baseline generator's specification asks for: such code does on ARM64 what its MIR says, with ARM64's own rules for the
   order of memory. That the generator's own functions, the runtime's and the tables' meet their specifications is proved for ARM64 too. The
   compiler now writes its code with the encoder that they cover, and each routine of the runtime is proved to be made of words that the
-  model has a meaning for. **It isn't a proved ARM64 baseline yet**: `codegen`, which puts whole programs together, has an accepted theorem for
-  ARM64, about each function in an image of less than 2 GiB, but it's still to be checked from nothing, and what the runtime's routines do
-  isn't proved (M7.6).
-  Quick, O3 and `--compact` still use the older encoder, which isn't proved. Only a build with `--proved-quick` has Quick with
-  the proved one.
+  model has a meaning for. `codegen`, which puts whole programs together, has an accepted theorem for ARM64 too, about each function in an
+  image of less than 2 GiB. **It isn't a proved program yet**: what the runtime's routines do isn't proved (M7.6).
+  Quick, O3 and `--compact` still use the older encoder, which isn't proved.
+  Only a build with `--proved-quick` has Quick with the proved one.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](../tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -127,8 +126,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     `arm64_implements` proves it for the code that [our baseline generator's specification](../compiler/backend/arm64/README.md#what-is-proved)
     asks for, with an example program that meets every premise, and the generator's own functions are proved to write
     such code. `codegen`'s theorem carries this to whole images of less than 2 GiB: once the file is loaded and started, each function's code does
-    what its MIR says. That is the baseline's part of this box, and the compiler uses the encoder of the proof. Quick and O3
-    aren't covered. The limit of 2 GiB is a premise of
+    what its MIR says. That is the baseline's part of this box, and the compiler uses the encoder of the proof. Open: Quick and O3
+    have to be covered. The limit of 2 GiB is a premise of
     the theorem. The compiler refuses Mac programs of that size too, but the theorem also counts 24 bytes for each pointer in a static. So smaller programs with
     very many pointers build, and nothing here covers them.
     The theorem's own statement is still about an ELF file that Linux loads, and it has `CanLink` as a premise, which asks every

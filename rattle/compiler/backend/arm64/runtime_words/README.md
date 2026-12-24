@@ -11,6 +11,9 @@ about that function's own result, for all registers and offsets that it takes.
 The runtime writes each of its words by one of these functions, for the default encoder and for the proved one. Which words a routine
 has isn't specified, so nothing here says what a routine does.
 
+`any_word` is about the type instead of one function: whatever a `Word` is, the model decodes it, or it is `brk #0` or `udf #0`. The runtime
+promises that its finished routines are made of such words (`IsMade` in `../../runtime/specs/Made.antt`).
+
 ## The words that aren't pairs
 
 `src/others.rt` has the functions for the 31 forms of the runtime's encoder that aren't pairs: sums and masks, moves, loads and stores of one

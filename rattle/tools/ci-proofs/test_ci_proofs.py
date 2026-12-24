@@ -7,7 +7,7 @@ wrong variants, which it refuses where prove.py asks for that. Then the commands
 with those of the jobs, word for word."""
 import collections, contextlib, io, json, os, re, subprocess, sys, tempfile, unittest
 sys.dont_write_bytecode = True
-import ci_proofs
+import ci_proofs, tools
 
 os.environ |= {"COMMIT": "c" * 40, "RUN": "1"}
 MAC_ONLY = "hardware"
@@ -40,14 +40,10 @@ def stand_in(prove, seen, out):
             return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
         if differs(tree, prove.WRITER) and (crate, step) == ("assembler", "theorem"): return "assembler-not_loadable"
         if differs(tree, prove.FIELDS) and (crate, step) == ("object", "contracts"): return "--> x/object/lemmas/Stubs.antt"
+        if differs(tree, prove.REFERENCES) and (crate, step) == ("assembler", "contracts"): return "--> x/assembler/lemmas/Symbols.antt"
         if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns"
         if (crate, step) == ("first_value", "typing") and "pos 1" in text_of(f"{tree}/{prove.CRATES[crate][0]}/proofs/Invariants.antt"):
             return "COUNT doesn't have the type and first value"
-        if (crate, step) == ("codegen", "contracts"):
-            for _, file, edits, module in prove.WRONG_PROGRAMS:
-                if module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
-        if (crate, step) == ("codegen", "theorem") and all(differs(tree, file) for _, file, *_ in prove.WRONG_CODE):
-            return "".join(f"\nerror: {claim}" for *_, claim in prove.WRONG_CODE)
         text = differs(tree, prove.LINKING)
         if text and (crate, step) == ("arm64_theorems", "contracts"):
             module, = [m for _, edits, m in prove.EVERY_THEOREM if text == edited(prove.LINKING, edits)]
@@ -57,6 +53,8 @@ def stand_in(prove, seen, out):
                 if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
             if step == "theorem" and all(differs(tree, file) for _, file, *_ in prove.WRONG_CODE):
                 return "".join(f"\nerror: {claim}" for *_, claim in prove.WRONG_CODE)
+        for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
+            if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: {why}"
         for _, file, old, new, where in prove.O3_WRONG:
             at, own = f"{tree}/{file}", f"{prove.HERE}/over/{file}"
             if where == f"{crate} {step}" and not os.path.islink(at) and text_of(at) == text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}").replace(old, new, 1):
@@ -84,7 +82,7 @@ def play(what, out):
     prove.parts.RECORD = os.environ.get("RECORD", prove.parts.RECORD)
     seen, said = [], io.StringIO()
     run = stand_in(prove, seen, os.path.realpath(out))
-    def note(result, note=lambda *_: None):
+    def note(result, note=lambda *_: None, kept=None):
         def noted(words, cwd):
             code, text = run(words, cwd)
             note(words[words.index("--crate-name") + 1], words[1], code)
@@ -267,7 +265,7 @@ class Steps(unittest.TestCase):
         with tempfile.TemporaryDirectory() as at:
             os.makedirs(at + "/a/proved/x.theorem.cache")
             put(at + "/a/proved/x.theorem", "t"); put(at + "/a/proved/x.contracts", "c")
-            put(at + "/a/arm64-theorems-1.json", '{"finished": true, "made": {}}')
+            put(at + "/a/arm64-theorems-1.json", '{"finished": true, "made": {}, "kept": {}}')
             with contextlib.redirect_stdout(io.StringIO()): ci_proofs.pack("arm64-theorems-1", at + "/a", at + "/t.tar.zst")
             sum = ci_proofs.sum_of(at + "/t.tar.zst")
             with self.assertRaises(SystemExit): ci_proofs.unpack(at + "/t.tar.zst", at + "/b", "0" * 64)
@@ -275,8 +273,116 @@ class Steps(unittest.TestCase):
             ci_proofs.unpack(at + "/t.tar.zst", at + "/b", sum)
             self.assertEqual(sorted(os.listdir(at + "/b/proved")), ["x.theorem", "x.theorem.cache"])
             self.assertEqual(json.loads(text_of(at + "/b/used.json")), {"t.tar.zst": sum})
-            put(at + "/a/arm64-theorems-1.json", '{"finished": false, "made": {}}')
+            # One that failed gives no sum, and packs only what its accepted steps wrote.
+            put(at + "/a/arm64-theorems-1.json", '{"finished": false, "made": {}, "kept": {}}')
             with self.assertRaises(SystemExit): ci_proofs.pack("arm64-theorems-1", at + "/a", at + "/t.tar.zst")
+            put(at + "/a/arm64-theorems-1.json", '{"finished": false, "made": {}, "kept": {"x theorem": {"files": {"x.theorem": "s"}}}}')
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said): ci_proofs.pack("arm64-theorems-1", at + "/a", at + "/t.tar.zst")
+            self.assertNotIn("sum=", said.getvalue())
+            ci_proofs.unpack(at + "/t.tar.zst", at + "/c")
+            self.assertEqual(os.listdir(at + "/c/proved"), ["x.theorem"])
+
+    def test_steps_of_an_earlier_run(self):
+        """`run` itself, with a program in the compiler's place that writes its own words, twice."""
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            own = stand_in_tools(at)
+            put(at + "/rattle", """#!/bin/sh
+step=$1; while [ "$1" != --output ]; do shift; done
+[ "$step" = logic ] && { mkdir -p "$2"; to=$2/checked; } || to=$2
+echo "$step" > "$to"; [ "$step" != contracts ] || { mkdir -p "$2.cache"; echo term > "$2.cache/term"; }
+echo "$step $2" >> "$(dirname "$0")/ran"
+""")
+            def go(out, run, **more):
+                put(at + "/ran")
+                r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", "arm64-ground", out], env={**os.environ, **own, "RUN": run, "JOBS": "3", **more}, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+                return json.loads(text_of(out + "/arm64-ground.json")), len(text_of(at + "/ran").splitlines())
+            first, ran = go(at + "/out", "1")
+            self.assertEqual((len(first["kept"]), len(first["commands"]), first["reused"]), (ran, ran, {}))
+            put(at + "/out/result.json", json.dumps(first))
+            again, count = go(at + "/again", "2", EARLIER=at + "/out")
+            self.assertEqual((count, set(again["reused"].values()), len(again["reused"])), (0, {"1"}, ran))
+            self.assertEqual(again["steps"], first["steps"])
+            self.assertEqual(again["kept"], first["kept"])  # with the run that each is from
+            for name in ("core.contracts.cache/term", "logic-whole/checked"): self.assertTrue(os.path.isfile(f"{at}/again/proved/{name}"))
+            # One with another key, and one whose file isn't what it was, are run again, and no others: they write the same bytes, so what reads them has the same key.
+            changed = json.loads(json.dumps(first)); changed["kept"]["core interface"]["key"] = "0" * 64
+            put(at + "/out/result.json", json.dumps(changed)); put(at + "/out/proved/os.interface", "damaged")
+            third, count = go(at + "/third", "3", EARLIER=at + "/out")
+            self.assertEqual(set(first["kept"]) - set(third["reused"]), {"core interface", "os interface"})
+            self.assertEqual(count, 2)
+            put(at + "/antt-core", "another"); put(at + "/rattle", text_of(at + "/rattle") + "# another\n")
+            r = subprocess.run([sys.executable, "-B", ci_proofs.__file__, "run", "arm64-ground", at + "/fourth"], env={**os.environ, **own, "EARLIER": at + "/out"}, capture_output=True, text=True)
+            self.assertIn("another compiler", r.stderr)
+            # The verdict: a fault in a run that may take none, and never a full check in one that may.
+            want = {"arm64-ground": ci_proofs.fresh("steps", "arm64-ground").splitlines()}
+            needs = {n: {"result": "success"} for n in ("plan", "build", "arm64-ground")}
+            sums = {k: again["used"][k] for k in ("rattle", "antt")}
+            self.assertEqual(ci_proofs.faults(want, [again], needs, "c" * 40, "2", sums, True), [])
+            self.assertEqual(ci_proofs.faults(want, [again], needs, "c" * 40, "2", sums), ["arm64-ground: steps of runs 1, and this run may take none"])
+            os.makedirs(at + "/results"); put(at + "/results/a.json", json.dumps(again)); put(at + "/needs", "{}")
+            said, faults = io.StringIO(), ci_proofs.faults
+            ci_proofs.faults = lambda *_: []
+            try:
+                with contextlib.redirect_stdout(said), self.assertRaises(SystemExit) as end: ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
+            finally: ci_proofs.faults = faults
+            self.assertEqual(end.exception.code, 10)
+            self.assertIn(f"ACCEPTED, {ran} OF {ran} STEPS REUSED from runs 1, BUT THIS IS NO FULL CHECK FROM NOTHING", said.getvalue().splitlines()[0])
+            print(f"\n{ran} steps of a ground job, all taken by a second run")
+
+    def test_the_input_of_the_tools(self):
+        for path, part, is_in in (("rattle/compiler/mir/src/lib.rt", "tools", True), ("rattle/compiler/mir/src/lib.rt", "image", False), ("antt/crates/antt/src/main.rs", "antt", True),
+                                  ("rattle/compiler/mir/lemmas/A.antt", "tools", False), ("rattle/compiler/mir/tests/src/lib.rt", "tools", False), ("rattle/compiler/resolve/src/tests/a.rt", "tools", True),
+                                  ("rattle/compiler/backend/arm64/assembler/src/lib.rt", "tools", False), ("rattle/compiler/backend/abi/tables/model/src/A.antt", "tools", True), ("rattle/logic/sep/src/A.antt", "tools", True)):
+            self.assertEqual(tools.is_read(path, part), is_in, path)
+        kept = tools.ROOT
+        with tempfile.TemporaryDirectory() as at:
+            tools.ROOT = at = os.path.realpath(at)
+            try:
+                for path in ("antt/a.rs", "rattle/third_party/x/b.rt", "rattle/third_party/unused", "rattle/compiler/c/lemmas/L.antt"): os.makedirs(os.path.dirname(f"{at}/{path}"), exist_ok=True); put(f"{at}/{path}", "1")
+                os.makedirs(at + "/rattle/compiler/c/src"); os.symlink("../../../third_party/x/b.rt", at + "/rattle/compiler/c/src/b.rt")
+                self.assertEqual(tools.inputs("tools"), ["antt/a.rs", "rattle/compiler/c/src/b.rt", "rattle/third_party/x/b.rt"])
+                os.environ |= {"SEED_SHA256": "s", "ImageOS": "o", "ImageVersion": "v"}
+                keys = lambda: [tools.key(p) for p in ("antt", "tools")]
+                before = keys()
+                put(at + "/rattle/compiler/c/lemmas/L.antt", "2"); self.assertEqual(keys(), before)
+                put(at + "/rattle/third_party/x/b.rt", "2"); after = keys()  # only the link's target
+                self.assertEqual((after[0], after[1] == before[1]), (before[0], False))
+                os.chmod(at + "/antt/a.rs", 0o755); self.assertFalse(set(keys()) & {*before, *after})
+                last = keys(); os.environ["ImageVersion"] = "w"; self.assertFalse(set(keys()) & set(last))
+                os.remove(at + "/rattle/third_party/x/b.rt")
+                with self.assertRaisesRegex(SystemExit, "which isn't here"): tools.inputs("tools")
+            finally: tools.ROOT = kept
+
+    def test_who_may_have_made_it(self):
+        good = {"path": tools.WORKFLOW + "@main", "event": "workflow_dispatch", "head_repository": {"full_name": "a/b"}, "repository": {"full_name": "a/b"}}
+        kept = tools.gh
+        try:
+            for change, is_ours in (({}, True), ({"event": "schedule"}, True), ({"event": "pull_request"}, False), ({"event": "pull_request_target"}, False), ({"path": ".github/workflows/other.yml"}, False),
+                                    ({"head_repository": {"full_name": "fork/b"}}, False)):
+                tools.gh = lambda *_: json.dumps({**good, **change})
+                self.assertEqual(tools.is_ours("1", "a/b"), is_ours, change)
+        finally: tools.gh = kept
+
+    def test_keeping_the_tools(self):
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/t/generated"); put(at + "/t/rattle", "r"); put(at + "/t/generated/a", "a")
+            os.environ |= {"GITHUB_RUN_ID": "7", "GITHUB_REPOSITORY": "a/b"}
+            with contextlib.redirect_stdout(io.StringIO()): tools.keep("tools-k", at + "/t", at + "/k.tar.zst")
+            os.remove(at + "/t/from.json")
+            gh, runs, download = tools.gh, tools.runs_with, tools.download
+            def fake(run, name, folder, repo): os.makedirs(folder); subprocess.run(["cp", at + "/k.tar.zst", folder], check=True)
+            tools.runs_with, tools.download = lambda *_: iter([made_by]), fake
+            try:
+                for made_by, name, is_taken in (("7", "tools-k", True), ("8", "tools-k", False), ("7", "tools-other", False)):
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()): self.assertEqual(tools.fetch(name, at + "/f"), is_taken)
+                    if is_taken:
+                        with contextlib.redirect_stdout(io.StringIO()): tools.compare(at + "/t", at + "/f")
+                        put(at + "/f/rattle", "x")
+                        with self.assertRaisesRegex(SystemExit, "other bytes than the kept ones: rattle"): tools.compare(at + "/t", at + "/f")
+            finally: tools.gh, tools.runs_with, tools.download = gh, runs, download
 
     def test_a_list_with_an_unproved_crate(self):
         kept = ci_proofs.X86

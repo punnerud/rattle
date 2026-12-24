@@ -430,6 +430,8 @@ WRITER = "over/" + B + "x86/assembler/src/assembler.rt"
 ODD_CODE = ("    Code::new(vec![0; 8], vec![address])", "    let _ = address;\n    Code::new(vec![0], Vec::new())")
 FIELDS = "../object/specs/Stubs.antt"
 WORD_WITH_STUB = ("suits_stub NearWord = false", "suits_stub NearWord = true")
+REFERENCES = "over/" + B + "x86/assembler/specs/Assembler.antt"
+FIELD_WITH_STUB = ("field_for _ = NearWord", "field_for _ = Near")
 # A word that another thread may be storing, read with LDR.
 LINES = "../abi/tables/src/line.rt"
 PLAIN_LOAD = ("asm.emit(Instruction::load_shared(to, from))", "asm.emit(Instruction::Mov(to, assembler::Source::Mem(from)))")
@@ -589,6 +591,66 @@ def word_with_stub(tree, proof):
     if not re.search(r"--> \S*object/lemmas/Stubs\.antt", said): raise Surprise(f"a stub for a NearWord: refused, but not in Stubs:\n{said[:3000]}")
     print("refused in Stubs: a stub for a NearWord", flush=True)
     shutil.rmtree(keep)
+
+
+def field_with_stub(tree, proof):
+    """The generator's references can't have a field that the linker may give an x86 stub."""
+    keep = OUT + "/wrong"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    at = changed(tree, REFERENCES, [FIELD_WITH_STUB])
+    code, said = Proof(tree, keep).contracts("assembler")
+    os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{REFERENCES}"), at)
+    if not code: raise Surprise("accepted, but wrong: a reference that may get a stub")
+    if not re.search(r"--> \S*assembler/lemmas/Symbols\.antt", said): raise Surprise(f"a reference that may get a stub: refused, but not in Symbols:\n{said[:3000]}")
+    print("refused in Symbols: a reference that may get a stub", flush=True)
+    shutil.rmtree(keep)
+
+
+# What the routines' crates must not do, and what the refusal has to say, which names the claim that it makes false. Each crate promises that its code is made
+# of `Word`s, so a word that is none has to be refused where it gets in. The first is a control.
+MACOS, START, WORDS, PUSHED = "../runtime/src/macos_arm64.rt", "../runtime/src/macos_arm64/start.rt", "../runtime/words/src/others.rt", "../abi/ffi/adapters/src/pushed.rt"
+WRONG_ROUTINES = [
+    ("only a comment in the words", "runtime_words", WORDS, "/// `br xn`.", "/// `br xn`, to an address.", None),
+    ("a Word that is of no form", "runtime_words", WORDS, "/// `br xn`.",
+     "/// No form's.\npub fn odd() -> Word {\n    Word { bits: 1 }\n}\n\n/// `br xn`.", "IsWord 1"),
+    ("a routine with a number that is no Word", "runtime", MACOS, "&words.word(index).bits().to_le_bytes()",
+     "&(words.word(index).bits() | 1).to_le_bytes()", "bit_or known.bits.result 1"),
+    ("a routine that isn't made of words", "runtime", MACOS, 'definitions.push(routine(Runtime::Wake, "_wake", &calling(routines::WAKE), entry));',
+     'definitions.push(crate::routine(Runtime::Wake, "_wake", crate::breakpoint()));', "macos_arm64-object-loop-call-init-goal"),
+    ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&pushed::tail(), main));",
+     "asm.append(&crate::breakpoint());", "macos_arm64-start_code-returns-goal"),
+    # The claim is about how many words the frame has. That they keep C's registers isn't said yet: M7.6.
+    ("a frame for C without q14 and q15", "runtime", START, "for pair in 0..4u32 {\n        w.put(runtime_words::stp_q(", "for pair in 0..3u32 {\n        w.put(runtime_words::stp_q(",
+     "macos_arm64-start-open_c_frame-returns-goal"),
+    ("a stub with a number that is no Word", "adapters", PUSHED, "&runtime_words::b(0).bits().to_le_bytes()",
+     "&(runtime_words::b(0).bits() + 1).to_le_bytes()", "little_endian 4 known.bits-2.result"),
+]
+
+
+def wrong_routines(tree, proof):
+    keep = OUT + "/wrong"
+    for name, crate, file, old, new, why in WRONG_ROUTINES:
+        shutil.rmtree(keep, ignore_errors=True)
+        subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+        wrong = Proof(tree, keep)
+        at = changed(tree, file, [(old, new)])
+        try:
+            wrong.interface(crate)
+            code, said = wrong.contracts(crate)
+            if code: raise Surprise(f"{name}: refused before its functions were read:\n{said[:3000]}")
+            try: wrong.theorem(crate)
+            except Surprise as e: said = str(e)
+            else: said = ""
+        finally: os.remove(at); os.symlink(os.path.realpath(f"{HERE}/{file}"), at)
+        if why is None:
+            if said: raise Surprise(f"the control was refused:\n{said[:3000]}")
+            print(f"accepted: control, {name}", flush=True)
+        elif not said: raise Surprise(f"accepted, but wrong: {name}")
+        elif why not in said: raise Surprise(f"{name}: refused, but not for {why}:\n{said[:3000]}")
+        else: print(f"refused in the claim `{why}`: {name}", flush=True)
+    shutil.rmtree(keep)
+    return sum(1 for *_, why in WRONG_ROUTINES if why)
 
 
 def plain_load(tree, proof):
@@ -793,15 +855,17 @@ def main():
     theorems = wrong_theorems(tree, proof)
     odd_code(tree, proof)
     word_with_stub(tree, proof)
+    field_with_stub(tree, proof)
     plain_load(tree, proof)
     programs = wrong_programs(tree, proof)
+    routines = wrong_routines(tree, proof)
     first_value(tree, proof)
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     in_part = [f"{c} ({count - len(gone)} of {count} modules)" for c, (count, gone) in found.items() if gone]
     print(f"{len(THEOREMS)} of {len(found)} crates have their theorems accepted here, and then their types and first values, with no axiom and nothing marked unproved in them. "
           f"Accepted in part: {', '.join(in_part) or 'none'}. "
-          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a plain load of a shared word, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
+          f"{words} wrong encodings, {theorems} wrong last theorems, code of one byte, a stub for a NearWord, a reference that may get a stub, a plain load of a shared word, {routines} routines that aren't made of words, a thread local's wrong first value, {programs} wrong programs and {model} wrong models are refused, "
           f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.\n"
           f"The {len(rest)} other crates below have only their contracts checked here: {', '.join(rest)}. Nothing of ours reaches them. "
           "Their theorems aren't checked by this script: targets.py checks the library's, and the x86 build's own `theorem` steps the others'. "
