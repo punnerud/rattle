@@ -65,7 +65,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/HearingWhole.antt` | `hearing_program_follows` and `hearing_program_runs`: the same of that program | proved |
 | `lemmas/HandedWhole.antt` | `handed_program_follows` and `handed_program_runs`: a program to which MIR gives the arguments and the environment, in a process with one of each | proved |
 | `lemmas/Adapting.antt`, `Adapted.antt` | `adapter_runs`: the adapter, `_call_c` and the stub, run on the processor's model, do what MIR says of a call of C | proved |
-| `lemmas/Asking.antt`, `AskingCode.antt`, `AdapterCode.antt` | A `main` that calls `getpid` through `extern "C"`, that it's safe, its code, and the adapter's | proved |
+| `lemmas/Asking.antt`, `AskingProgram.antt`, `AskingCode.antt`, `AdapterCode.antt` | A `main` that calls `getpid` through `extern "C"`, that it's safe, its code, and the adapter's | proved |
 | `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
 | `lemmas/Copying.antt` | `copying_is_not_covered`: the check that no word writes SP refuses a `_call_c` that copies arguments to the stack | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
@@ -229,6 +229,8 @@ isn't one of the two functions that find a failure's number (`AreApart`). `askin
 - **Covered**: functions like that one, without arguments, which don't change the program's memory and don't call back.
 - **Open**: arguments, on the stack and in registers, callbacks, functions that read or write the program's memory, `errno`,
   and results that change from call to call.
+- **Each routine goes back by `RET X16`**, with the address that it takes from the program's own stack, and so does
+  `_call_c`. The jumps to libSystem's functions, and between a routine and its stub, stay `BR`.
 - **The adapter's and `_call_c`'s words are written out in these files.** `_call_c` has 45 words here. The one that the
   opt-in compiler with the proved encoder links has 58, with a loop for arguments on the stack that moves SP. The check of
   the linked words refuses it (`copying_is_not_covered`), so no theorem here is about a program that calls C as that
