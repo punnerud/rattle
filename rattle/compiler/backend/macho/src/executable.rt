@@ -37,7 +37,8 @@
 //! object that has such functions gives a warning.
 
 ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
-ghost { from Rattle.macho.specs.Gathering use IsGathered };
+ghost { from Rattle.macho.specs.Gathering use Grows, IsGathered, IsOutput };
+ghost { from Rattle.macho.specs.Slots use HasSlotSection, HasSlots, HaveSizes };
 ghost { from Rattle.macho.specs.Resolving use AreChecked, AreImports, HaveResolutions };
 ghost { from Rattle.macho.specs.Linking use ArePlaced, HasSymbol, IsInOutput, IsResolved, IsTarget, IsWorld };
 ghost { from Rattle.link.specs.Link use IsAlignment };
@@ -143,6 +144,9 @@ fn text_section(index: usize) -> &'static [u8] {
 }
 
 const NONE: usize = usize::MAX;
+
+/// 8 bytes each make 2 GiB, `MEMORY_LIMIT`.
+const MOST_SLOTS: usize = 1 << 28;
 
 /// More than the slots of a GOT that fits, and less than `NONE`.
 const MAX_SLOTS: usize = 1 << 32;
@@ -348,97 +352,9 @@ pub fn write(
     };
     let entry_resolution = definition_at(parsed.as_slice(), entry_place)?;
 
-    // The GOT holds the imports that are called or loaded, by name, then the defined targets of
-    // GOT loads, in the order of their first use. Each called import has a stub.
-    let mut needs_got = vec![false; imports.len()];
-    let mut needs_stub = vec![false; imports.len()];
-    let mut locals: Vec<Resolution> = Vec::new();
-    let mut got_of_local: HashMap<u64, usize> = HashMap::new();
-    for number in 0..inputs.len() {
-        let bytes = inputs[number].bytes.as_slice();
-        let object = &parsed[number];
-        for index in 0..object.sections.len() {
-            let section = &object.sections[index];
-            if places[number][index].output == NONE {
-                continue;
-            }
-            let mut count = 0;
-            while count < section.relocation_count {
-                let relocation = reader::relocation(bytes, section, count);
-                count += 1;
-                let kind = relocation.kind;
-                let is_got = kind == ARM64_RELOC_GOT_LOAD_PAGE21 || kind == ARM64_RELOC_GOT_LOAD_PAGEOFF12;
-                if !is_got && kind != ARM64_RELOC_BRANCH26 {
-                    continue;
-                }
-                if !relocation.is_extern {
-                    if is_got {
-                        return Err(format!("{} has a GOT load of a section", inputs[number].name));
-                    }
-                    continue;
-                }
-                let resolution = resolutions[number][relocation.symbol as usize];
-                match resolution {
-                    Resolution::Import(import) => {
-                        if is_got {
-                            needs_got[import] = true;
-                        } else {
-                            needs_stub[import] = true;
-                        }
-                    }
-                    Resolution::Defined(..) | Resolution::Header => {
-                        let key = local_key(resolution);
-                        if is_got && !got_of_local.contains_key(&key) {
-                            got_of_local.insert(key, locals.len());
-                            locals.push(resolution);
-                        }
-                    }
-                    Resolution::Unusable => {}
-                }
-            }
-        }
-    }
-    let mut got_of_import = vec![NONE; imports.len()];
-    let mut stub_of_import = vec![NONE; imports.len()];
-    let mut got_imports: Vec<usize> = Vec::new();
-    let mut stubbed: Vec<usize> = Vec::new();
-    for import in 0..imports.len() {
-        if needs_got[import] || needs_stub[import] {
-            got_of_import[import] = got_imports.len();
-            got_imports.push(import);
-        }
-        if needs_stub[import] {
-            stub_of_import[import] = stubbed.len();
-            stubbed.push(import);
-        }
-    }
-    // The locals' slots follow the imports'.
-    let got_slots = got_imports.len() + locals.len();
-    let stubs_output = if stubbed.is_empty() {
-        NONE
-    } else {
-        let index = outputs.len();
-        let mut name = [0u8; 16];
-        name[..7].copy_from_slice(b"__stubs");
-        let mut stubs = Output::new(TEXT, name, S_SYMBOL_STUBS, S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS, index);
-        stubs.align = 2;
-        stubs.size = STUB_BYTES * stubbed.len() as u64;
-        stubs.reserved2 = STUB_BYTES as u32;
-        outputs.push(stubs);
-        index
-    };
-    let got_output = if got_slots == 0 {
-        NONE
-    } else {
-        let index = outputs.len();
-        let mut name = [0u8; 16];
-        name[..5].copy_from_slice(b"__got");
-        let mut got = Output::new(DATA_CONST, name, S_NON_LAZY_SYMBOL_POINTERS, 0, index);
-        got.align = 3;
-        got.size = 8 * got_slots as u64;
-        outputs.push(got);
-        index
-    };
+    let slots = slots_of(inputs, parsed.as_slice(), places.as_slice(), resolutions.as_slice(), imports.len())?;
+    let Slots { got_of_import, stub_of_import, got_imports, stubbed, locals, got_of_local } = slots;
+    let (stubs_output, got_output) = add_slots(&mut outputs, stubbed.len(), got_imports.len() + locals.len());
 
     // The sections in order, then the segments.
     let mut ranked: Vec<(u64, usize)> = Vec::with_capacity(outputs.len());
@@ -939,6 +855,145 @@ fn definition_at(parsed: &[Parsed], place: (usize, usize)) -> Result<Resolution,
         }
     }
     Err(String::from("internal: a definition isn't one"))
+}
+
+/// What the program reaches through a pointer: the slots of the GOT, and the stubs that jump through them.
+#[derive(Drop)]
+struct Slots {
+    /// Each import's slot, or `NONE`.
+    got_of_import: Vec<usize>,
+    /// Each import's stub, or `NONE`.
+    stub_of_import: Vec<usize>,
+    /// The imports with a slot, by name. The locals' slots follow them.
+    got_imports: Vec<usize>,
+    /// The imports with a stub, each of which has a slot.
+    stubbed: Vec<usize>,
+    locals: Vec<Resolution>,
+    /// By `local_key`: which of the locals it is.
+    got_of_local: HashMap<u64, usize>,
+}
+
+fn slots_of(
+    inputs: &[MachInput],
+    parsed: &[Parsed],
+    places: &[Vec<Place>],
+    resolutions: &[Vec<Resolution>],
+    imports: usize,
+) -> Result<Slots, String>
+    requires checked { AreChecked inputs.now parsed.now }
+    requires places { HaveSizes parsed.now places.now }
+    requires resolutions { HaveResolutions parsed.now imports resolutions.now }
+    ensures { IfOk result (HasSlots parsed.now imports) }
+{
+    // The GOT holds the imports that are called or loaded, by name, then the defined targets of
+    // GOT loads, in the order of their first use. Each called import has a stub.
+    let mut needs_got = vec![false; imports];
+    let mut needs_stub = vec![false; imports];
+    let mut locals: Vec<Resolution> = Vec::new();
+    let mut got_of_local: HashMap<u64, usize> = HashMap::new();
+    for number in 0..inputs.len() {
+        let bytes = inputs[number].bytes.as_slice();
+        let object = &parsed[number];
+        for index in 0..object.sections.len() {
+            let section = &object.sections[index];
+            if places[number][index].output == NONE {
+                continue;
+            }
+            let mut count = 0;
+            while count < section.relocation_count {
+                let relocation = reader::relocation(bytes, section, count);
+                count += 1;
+                let kind = relocation.kind;
+                let is_got = kind == ARM64_RELOC_GOT_LOAD_PAGE21 || kind == ARM64_RELOC_GOT_LOAD_PAGEOFF12;
+                if !is_got && kind != ARM64_RELOC_BRANCH26 {
+                    continue;
+                }
+                if !relocation.is_extern {
+                    if is_got {
+                        return Err(format!("{} has a GOT load of a section", inputs[number].name));
+                    }
+                    continue;
+                }
+                let resolution = resolutions[number][relocation.symbol as usize];
+                match resolution {
+                    Resolution::Import(import) => {
+                        if is_got {
+                            needs_got[import] = true;
+                        } else {
+                            needs_stub[import] = true;
+                        }
+                    }
+                    Resolution::Defined(..) | Resolution::Header => {
+                        let key = local_key(resolution);
+                        if is_got && !got_of_local.contains_key(&key) {
+                            got_of_local.insert(key, locals.len());
+                            locals.push(resolution);
+                        }
+                    }
+                    Resolution::Unusable => {}
+                }
+            }
+        }
+    }
+    let mut got_of_import = vec![NONE; imports];
+    let mut stub_of_import = vec![NONE; imports];
+    let mut got_imports: Vec<usize> = Vec::new();
+    let mut stubbed: Vec<usize> = Vec::new();
+    for import in 0..imports {
+        if needs_got[import] || needs_stub[import] {
+            got_of_import[import] = got_imports.len();
+            got_imports.push(import);
+        }
+        if needs_stub[import] {
+            stub_of_import[import] = stubbed.len();
+            stubbed.push(import);
+        }
+    }
+    // More than fit in the 2 GiB of an executable that macOS starts.
+    if stubbed.len() >= MOST_SLOTS || got_imports.len() >= MOST_SLOTS || locals.len() >= MOST_SLOTS {
+        return Err(String::from("the executable would have 268435456 or more stubs or GOT slots, which take 2 GiB or more"));
+    }
+    Ok(Slots { got_of_import, stub_of_import, got_imports, stubbed, locals, got_of_local })
+}
+
+/// Adds the sections of the stubs and the GOT, if they have any, and gives their places or `NONE`.
+fn add_slots(outputs: &mut Vec<Output>, stubbed: usize, got_slots: usize) -> (usize, usize)
+    requires outputs { (length outputs.old ≤ 255) × All IsOutput outputs.old }
+    requires few { (stubbed < 2 ^ 28) × (got_slots < 2 ^ 29) }
+    ensures {
+        (length outputs.new ≤ 257)
+        × All IsOutput outputs.new
+        × Grows outputs.old outputs.new
+        × HasSlotSection outputs.new result.0 stubbed (12 * stubbed)
+        × HasSlotSection outputs.new result.1 got_slots (8 * got_slots)
+    }
+{
+    let stubs_output = if stubbed == 0 {
+        NONE
+    } else {
+        let index = outputs.len();
+        let mut name = [0u8; 16];
+        name[..7].copy_from_slice(b"__stubs");
+        let mut stubs = Output::new(TEXT, name, S_SYMBOL_STUBS, S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS, index);
+        stubs.align = 2;
+        stubs.size = STUB_BYTES * stubbed as u64;
+        stubs.reserved2 = STUB_BYTES as u32;
+        outputs.push(stubs);
+        index
+    };
+    let got_output = if got_slots == 0 {
+        NONE
+    } else {
+        let index = outputs.len();
+        let mut name = [0u8; 16];
+        name[..5].copy_from_slice(b"__got");
+        let mut got = Output::new(DATA_CONST, name, S_NON_LAZY_SYMBOL_POINTERS, 0, index);
+        got.align = 3;
+        got.size = 8 * got_slots as u64;
+        outputs.push(got);
+        index
+    };
+    (stubs_output, got_output)
 }
 
 impl<'a> World<'a> {
