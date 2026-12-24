@@ -62,6 +62,9 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Hearing.antt`, `HearingCode.antt` | A `main` that reads into a static and exits, that it's safe, and its code | proved |
 | `lemmas/HearingWhole.antt` | `hearing_program_follows` and `hearing_program_runs`: the same of that program | proved |
 | `lemmas/HandedWhole.antt` | `handed_program_follows` and `handed_program_runs`: a program to which MIR gives the arguments and the environment, in a process with one of each | proved |
+| `lemmas/Adapting.antt`, `Adapted.antt` | `adapter_runs`: the adapter, `_call_c` and the stub, run on the processor's model, do what MIR says of a call of C | proved |
+| `lemmas/Asking.antt`, `AskingCode.antt`, `AdapterCode.antt` | A `main` that calls `getpid` through `extern "C"`, that it's safe, its code, and the adapter's | proved |
+| `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
 | `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -184,6 +187,19 @@ shows that the premises hold together, and nothing of a program that reads its a
 statics is a fault, and that they leave nothing to clean up, is the original's own test (`starts_fresh` in
 `refinement/behavior/tests`, and `starts_defined` beside it).
 
+`AskingWhole.antt` has a sixth, the first that calls C: `getpid()` through `extern "C"`, then the status 146.
+`asking_program_follows` says the same of it, in any process where `dyld` gives `getpid` an address outside the program that
+isn't one of the two functions that find a failure's number (`AreApart`). `asking_program_runs` has no premise.
+
+- **What it takes for granted of `getpid`**: it returns, with a number of 32 bits that is the same each time, needs at most
+  64 KiB below SP, and keeps the registers that Apple's convention says (`specs/Called.antt`). The code of C isn't looked at.
+- **Covered**: functions like that one, without arguments, which don't change the program's memory and don't call back.
+- **Open**: arguments, on the stack and in registers, callbacks, functions that read or write the program's memory, `errno`,
+  and results that change from call to call.
+- **The adapter's and `_call_c`'s words are written out in these files.** `_call_c` has 45 words here. The one that the
+  compiler links has 58, with a loop for arguments on the stack that moves SP, so `NeverWrites` is false of a program with
+  it, and no theorem here is about one yet.
+
 `Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
 (`panics_is_refused`), and a program with it can't have `Suits` without a routine for `write`, because of the field
 `keeps` alone (`panics_is_outside`). With one it passes the check (`panics_is_taken`). The same function without the
@@ -200,7 +216,7 @@ calls, mappings and threads, so it is left for the steps that need it.
 bytes, and gives back its result. `Routed.antt` finds the words in a linked program, and `Serving.antt` gives them to the
 theorem above.
 
-- **What isn't covered**: every other system call, pages, threads, waits, wakes and C. A program
+- **What isn't covered**: every other system call, pages, threads, waits, wakes, and C but for what `AskingWhole.antt` lists. A program
   with one of those is refused by the check, and still goes through the runtime's C code.
 - The runtime that ships still makes these calls through its own C code. These routines give the same error numbers, and
   don't replace it yet.
