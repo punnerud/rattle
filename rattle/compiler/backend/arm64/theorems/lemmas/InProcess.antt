@@ -464,15 +464,22 @@ CallsReach more abi host word_at origin =
     (now : Process (processor_of (wider more) abi)) → Goes host origin now → IsLanded host now → (t : ThreadId) (s : Registers)
     → now.tasks t ≡ ready s → word_at s.pc ≡ call_of_munmap → ReachesSystem more abi host now t s
 
--- **What the system answers in the run is what the kernel may answer.** A thread's answers are fixed beforehand (`answer`), and
--- this asks that they fit at every process after `origin`. That is more than to ask it along one run. It isn't said that the kernel may give every
--- answer of the right form.
+-- **The system may give the answer that a thread takes at this call.** `s` is where the thread calls, and `asker` where its words come to `munmap`.
+abbrev pub FitsAt : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ) (s : Registers) → Type 0
+FitsAt more abi host word_at s =
+    word_at s.pc ≡ call_of_munmap → (asker : Registers) → host.kernel.service_at asker ≡ some (unmaps (asked_for s)) → KeepsCallers s asker
+    → host.kernel.Resumes asker (result_of s) (returned s)
+
+-- It is asked at the calls that a thread comes to when the threads take turns. `NoRaces` is about each order of the turns, so this is too. It isn't
+-- said that the kernel may give every answer of the right form.
 abbrev pub AnswersFit : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
-    (origin : Process (processor_of (wider more) abi)) → Type 0
-AnswersFit more abi host word_at origin =
-    (now : Process (processor_of (wider more) abi)) → Goes host origin now → (t : ThreadId) (s asker : Registers)
-    → word_at s.pc ≡ call_of_munmap → now.tasks t ≡ ready asker → host.kernel.service_at asker ≡ some (unmaps (asked_for s))
-    → KeepsCallers s asker → host.kernel.Resumes asker (result_of s) (returned s)
+    (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ) → Type 0
+AnswersFit more abi host word_at start parts ram =
+    (turns : List ℕ) → Allowed (code (arm64 word_at) start parts) ram turns → (t n : ℕ)
+    → (code (arm64 word_at) start parts).can t ((run (code (arm64 word_at) start parts) ram turns).slot t)
+        ((run (code (arm64 word_at) start parts) ram turns).gave t) ≡ true
+    → n ≤ parts.number t ((run (code (arm64 word_at) start parts) ram turns).slot t)
+    → FitsAt more abi host word_at (state (arm64 word_at) start parts t n ((run (code (arm64 word_at) start parts) ram turns).gave t))
 
 -- The pages that a thread has given back, in a call that hasn't returned.
 abbrev pub freeing : {processor : Processor} → Task processor → (address : ℕ) → Bool
@@ -495,7 +502,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     (apart : IsApart host origin)
     (writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true)
     -- From such a place the thread's words go on to the system, with the same request, and it can answer as `Calls` says.
-    (to_system : CallsReach more abi host word_at origin) (answers_fit : AnswersFit more abi host word_at origin) where
+    (to_system : CallsReach more abi host word_at origin) where
   races : (labels : List Label) (now : Process (processor_of (wider more) abi))
       → ProcessSteps host origin labels now → now.ended ≡ none → HasNoRace host now source
   races = never_races.has_no_race
@@ -511,6 +518,9 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
   abbrev Here : Registers → Instr → Type 0
   Here s i = (eqb (word_at s.pc) call_of_munmap ≡ false) × (decode (word_at s.pc) ≡ some i)
+
+  abbrev Fits : Registers → Type 0
+  Fits = FitsAt more abi host word_at
 
   abbrev IsCall : Registers → Type 0
   IsCall s = word_at s.pc ≡ call_of_munmap
@@ -701,11 +711,11 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
     -- A step with no access.
     no_access : (n : ℕ) (now : The) → Goes host origin now → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256)
-        → Knows n → parts.first t (suc n) ≡ parts.first t n
+        → Knows n → Fits (at t n h) → parts.first t (suc n) ≡ parts.first t n
         → now.tasks t ≡ ready (at t n h)
         → (next : The) × Moved now t (ready (at t (suc n) h)) next
     unfolding Knows
-    no_access n now from_origin landed bytes knows still is_at = elim (known n knows) [
+    no_access n now from_origin landed bytes knows answers_fit still is_at = elim (known n knows) [
       | inl (i, here) ↦
           let s = at t n h in
           let (mid, begins_it) = begun now from_origin landed t is_at here in
@@ -728,7 +738,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           let there = to_system now from_origin landed t s is_at is_call in
           let (mid, kept) = keeps host there.next there.moved.is_landed t there.asker (asked_for s) there.moved.here there.asks_it (result_of s) in
           let (last, back) = returns host mid kept.is_landed t kept.here
-            (answers_fit there.next (goes_twice host from_origin there.moved.goes) t s there.asker is_call there.moved.here there.asks_it there.keeps_callers) in
+            (answers_fit is_call there.asker there.asks_it there.keeps_callers) in
           (last, moved_twice (by_moved there.moved) (moved_twice (by_moved kept)
             (subst (λ task. Moved mid t (ready task) last)
               (sym (state_next (arm64 word_at) start parts t n h ∙ call_goes_on s (found_by t n h) is_call)) (by_moved back))))
@@ -736,7 +746,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
     -- From one step to another, with no access between them.
     walk : (more n : ℕ) (now : The) → Goes host origin now → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256)
-        → ((m : ℕ) → n ≤ m → m < n + more → Knows m)
+        → ((m : ℕ) → n ≤ m → m < n + more → Knows m × Fits (at t m h))
         → parts.first t (n + more) ≡ parts.first t n
         → now.tasks t ≡ ready (at t n h)
         → (next : The) × Moved now t (ready (at t (n + more) h)) next
@@ -745,7 +755,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     walk (suc more) n now from_origin landed bytes knows none_between is_at =
         let still : parts.first t (suc n) ≡ parts.first t n =
           omega only (none_between, parts.rises t n, first_rises parts t (suc n) (n + suc more) omega) in
-        let (last, after_it) = no_access n now from_origin landed bytes (knows n omega omega) still is_at in
+        let (last, after_it) = no_access n now from_origin landed bytes (knows n omega omega).0 (knows n omega omega).1 still is_at in
         let (next, rest) =
           walk more (suc n) last (goes_twice host from_origin after_it.goes) after_it.is_landed
             (λ a. subst (λ b. b < 256) (sym (after_it.ram a)) (bytes a))
@@ -811,13 +821,14 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
   come_inside : (now : The) → Goes host origin now → IsLanded host now → ((a : ℕ) → now.memory.ram a < 256) → IsFreed now
       → (t j : ℕ) (h : History) → turns_code.can t j h ≡ true
+      → ((n : ℕ) → n ≤ parts.number t j → Fits (at t n h))
       → Stands (now.tasks t) t j h
       → (next : The) × Moved now t (next.tasks t) next × IsWithin (next.tasks t) t j h × IsFreed next
   unfolding Knows
-  come_inside now _ landed _ freed t j h _ (inside n i is_here from to is_at) =
+  come_inside now _ landed _ freed t j h _ _ (inside n i is_here from to is_at) =
       (now, stays_there landed refl, inl (record { n = n; i = i; is_here = is_here; from = from; to = to; is_at = is_at }), freed)
-  come_inside now _ landed _ freed t j h _ (calling it) = (now, stays_there landed refl, inr it, freed)
-  come_inside now from_origin landed bytes freed t j h can (between n is_first is_at) =
+  come_inside now _ landed _ freed t j h _ _ (calling it) = (now, stays_there landed refl, inr it, freed)
+  come_inside now from_origin landed bytes freed t j h can answers_fit (between n is_first is_at) =
       let last = parts.number t j in
       let j_in : j < parts.first t (suc last) = can_in t j h can in
       let begun_at : parts.first t last ≤ j = parts.is_begun t j in
@@ -826,7 +837,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       let up : parts.first t n ≤ parts.first t last = first_rises parts t n last under in
       let (mid, walked) =
         walk t h (last - n) n now from_origin landed bytes
-          (λ m _ to. can_know t j h can m (omega only (to, under)))
+          (λ m _ to. (can_know t j h can m (omega only (to, under)), answers_fit m (omega only (to, under))))
           (ap (parts.first t) same ∙ omega only (is_first, up, begun_at))
           is_at in
       let to_mid = goes_twice host from_origin walked.goes in
@@ -860,7 +871,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               inr (record {
                 n = last; is_call = is_call; from = begun_at; to = j_in; asker = reached.asker;
                 is_at = given_back.here; 
-                resumes_there = answers_fit reached.next to_reached t s reached.asker is_call reached.moved.here reached.asks_it reached.keeps_callers;
+                resumes_there = answers_fit last omega is_call reached.asker reached.asks_it reached.keeps_callers;
               }),
               freed_too reached_freed (by_moved given_back) (λ a it. (are_gone a it, were_there a it)))
       ]
@@ -1294,10 +1305,11 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   is_there (inr it) = calling it
 
   come : {s : State} {now : The} (t : ThreadId) → IsSame s now → turns_code.can t (s.slot t) (s.gave t) ≡ true
+      → ((n : ℕ) → n ≤ parts.number t (s.slot t) → Fits (at t n (s.gave t)))
       → (next : The) × Moved now t (next.tasks t) next × IsWithin (next.tasks t) t (s.slot t) (s.gave t) × IsFreed next
-  come {s} {now} t same can = elim (same.stands t) [
+  come {s} {now} t same can answers_fit = elim (same.stands t) [
     | inr never ↦ absurd (never (s.slot t) (s.gave t) can)
-    | inl stands_there ↦ come_inside now same.from_origin same.landed same.bytes same.freed t (s.slot t) (s.gave t) can stands_there
+    | inl stands_there ↦ come_inside now same.from_origin same.landed same.bytes same.freed t (s.slot t) (s.gave t) can answers_fit stands_there
   ]
 
   mod _ (ram_first : (a : ℕ) → ℕ) where
@@ -1325,9 +1337,10 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       gave_there u differs = put_other s.gave t (and_next turns_code ram_first t s) u differs
 
     turn : {s : State} {now : The} (t : ThreadId) → IsSame s now → turns_code.can t (s.slot t) (s.gave t) ≡ true
+        → ((n : ℕ) → n ≤ parts.number t (s.slot t) → Fits (at t n (s.gave t)))
         → (next : The) × IsSame (step turns_code ram_first t s) next
-    turn {s} {now} t same can =
-        let (mid, moved, it, mid_freed) = come t same can in
+    turn {s} {now} t same can answers_fit =
+        let (mid, moved, it, mid_freed) = come t same can answers_fit in
         let there = still_same same moved (is_there {now = mid} it) mid_freed in
         let after_it = step turns_code ram_first t s in
         let below = gave_below turns_code ram_first t s t (s.slot t) omega in
@@ -1361,13 +1374,13 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           ];
         })
 
-    mod _ (at_origin : IsSame (begins turns_code ram_first) origin) where
+    mod _ (at_origin : IsSame (begins turns_code ram_first) origin) (answers_fit : AnswersFit more abi host word_at start parts ram_first) where
       pub same_run : (turns : List ℕ) → Allowed turns_code ram_first turns → (now : The) × IsSame (run turns_code ram_first turns) now
       unfolding run
       same_run _ at_first = (origin, at_origin)
       same_run _ (then {turns = turns} {thread = t} allowed can) =
           let (now, same) = same_run turns allowed in
-          turn t same can
+          turn t same can (λ n. answers_fit turns allowed t n can)
 
       -- ### No race
 
@@ -1582,9 +1595,9 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         pub no_races : NoRaces turns_code ram_first
         no_races turns allowed race =
             let (now, same) = same_run turns allowed in
-            let (mid, first_moves, first_in, mid_freed) = come race.one same race.one_can in
+            let (mid, first_moves, first_in, mid_freed) = come race.one same race.one_can (λ n. answers_fit turns allowed race.one n race.one_can) in
             let mid_same = still_same same first_moves (is_there {now = mid} first_in) mid_freed in
-            let (last, second_moves, second_in, last_freed) = come race.other mid_same race.other_can in
+            let (last, second_moves, second_in, last_freed) = come race.other mid_same race.other_can (λ n. answers_fit turns allowed race.other n race.other_can) in
             let last_same = still_same mid_same second_moves (is_there {now = last} second_in) last_freed in
             clash_too last_same race.one race.other race.differ race.one_can race.other_can
               (subst (λ task. IsWithin task race.one ((run turns_code ram_first turns).slot race.one) ((run turns_code ram_first turns).gave race.one))

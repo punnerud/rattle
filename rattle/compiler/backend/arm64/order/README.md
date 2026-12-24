@@ -88,8 +88,9 @@ wording was needed for it: a byte that one thread is about to read plainly may o
 - **`to_system`: the way from the program's call to `munmap` itself.** The theorem takes a program that gives pages back. It asks that the import's
   words reach `munmap` with the same request, and that is still to be proved. A call also has to lie between two `DMB ISH`, which only
   `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
-- **`answers_fit`: the system's answers.** A run has its answers from `munmap` fixed beforehand, and the theorem asks that the kernel may give them at
-  every process that can come after the start, not only along the run at hand. Asking it of the run alone is still to be done.
+- **`answers_fit`: the system's answers.** A run has its answers from `munmap` fixed beforehand, and the theorem asks that the kernel may give them, at
+  each call that a thread comes to in any order of the turns (`AnswersFit`). It can't be asked of the run at hand alone, as `NoRaces` is about all orders.
+  What is assumed of macOS says which form its answers have, and not that it may give each answer of that form. So this doesn't follow from it.
 
 It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
 program that starts a thread in the middle of its run isn't covered. And it takes that only a word outside the model asks the system (`asks`).

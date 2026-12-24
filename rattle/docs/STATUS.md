@@ -216,7 +216,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       runtime's own words, it is proved that they are on the same bytes. We searched the library, the runtime and the compiler and found no such use.
     - [ ] **Gap: unmapping.** The same theorem takes a program that calls `munmap`, but only on the premise that the import's words reach it with
       the same request (`to_system`), and that the system may give the answers
-      that the run has, at every process that can come (`answers_fit`). It doesn't hold where the call has a barrier on one side alone, as at a
+      that the run has, in whatever order the threads take turns (`answers_fit`). It doesn't hold where the call has a barrier on one side alone, as at a
       thread's end.
     - [ ] Thread starts, and system calls other than `munmap`. The theorem takes one point of the run where all threads exist already, so it says nothing
       yet of a program that starts a thread later.
