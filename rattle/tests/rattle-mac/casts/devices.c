@@ -14,7 +14,7 @@ uint64_t c_device(uint64_t path, uint64_t special) {
     return high << 8 | (low & 0xff) | (low & 0xffff00) << 12;
 }
 
-/// Whether C's number for /dev is negative, as this test needs.
+/// Whether C's number for /dev is negative.
 uint64_t c_is_negative(void) {
     struct stat it;
     return !stat("/dev", &it) && it.st_dev < 0;
