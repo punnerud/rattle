@@ -5,7 +5,7 @@
 //! MIR finds them through a static.
 
 ghost { from Rattle.assembler.specs.Assembler use Appends };
-ghost { from Rattle.assembler.specs.Labels use SettlesWithin };
+ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
 ghost { from Rattle.assembler.specs.Targets use size_scale };
 ghost { use Rattle.runtime.specs.Inputs as spec };
 
@@ -15,7 +15,7 @@ use assembler::Instruction::{Alu, Cmov, Lea, Load, Mov, Store};
 use assembler::Register::{R8, R9, R10, R11, R12, R13, Rax, Rbx, Rcx, Rdi, Rdx, Rsi};
 use assembler::RelativeOp::{Jump, JumpIf, LoadAddress};
 use assembler::Source::{Imm, Mem, Reg};
-use assembler::{Assembler, Condition, Width};
+use assembler::{Assembler, Condition, Label, Width};
 use base::{ItemId, Name};
 use object::{Contents, Declaration, Definition, Runtime, Symbol};
 
@@ -48,7 +48,23 @@ pub fn record_bounds(asm: &mut Assembler)
 /// C may write to them. `rbx` has the first stack pointer, and `r13` has the list of variables that
 /// libc gave `main`, which may be null.
 pub fn copy_strings(asm: &mut Assembler)
-    ensures { SettlesWithin asm.old asm.new (2048 * size_scale) }
+    ensures appends { Appends asm.old asm.new spec.CopiesStrings }
+    ensures settles { SettlesWithin asm.old asm.new (2048 * size_scale) }
+{
+    measure_strings(asm);
+
+    pages::call_mmap(asm, pages::MAP_PRIVATE_ANONYMOUS);
+    asm.emit(Alu(Cmp, Rax, Imm(0)));
+    asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
+
+    copy_lists(asm);
+}
+
+/// Leaves the size of the lists in `r12`, and that of the lists and the strings in `rsi`. If `r13` is
+/// null, it then has an empty list.
+pub fn measure_strings(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.MeasuresStrings }
+    ensures settles { SettlesWithin asm.old asm.new (768 * size_scale) }
 {
     asm.emit(Mov(Rsi, Imm(0)));
     asm.emit(Mov(R11, Imm(0)));
@@ -62,11 +78,13 @@ pub fn copy_strings(asm: &mut Assembler)
     pass_list(asm, false);
     asm.emit(Mov(R12, Reg(R11)));
     asm.emit(Alu(Add, Rsi, Reg(R12)));
+}
 
-    pages::call_mmap(asm, pages::MAP_PRIVATE_ANONYMOUS);
-    asm.emit(Alu(Cmp, Rax, Imm(0)));
-    asm.refer(JumpIf(Condition::Less), Symbol::Runtime(Runtime::Overflow));
-
+/// Copies both to the new memory at `rax`, which has room for that size.
+pub fn copy_lists(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new spec.CopiesLists }
+    ensures settles { SettlesWithin asm.old asm.new (768 * size_scale) }
+{
     asm.emit(Mov(R9, Reg(Rax)));
     asm.emit(Mov(R11, Reg(Rax)));
     asm.emit(Alu(Add, Rax, Reg(R12)));
@@ -88,21 +106,41 @@ pub fn copy_strings(asm: &mut Assembler)
 /// to `rsi` the size of its strings with their zeros. If it `copies`, it stores each byte at `rsi`
 /// first, and makes a new list at `r11`, where memory is zero.
 fn pass_list(asm: &mut Assembler, copies: bool)
-    ensures { SettlesWithin asm.old asm.new (256 * size_scale) }
+    ensures appends { Appends asm.old asm.new (spec.PassesList copies) }
+    ensures settles { SettlesWithin asm.old asm.new (256 * size_scale) }
 {
     let done = asm.new_label();
     let to_done = done.label();
 
-    let next_string = asm.label_here();
+    let next = asm.label_here();
+    pass_entry(asm, copies, to_done, next);
+    asm.bind(done);
+}
+
+/// Passes one string, and jumps back to `next`. It jumps to `done` if the pointer is null.
+fn pass_entry(asm: &mut Assembler, copies: bool, done: Label, next: Label)
+    requires { IsMade asm.old done × IsMade asm.old next }
+    ensures appends { Appends asm.old asm.new (spec.PassesEntry copies done next) }
+    ensures settles { SettlesWithin asm.old asm.new (240 * size_scale) }
+{
     asm.emit(Alu(Add, Rdi, Imm(8)));
     asm.emit(Alu(Add, R11, Imm(8)));
     asm.emit(Mov(R8, Mem(at(Rdi, 0))));
     asm.emit(Alu(Cmp, R8, Imm(0)));
-    asm.jump(JumpIf(Condition::Equal), to_done);
+    asm.jump(JumpIf(Condition::Equal), done);
     if copies {
         asm.emit(Store(Width::Bits64, at(R11, -8), Rsi));
     }
 
+    pass_string(asm, copies);
+    asm.jump(Jump, next);
+}
+
+/// Moves `r8` and `rsi` past the next zero byte at `r8`. If it `copies`, it stores each byte at `rsi`.
+fn pass_string(asm: &mut Assembler, copies: bool)
+    ensures appends { Appends asm.old asm.new (spec.PassesString copies) }
+    ensures settles { SettlesWithin asm.old asm.new (128 * size_scale) }
+{
     let next_byte = asm.label_here();
     asm.emit(Load(Rax, Width::Bits8, at(R8, 0)));
     if copies {
@@ -112,7 +150,4 @@ fn pass_list(asm: &mut Assembler, copies: bool)
     asm.emit(Alu(Add, Rsi, Imm(1)));
     asm.emit(Alu(Cmp, Rax, Imm(0)));
     asm.jump(JumpIf(Condition::NotEqual), next_byte);
-    asm.jump(Jump, next_string);
-
-    asm.bind(done);
 }

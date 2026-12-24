@@ -3,13 +3,17 @@
 
 -- The static that points to the program's arguments and environment, and the code that fills it in.
 
-from Rattle.assembler.specs.Assembler use Fragment, Is, RefersToSymbol, ◌▹◌
-from Rattle.assembler.types use Bits64, LoadAddress, R10, R8, R9, Rax, Rcx, Rdi, Rdx, Store
+from Rattle.assembler.specs.Assembler use
+    Binds, Fragment, Is, Label, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
+from Rattle.assembler.types use
+    Add, Alu, Bits64, Bits8, Cmov, Cmp, Equal, Imm, Jump, JumpIf, Lea, Less, Load, LoadAddress, Mem,
+    Mov, NotEqual, R10, R11, R12, R13, R8, R9, Rax, Rbx, Rcx, Rdi, Rdx, Reg, Rsi, Store
 from Rattle.object.specs.Object use Definition, symbol_of
 from Rattle.object.types use
-    contents-Contents as Kinds, symbol-Symbol as Symbol, symbol-Symbol as Symbols
-from Rattle.runtime.specs.Routines use offset_from
-from RattleIntegers.Integer use pos
+    Overflow, contents-Contents as Kinds, symbol-Symbol as Symbol, symbol-Symbol as Symbols
+from Rattle.runtime.specs.Routines use CallsMmap, offset_from
+from RattleIntegers.Integer use negsuc, pos
+from std.Bool use Bool, false, true
 from std.Path use ◌≡◌
 
 abbrev pub bounds_symbol : Symbol
@@ -27,3 +31,74 @@ RecordsBounds =
     ▹ Is (Store Bits64 (offset_from Rax (pos 24)) R9)
     ▹ Is (Store Bits64 (offset_from Rax (pos 32)) R10)
     ▹ Is (Store Bits64 (offset_from Rax (pos 40)) Rdi)
+
+-- ## Copying the strings
+
+-- One byte of a string, and the next as long as it isn't zero.
+abbrev pub PassesByte : (copies : Bool) (next : Label) → Fragment
+PassesByte copies next =
+    Is (Load Rax Bits8 (offset_from R8 (pos 0)))
+    ▹ When copies (Is (Store Bits8 (offset_from Rsi (pos 0)) Rax))
+    ▹ Is (Alu Add R8 (Imm (pos 1)))
+    ▹ Is (Alu Add Rsi (Imm (pos 1)))
+    ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf NotEqual) next
+
+abbrev pub PassesString : (copies : Bool) → Fragment
+PassesString copies = WithLabel λ next. Binds next ▹ PassesByte copies next
+
+-- One string of the list, and the next until there is none.
+abbrev pub PassesEntry : (copies : Bool) (done next : Label) → Fragment
+PassesEntry copies done next =
+    Is (Alu Add Rdi (Imm (pos 8)))
+    ▹ Is (Alu Add R11 (Imm (pos 8)))
+    ▹ Is (Mov R8 (Mem (offset_from Rdi (pos 0))))
+    ▹ Is (Alu Cmp R8 (Imm (pos 0)))
+    ▹ RefersToLabel (JumpIf Equal) done
+    ▹ When copies (Is (Store Bits64 (offset_from R11 (negsuc 7)) Rsi))
+    ▹ PassesString copies
+    ▹ RefersToLabel Jump next
+
+abbrev pub PassesList : (copies : Bool) → Fragment
+PassesList copies =
+    WithLabel λ next. WithLabel λ done. Binds next ▹ PassesEntry copies done next ▹ Binds done
+
+-- The size of the lists goes in `r12`, and that of all of it in `rsi`.
+abbrev pub MeasuresStrings : Fragment
+MeasuresStrings =
+    Is (Mov Rsi (Imm (pos 0)))
+    ▹ Is (Mov R11 (Imm (pos 0)))
+    ▹ Is (Mov Rdi (Reg Rbx))
+    ▹ PassesList false
+    ▹ Is (Alu Cmp R13 (Imm (pos 0)))
+    ▹ Is (Cmov Equal R13 Rdi)
+    ▹ Is (Lea Rdi (offset_from R13 (negsuc 7)))
+    ▹ PassesList false
+    ▹ Is (Mov R12 (Reg R11))
+    ▹ Is (Alu Add Rsi (Reg R12))
+
+-- The new memory is at `rax`.
+abbrev pub CopiesLists : Fragment
+CopiesLists =
+    Is (Mov R9 (Reg Rax))
+    ▹ Is (Mov R11 (Reg Rax))
+    ▹ Is (Alu Add Rax (Reg R12))
+    ▹ Is (Mov Rdx (Reg Rax))
+    ▹ Is (Mov Rsi (Reg Rax))
+    ▹ Is (Mov Rdi (Reg Rbx))
+    ▹ PassesList true
+    ▹ Is (Mov Rcx (Reg Rsi))
+    ▹ Is (Mov R10 (Reg R11))
+    ▹ Is (Lea Rdi (offset_from R13 (negsuc 7)))
+    ▹ PassesList true
+    ▹ Is (Mov R8 (Reg Rsi))
+    ▹ Is (Mov Rdi (Reg R11))
+
+-- On Linux, by `mmap`.
+abbrev pub CopiesStrings : Fragment
+CopiesStrings =
+    MeasuresStrings
+    ▹ CallsMmap (pos 34)
+    ▹ Is (Alu Cmp Rax (Imm (pos 0)))
+    ▹ RefersToSymbol (JumpIf Less) (Symbols.Runtime Overflow)
+    ▹ CopiesLists
