@@ -283,6 +283,39 @@ class Steps(unittest.TestCase):
             steps = json.loads(text_of(f"{at}/out/{job}.json"))["steps"]
             self.assertEqual(steps, {s: "accepted" if "control" in s else "shows nothing" for s in want[job]})
 
+    def test_a_damaged_download_is_fetched_again(self):
+        with tempfile.TemporaryDirectory() as at:
+            put(at + "/file", "right"); subprocess.run(["tar", "--create", "--use-compress-program", "zstd", "--file", at + "/good", "--directory", at, "file"], check=True)
+            with open(at + "/good", "rb") as f: good = f.read()
+            bad, sum, archive = good[:-6] + bytes(b ^ 1 for b in good[-6:]), ci_proofs.sum_of(at + "/good"), at + "/in/tools.tar.zst"
+            os.makedirs(at + "/in")
+            def write(what):
+                with open(archive, "wb") as f: f.write(what)
+            def tried(first, *later, sum=sum, env={"GITHUB_RUN_ID": "7", "GITHUB_REPOSITORY": "a/b"}):
+                """How often it was fetched, and whether it was refused in the end."""
+                write(first); asked = []
+                def download(*words):
+                    asked.append(words); self.assertFalse(os.path.exists(archive)); it = later[len(asked) - 1]
+                    if it is None: raise subprocess.CalledProcessError(1, "gh", stderr="no network")
+                    write(it)
+                subprocess.run(["rm", "-rf", at + "/out"], check=True)
+                with unittest.mock.patch.object(tools, "download", download), unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
+                    if not env: os.environ.pop("GITHUB_RUN_ID", None)
+                    try: ci_proofs.unpack_or_fetch(archive, at + "/out", sum)
+                    except (SystemExit, subprocess.CalledProcessError, OSError): return len(asked), "refused"
+                self.assertEqual(set(asked), {("7", "tools", at + "/in", "a/b")} if asked else set())
+                self.assertEqual((text_of(at + "/out/file"), json.loads(text_of(at + "/out/used.json"))), ("right", {"tools.tar.zst": ci_proofs.sum_of(at + "/good")}))
+                return len(asked), "unpacked"
+            self.assertEqual(tried(good), (0, "unpacked"))
+            self.assertEqual(tried(bad, good), (1, "unpacked"))
+            self.assertEqual(tried(bad, bad, good), (2, "unpacked"))
+            self.assertEqual(tried(bad, None, good), (2, "unpacked"))
+            self.assertEqual(tried(bad, bad, bad, good), (2, "refused"))
+            self.assertEqual(tried(bad, good, sum=None), (1, "unpacked"))  # only zstd's own check
+            self.assertEqual(tried(good, good, good, sum="0" * 64), (2, "refused"))
+            self.assertEqual(tried(good, good, sum=""), (0, "refused"))  # the job that made it has failed
+            self.assertEqual(tried(bad, good, env={}), (0, "refused"))
+
     def test_handing_on(self):
         with tempfile.TemporaryDirectory() as at:
             os.makedirs(at + "/a/proved/x.theorem.cache")

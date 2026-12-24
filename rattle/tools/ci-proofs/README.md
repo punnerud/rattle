@@ -220,4 +220,5 @@ proof. It sees that
 - an archive with another sum is refused,
 - a second ground job takes all steps of the first, and runs again one whose key or files have changed, and a compiler with another sum gets none,
 - the tools' key changes with a file, its mode, the target of a link and the runner's image, and not with a proof,
-- tools from another workflow, a fork or a pull request are passed over, and so are damaged ones.
+- tools from another workflow, a fork or a pull request are passed over, and so are damaged ones,
+- a job that gets a damaged archive from this run fetches it again, at most twice, and stops if it is still damaged.

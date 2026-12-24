@@ -780,6 +780,21 @@ def unpack(archive, out, sum=None):
     os.remove(archive)
 
 
+def unpack_or_fetch(archive, out, sum=None):
+    """`unpack`, but on GitHub a damaged download is fetched again from this run, at most twice. Then it is refused. An archive
+    without a sum has only zstd's own check here."""
+    import tools
+    for left in (2, 1, 0):
+        try: return unpack(archive, out, sum)
+        except (SystemExit, subprocess.CalledProcessError, OSError) as e:
+            if not left or sum == "" or "GITHUB_RUN_ID" not in os.environ: raise
+            folder, file = os.path.split(archive)
+            print(f"::warning::{file} is damaged, so it is fetched again: {e}", file=sys.stderr, flush=True)
+            if os.path.exists(archive): os.remove(archive)
+            try: tools.download(os.environ["GITHUB_RUN_ID"], file.removesuffix(".tar.zst"), folder, os.environ["GITHUB_REPOSITORY"])
+            except subprocess.CalledProcessError as gone: print(f"::warning::{gone} {gone.stderr or ''}", file=sys.stderr, flush=True)
+
+
 # ---------------------------------------------------------------------------------------------------- the verdict
 
 def parts_of(results):
@@ -873,7 +888,7 @@ def main():
                 for step in steps: print(f"{job}\t{step}")
         case ["run", job, out]: run(job, out)
         case ["pack", job, out, archive]: pack(job, out, archive)
-        case ["unpack", archive, out, *sum] if len(sum) < 2: unpack(archive, out, *sum)
+        case ["unpack", archive, out, *sum] if len(sum) < 2: unpack_or_fetch(archive, out, *sum)
         case ["earlier", job, folder]: earlier(job, folder)
         case ["verdict", parts, folder, needs]: verdict(asked(parts), folder, needs)
         case _: sys.exit(__doc__)
