@@ -2,43 +2,113 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- What the macOS runtime's code is made of: words of `runtime_words`, which `arm64_runtime_words` proves to have a
--- meaning, and what the proved encoder writes.
+-- meaning, and what the proved encoder writes. It says which words each routine has, too.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.assembler.specs.Assembler use Contains, Fragment, Meets, RefersToSymbol, ◌▹◌
 from Rattle.assembler.types use Call
+from Rattle.base.specs.Item use item_id
+from Rattle.base.specs.Text use Text
 from Rattle.object.specs.Code use Code
-from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.types use
-    Start, contents-Contents as Kinds, symbol-Runtime as Runtime, symbol-Symbol as Symbol,
+    IgnoreAction, MapPages, Overflow, Panic, RemapPages, Spawn, Start, UnmapPages, Wait, Wake, contents-Contents as Kinds, symbol-Runtime as Runtime, symbol-Symbol as Symbol,
     symbol-Symbol as Symbols
-from Rattle.runtime.specs.Object use ignore_action
+from Rattle.runtime.specs.Darwin use c_function
+use Rattle.runtime.specs.Darwin as parts
+from Rattle.runtime.specs.Inputs use IsInputBounds
+from Rattle.runtime.specs.Object use IsSettings, call_named, ignore_action, routine_for
 from Rattle.runtime.specs.Routines use FillsTables, Hole
+from Rattle.runtime.specs.Words use View
+from Rattle.runtime.specs.Written use code_in
 from Rattle.runtime_words.specs.Words use AreWords
+from RattleLemmas.Quantifiers use All, Any
+from RattleLemmas.Text use codes
+from RattleLinux.SystemCalls use allowed
+from std.Bool use Bool, true
 from std.Logic use ◌⊎◌
-from std.List use List
+from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌
 
--- Words, the tables that the encoder fills in, its call of `main`, and words.
-pub record IsStart (ids : List ℕ) (holes : List Hole) (main : Symbol) (start : Code) : Type 0 where
-  pub head : Code
-  pub head_is : AreWords head.bytes
-  pub tail : Code
-  pub tail_is : AreWords tail.bytes
+-- What the start does before the tables are filled in, on C's stack. The settings have 128 bytes before the tables.
+abbrev pub start_head : (stack tables reserve : ℕ) → View
+start_head stack tables reserve =
+    parts.pushed_head (c_function (codes "rattle_darwin_start")) stack tables (parts.reserved reserve) 128
+
+-- Those words, the tables that the encoder fills in, its call of `main`, and the last words.
+pub record IsStart (ids : List ℕ) (holes : List Hole) (main : Symbol) (stack tables reserve : ℕ) (start : Code) : Type 0 where
+  pub head_is : AreWords (code_in (start_head stack tables reserve) main).bytes
+  pub tail_is : AreWords (code_in parts.pushed_tail main).bytes
   pub meets : Meets start (
-      Contains head ▹ FillsTables ids holes ▹ RefersToSymbol Call main ▹ Contains tail)
+      Contains (code_in (start_head stack tables reserve) main)
+      ▹ FillsTables ids holes
+      ▹ RefersToSymbol Call main
+      ▹ Contains (code_in parts.pushed_tail main))
 
 -- Each definition has no code, or is the start, or is made of words. `ignore_action` is no code: it's a number and zeros
 -- that the kernel reads.
-abbrev pub IsMade : (ids : List ℕ) (holes : List Hole) (main : Symbol) → Definition → Type 0
-IsMade ids holes main it =
+abbrev pub IsMade :
+    (ids : List ℕ) (holes : List Hole) (main : Symbol) (stack tables reserve : ℕ) → Definition → Type 0
+IsMade ids holes main stack tables reserve it =
     (code : Code) → it.contents ≡ Kinds.Code code
-      → ((symbol_of it ≡ Symbols.Runtime Start) × IsStart ids holes main code)
+      → ((symbol_of it ≡ Symbols.Runtime Start) × IsStart ids holes main stack tables reserve code)
         ⊎ (AreWords code.bytes ⊎ (code ≡ ignore_action))
 
--- This routine's definition, whose code is words.
-pub record IsOfWords (name : Runtime) (it : Definition) : Type 0 where
+abbrev pub HasOnlyWords : Definition → Type 0
+HasOnlyWords it = (code : Code) → it.contents ≡ Kinds.Code code → AreWords code.bytes
+
+-- This routine's definition, with exactly this code, which is words.
+pub record IsOfWords (name : Runtime) (code : Code) (it : Definition) : Type 0 where
   pub has_symbol : symbol_of it ≡ Symbols.Runtime name
-  pub code : Code
   pub is_code : it.contents ≡ Kinds.Code code
   pub are_words : AreWords code.bytes
+
+pub record IsStartOf (ids : List ℕ) (holes : List Hole) (main : Symbol) (stack tables reserve : ℕ) (it : Definition)
+    : Type 0 where
+  pub has_symbol : symbol_of it ≡ Symbols.Runtime Start
+  pub code : Code
+  pub is_code : it.contents ≡ Kinds.Code code
+  pub is_start : IsStart ids holes main stack tables reserve code
+
+abbrev pub IsAction : Definition → Type 0
+IsAction it = (symbol_of it ≡ Symbols.Runtime IgnoreAction) × (it.contents ≡ Kinds.Code ignore_action)
+
+-- The code of one system call: its number, and which arguments are narrow.
+abbrev pub IsMacCall : (main : Symbol) → Text × ℕ × ℕ → Definition → Type 0
+IsMacCall main call = IsOfWords (call_named call.0) (code_in (parts.system_call call.1 call.2) main)
+
+abbrev pub HasMacCall : (wanted : ℕ → Bool) (main : Symbol) → List Definition → Text × ℕ × ℕ → Type 0
+HasMacCall wanted main definitions call = wanted (item_id [ call.0 ]) ≡ true → Any (IsMacCall main call) definitions
+
+abbrev pub HasMacCalls : (wanted : ℕ → Bool) (main : Symbol) → List Definition → Type 0
+HasMacCalls wanted main definitions = All (λ it. HasMacCall wanted main definitions (routine_for it)) allowed
+
+abbrev pub IsMacReport : (main : Symbol) → Definition → Type 0
+IsMacReport main =
+    IsOfWords (call_named (codes "report")) (code_in (parts.calling_pushed (c_function (codes "rattle_darwin_report"))) main)
+
+abbrev pub HasMacReport : (wanted : ℕ → Bool) (main : Symbol) → List Definition → Type 0
+HasMacReport wanted main definitions =
+    wanted (item_id [ codes "report" ]) ≡ true → Any (IsMacReport main) definitions
+
+-- What the object defines: every routine that compiled code and the start refer to, each with its words, and nothing else that
+-- has code. `start` is a field of its own, since another start may take its place.
+pub record IsMacRuntime (ids : List ℕ) (holes : List Hole) (wanted : ℕ → Bool) (main : Symbol) (stack reserve : ℕ) (object : Object)
+    : Type 0 where
+  pub tables : ℕ
+  pub has_page : 4096 ≤ tables
+  pub start : Any (IsStartOf ids holes main stack tables reserve) object.definitions
+  pub overflow : Any (IsOfWords Overflow (code_in parts.overflow main)) object.definitions
+  pub panic : Any (IsOfWords Panic (code_in parts.panic main)) object.definitions
+  pub map : Any (IsOfWords MapPages (code_in parts.maps_pages main)) object.definitions
+  pub unmap : Any (IsOfWords UnmapPages (code_in parts.unmaps_pages main)) object.definitions
+  pub remap : Any (IsOfWords RemapPages (code_in parts.remap_pages main)) object.definitions
+  pub spawn : Any (IsOfWords Spawn (code_in (parts.spawn_itself (parts.reserved reserve)) main)) object.definitions
+  pub wait : Any (IsOfWords Wait (code_in parts.waits main)) object.definitions
+  pub wake : Any (IsOfWords Wake (code_in parts.wakes main)) object.definitions
+  pub action : Any IsAction object.definitions
+  pub report : HasMacReport wanted main object.definitions
+  pub calls : HasMacCalls wanted main object.definitions
+  pub settings : Any (IsSettings tables) object.definitions
+  pub input_bounds : Any IsInputBounds object.definitions
+  pub made : All (IsMade ids holes main stack tables reserve) object.definitions

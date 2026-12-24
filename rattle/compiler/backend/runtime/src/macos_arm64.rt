@@ -27,13 +27,18 @@
 //! encoder writes. None says what a routine does: the
 //! model runs x86-64 code only.
 
-ghost { from Rattle.runtime.specs.Made use IsMade, IsOfWords, IsStart };
+ghost { from Rattle.runtime.specs.Made use HasMacCalls, HasMacReport, HasOnlyWords, IsMacRuntime, IsOfWords, IsStart };
+ghost { use Rattle.runtime.specs.Darwin as parts };
+ghost { from Rattle.runtime.specs.Object use routine_for, wanted_by };
 ghost { from Rattle.runtime.specs.Routines use AreFew };
 ghost { from Rattle.runtime.specs.Words use IsWhole, view };
 ghost { from Rattle.runtime.specs.Written use code_in, hosted, named_by };
 ghost { from RattleLemmas.Text use codes };
 ghost { from Rattle.runtime_words.specs.Words use AreWords };
 ghost { from RattleLemmas.Quantifiers use All };
+ghost { from RattleLinux.SystemCalls use allowed };
+ghost { from Rattle.runtime.types use Foreign };
+ghost { from std.List use map };
 
 mod pushed;
 mod routines;
@@ -61,7 +66,8 @@ pub fn reserve_for(reserve: u32) -> u64 {
 /// units of 16 bytes, and at least room for what the routines save. The lowest 16 bytes have the note of
 /// hosted's `beside.rt`.
 fn code_reserve(reserve: u32) -> u64
-    ensures { result ≤ reserve + 256 }
+    ensures { result ≡ parts.reserved reserve }
+    ensures at_most { result ≤ reserve + 256 }
 {
     let whole = (reserve as u64 + 15) / 16 * 16;
     let most = if whole < pushed::ROUTINE_BYTES { pushed::ROUTINE_BYTES } else { whole };
@@ -83,53 +89,63 @@ pub fn object(
     reserve: u32,
 ) -> Object
     requires { AreFew fills.now.ids fills.now.holes }
-    ensures { All (IsMade fills.now.ids fills.now.holes main.symbol) result.definitions }
+    ensures {
+        IsMacRuntime fills.now.ids fills.now.holes
+          (wanted_by calls.now)
+          main.symbol defaults.stack_size reserve result
+    }
 {
     let tables = crate::table_bytes(defaults.table_space());
     let entry = main.symbol();
     let start = start_code(entry, fills, defaults.stack_size(), tables, reserve);
 
-    let mut definitions = Vec::new();
-    definitions.push(crate::routine(Runtime::Start, "_start", start));
-    definitions.push(routine(Runtime::Overflow, "_overflow", &routines::overflow(), entry));
-    definitions.push(routine(Runtime::MapPages, "_map_pages", &map_pages(), entry));
-    definitions.push(routine(
-        Runtime::UnmapPages,
-        "_unmap_pages",
-        &unmap_pages(),
-        entry,
-    ));
-    definitions.push(routine(Runtime::Spawn, "_spawn", &spawn_code(reserve), entry));
-    definitions.push(routine(Runtime::Wait, "_wait", &wait(), entry));
-    definitions.push(routine(Runtime::Wake, "_wake", &wake(), entry));
-    definitions.push(crate::routine(
-        Runtime::IgnoreAction,
-        "_ignore_action",
-        crate::ignore_action(),
-    ));
-    definitions.push(routine(Runtime::Panic, "_panic", &routines::panic(), entry));
-    definitions.push(routine(Runtime::RemapPages, "_remap_pages", &remap_pages(), entry));
-    definitions.push(crate::settings(tables));
-    definitions.push(crate::inputs::bounds());
+    let mut definitions = vec![
+        crate::routine(Runtime::Start, "_start", start),
+        routine(Runtime::Overflow, "_overflow", &routines::overflow(), entry),
+        routine(Runtime::MapPages, "_map_pages", &map_pages(), entry),
+        routine(Runtime::UnmapPages, "_unmap_pages", &unmap_pages(), entry),
+        routine(Runtime::Spawn, "_spawn", &spawn_code(reserve), entry),
+        routine(Runtime::Wait, "_wait", &wait(), entry),
+        routine(Runtime::Wake, "_wake", &wake(), entry),
+        crate::routine(Runtime::IgnoreAction, "_ignore_action", crate::ignore_action()),
+        routine(Runtime::Panic, "_panic", &routines::panic(), entry),
+        routine(Runtime::RemapPages, "_remap_pages", &remap_pages(), entry),
+        crate::settings(tables),
+        crate::inputs::bounds(),
+    ];
+    definitions.append(&mut report_if_wanted(calls, entry));
+    definitions.append(&mut system_calls(crate::calls::CALLS, calls, entry));
+    Object::new(definitions, imports(main, fills))
+}
 
-    if calls.has(ItemId::root("report")) {
-        let symbol = Runtime::SystemCall(ItemId::root("report"));
-        definitions.push(routine(symbol, "report", &calling(routines::REPORT), entry));
+fn report_if_wanted(wanted: &Calls, main: Symbol) -> Vec<Definition>
+    ensures { HasMacReport (wanted_by wanted.now) main result × All HasOnlyWords result }
+{
+    let id = ItemId::root("report");
+    if !wanted.has(id) {
+        return Vec::new();
     }
-    for call in crate::calls::CALLS {
-        if calls.has(ItemId::root(call.0)) {
+    vec![routine(Runtime::SystemCall(id), "report", &calling(routines::REPORT), main)]
+}
+
+fn system_calls(calls: &[(&str, u16, u8)], wanted: &Calls, main: Symbol) -> Vec<Definition>
+    requires { map (λ call. (call.0.now, call.1, call.2)) calls.now ≡ map routine_for allowed }
+    ensures { HasMacCalls (wanted_by wanted.now) main result × All HasOnlyWords result }
+{
+    let mut definitions = Vec::new();
+    for call in calls {
+        if wanted.has(ItemId::root(call.0)) {
             let symbol = Runtime::SystemCall(ItemId::root(call.0));
-            let code = system_call(call.1, call.2);
-            definitions.push(routine(symbol, call.0, &code, entry));
+            definitions.push(routine(symbol, call.0, &system_call(call.1, call.2), main));
         }
     }
-    Object::new(definitions, imports(main, fills))
+    definitions
 }
 
 /// The start's two halves, with the tables between them.
 fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u32) -> Code
     requires { AreFew fills.now.ids fills.now.holes }
-    ensures { IsStart fills.now.ids fills.now.holes main result }
+    ensures { IsStart fills.now.ids fills.now.holes main stack tables reserve result }
 {
     let slots = crate::slots::END as u32;
     let mut asm = Assembler::new();
@@ -228,49 +244,49 @@ pub fn calling_c(name: &'static str, main: Symbol) -> Code
 pub const PUSHES: bool = !Instruction::WRITES_A64;
 
 fn calling(name: &'static str) -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.calling_pushed (Foreign name)) }
 {
     if PUSHES { pushed::calling(name) } else { routines::calling(name) }
 }
 
 fn system_call(number: u16, narrow: u8) -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.system_call number narrow) }
 {
     if PUSHES { pushed::system_call(number, narrow) } else { routines::system_call(number, narrow) }
 }
 
 fn map_pages() -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.maps_pages) }
 {
     if PUSHES { pushed::map_pages() } else { routines::map_pages() }
 }
 
 fn unmap_pages() -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.unmaps_pages) }
 {
     if PUSHES { pushed::unmap_pages() } else { routines::unmap_pages() }
 }
 
 fn wait() -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.waits) }
 {
     if PUSHES { pushed::wait() } else { routines::wait() }
 }
 
 fn wake() -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.wakes) }
 {
     if PUSHES { pushed::wake() } else { routines::wake() }
 }
 
 fn remap_pages() -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.remap_pages) }
 {
     if PUSHES { pushed::remap_pages() } else { routines::remap_pages() }
 }
 
 fn spawn_code(reserve: u32) -> Words
-    ensures { IsWhole result }
+    ensures { IsWhole result × (view result ≡ parts.spawn_itself (parts.reserved reserve)) }
 {
     if PUSHES {
         pushed::spawn_itself(code_reserve(reserve))
@@ -281,7 +297,7 @@ fn spawn_code(reserve: u32) -> Words
 
 fn routine(symbol: Runtime, name: &str, words: &Words, main: Symbol) -> Definition
     requires { IsWhole words.now }
-    ensures { IsOfWords symbol result }
+    ensures { IsOfWords symbol (code_in (view words.now) main) result }
 {
     crate::routine(symbol, name, code_of(words, main))
 }

@@ -4,6 +4,7 @@
 //! Linking a whole program.
 
 ghost { from Rattle.codegen.specs.Internal.Definitions use AreRuntime, HasByteRoutines };
+ghost { from Rattle.codegen.specs.Internal.MacRuntime use AreMacRuntime, IsMacProgram, main_of };
 ghost { from Rattle.runtime.specs.Object use CountsReserve, IsRuntimeWith, wanted_by };
 ghost { from Rattle.runtime.specs.Routines use AreFew };
 ghost { from RattleLemmas.Results use IfOk };
@@ -166,14 +167,18 @@ pub fn with_macos_runtime(
     limits: CompilationConfig,
     config: RuntimeConfig,
     pool: &Pool,
-) -> Result<Vec<Object>, BuildError> {
+) -> Result<Vec<Object>, BuildError>
+    ensures { IfOk result (IsMacProgram objects main_crate.now limits config) }
+{
     let fills = fills::unproved(&[fills::holders(&objects, pool)])?;
-    let main = declare_main(main_crate);
-    objects.append(&mut macos_runtime_objects(main, &Calls::all(), &fills, limits, config)?);
+    let calls = Calls::all();
+    let mut runtime =
+        macos_runtime_objects(declare_main(main_crate), &calls, &fills, limits, config)?;
+    objects.append(&mut runtime);
     Ok(objects)
 }
 
-/// The runtime of a program for arm64 macOS: its start and routines, the tables' part and the byte routines.
+/// The runtime's objects for arm64 macOS, whose start calls `main`. It fails unless `config` counts the runtime's room.
 #[never_panics]
 pub(crate) fn macos_runtime_objects(
     main: Declaration,
@@ -183,9 +188,23 @@ pub(crate) fn macos_runtime_objects(
     config: RuntimeConfig,
 ) -> Result<Vec<Object>, BuildError>
     requires { AreFew fills.now.ids fills.now.holes }
+    ensures {
+        IfOk result (
+          AreMacRuntime fills.now.ids fills.now.holes
+            (wanted_by calls.now)
+            limits main.symbol config)
+    }
 {
     let reserve = tables::stack_reserve();
-    Ok(unproved_runtime(main, Starter::MacosArm64, calls, fills, limits, config, reserve))
+    if !config.is_for(reserve) {
+        return Err(BuildError::OtherReserve);
+    }
+    note_depth(limits);
+    Ok(vec![
+        runtime::unproved_object(main, Starter::MacosArm64, calls, fills, config, reserve),
+        tables::object(limits),
+        byte_routines(),
+    ])
 }
 
 /// Like [`with_macos_runtime`], for a program that calls C or that C calls back, so that the start
@@ -388,7 +407,9 @@ fn unproved_runtime(
 
 /// The link fails unless `main` is a `fn() -> u8`.
 #[never_panics]
-fn declare_main(main_crate: &str) -> Declaration {
+fn declare_main(main_crate: &str) -> Declaration
+    ensures { result.symbol ≡ main_of main_crate.now }
+{
     let symbol = Symbol::Function(ItemId::root(main_crate).child("main"));
     Declaration::new(
         symbol,
