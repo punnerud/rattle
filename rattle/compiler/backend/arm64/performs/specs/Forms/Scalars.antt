@@ -1,0 +1,108 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What gives one float. x86 keeps the first operand's other bits, and A64 clears them. So the float goes to V16, the first
+-- operand to the target unless it is there, and then V16's lowest lane over the target's.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌
+from Rattle.arm64_performs.specs.Forms.Common use Origin, is_ours
+from Rattle.assembler.specs.Encoding use three_registers
+from Rattle.machine.types use Float, FloatUn, Size, Vreg
+from Rattle.x64.types use FloatOp, Rm, Xm
+from package.X86.State.Control use Flag
+from native.Bool use eqb
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- `INS Vd.S[0], V16.S[0]`, or the same of `D`.
+abbrev pub low_lane_word : Float → (d : ℕ) → ℕ
+low_lane_word Float.F32 d = three_registers 0x6E040400 d 16 0
+low_lane_word Float.F64 d = three_registers 0x6E080400 d 16 0
+
+abbrev pub over_first : Float → (d first : ℕ) → List ℕ
+over_first f d first =
+    cond (eqb d first) [ low_lane_word f d ] [ three_registers 0x4EA01C00 d first first, low_lane_word f d ]
+
+-- `SCVTF`, from a number with a sign.
+abbrev pub from_integer_opcode : Float → Size → ℕ
+from_integer_opcode Float.F32 Size.S32 = 0x1E220000
+from_integer_opcode Float.F64 Size.S32 = 0x1E620000
+from_integer_opcode Float.F32 Size.S64 = 0x9E220000
+from_integer_opcode Float.F64 Size.S64 = 0x9E620000
+
+abbrev pub from_integer_words : Float → Size → (d first : Vreg) → Rm → Option (List ℕ)
+from_integer_words f s d first (Rm.Reg n) =
+    cond (is_ours d.n && is_ours first.n && is_ours n.n)
+      (some (three_registers (from_integer_opcode f s) 16 n.n 0 ∷ over_first f d.n first.n)) none
+from_integer_words _ _ _ _ (Rm.Mem _) = none
+
+abbrev pub if_double : Float → ℕ
+if_double Float.F32 = 0
+if_double Float.F64 = 0x400000
+
+-- `FSQRT`, `FRINTZ`, `FRINTM`, `FRINTP` and `FRINTN`. Halves that go away from zero have no form here.
+abbrev pub unary_opcode : FloatUn → Option ℕ
+unary_opcode FloatUn.Sqrt = some 0x1E21C000
+unary_opcode FloatUn.Trunc = some 0x1E25C000
+unary_opcode FloatUn.Floor = some 0x1E254000
+unary_opcode FloatUn.Ceil = some 0x1E24C000
+unary_opcode FloatUn.RoundEven = some 0x1E244000
+unary_opcode FloatUn.Round = none
+
+-- `FADD`, `FMUL`, `FSUB` and `FDIV`, into V16. x86's `Min` and `Max` aren't operations of a `FloatOp`.
+abbrev pub float_word : FloatOp → Float → (first src : ℕ) → Option ℕ
+float_word FloatOp.Add f x y = some (three_registers (0x1E202800 + if_double f) 16 x y)
+float_word FloatOp.Mul f x y = some (three_registers (0x1E200800 + if_double f) 16 x y)
+float_word FloatOp.Sub f x y = some (three_registers (0x1E203800 + if_double f) 16 x y)
+float_word FloatOp.Div f x y = some (three_registers (0x1E201800 + if_double f) 16 x y)
+float_word (FloatOp.Of u) f x y = elim (unary_opcode u) [
+  | some opcode ↦ some (three_registers (opcode + if_double f) 16 y 0)
+  | none ↦ none
+]
+
+abbrev pub then_over_first : Option ℕ → Float → (d first : ℕ) → Option (List ℕ)
+then_over_first (some word) f d first = some (word ∷ over_first f d first)
+then_over_first none _ _ _ = none
+
+abbrev pub float_operation_words : FloatOp → Float → (d first : Vreg) → Xm → Option (List ℕ)
+float_operation_words op f d first (Xm.Xmm src) =
+    cond (is_ours d.n && is_ours first.n && is_ours src.n) (then_over_first (float_word op f first.n src.n) f d.n first.n) none
+float_operation_words _ _ _ _ (Xm.Mem _) = none
+
+-- `FMADD`, into V16: the first operand times the second, and the target added to it with one rounding.
+abbrev pub fused_word : Float → (d first src : ℕ) → ℕ
+fused_word f d x y = three_registers (0x1F000000 + if_double f + d * 2 ^ 10) 16 x y
+
+abbrev pub fused_words : Float → (d first : Vreg) → Xm → Option (List ℕ)
+fused_words f d first (Xm.Xmm src) =
+    cond (is_ours d.n && is_ours first.n && is_ours src.n)
+      (some (fused_word f d.n first.n src.n ∷ over_first f d.n d.n)) none
+fused_words _ _ _ (Xm.Mem _) = none
+
+-- `FCVT`, from the other format.
+abbrev pub to_format_opcode : (to : Float) → ℕ
+to_format_opcode Float.F32 = 0x1E624000
+to_format_opcode Float.F64 = 0x1E22C000
+
+abbrev pub to_format_words : (to : Float) → (d first : Vreg) → Xm → Option (List ℕ)
+to_format_words to d first (Xm.Xmm src) =
+    cond (is_ours d.n && is_ours first.n && is_ours src.n)
+      (some (three_registers (to_format_opcode to) 16 src.n 0 ∷ over_first to d.n first.n)) none
+to_format_words _ _ _ (Xm.Mem _) = none
+
+abbrev pub after_comparison : Flag → Origin
+after_comparison Flag.cf = Origin.set
+after_comparison Flag.pf = Origin.set
+after_comparison Flag.zf = Origin.set
+after_comparison _ = Origin.lost
+
+-- `FCCMP`: it compares if the condition holds, and else gives the flags these bits.
+abbrev pub compare_word : Float → (condition nzcv a b : ℕ) → ℕ
+compare_word f condition nzcv a b = 0x1E200400 + if_double f + b * 2 ^ 16 + condition * 2 ^ 12 + a * 2 ^ 5 + nzcv
+
+-- x86 sets CF, PF and ZF where one is no number. A64 sets C and V there, and C is the opposite of CF. So the first word always
+-- compares. The second does it again if V is clear (condition 7), and else sets Z and V alone.
+abbrev pub compare_words : Float → (a : Vreg) → Xm → Option (List ℕ)
+compare_words f a (Xm.Xmm b) =
+    cond (is_ours a.n && is_ours b.n) (some [ compare_word f 14 0 a.n b.n, compare_word f 7 5 a.n b.n ]) none
+compare_words _ _ (Xm.Mem _) = none

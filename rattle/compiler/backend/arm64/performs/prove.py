@@ -150,7 +150,9 @@ PUSHES = A + "performs/specs/Forms/Pushes.antt"
 ADDRESSES = A + "performs/specs/Forms/Addresses.antt"
 STORED = A + "performs/specs/Forms/Stored.antt"
 SHIFTS = A + "performs/specs/Forms/Shifts.antt"
+LANES, LANE_LEMMAS = A + "performs/specs/Forms/Lanes.antt", A + "performs/lemmas/Lanes.antt"
 VECTORS, VECTOR_CODE = A + "performs/specs/Forms/Vectors.antt", A + "performs/src/vectors.rt"
+SCALARS, SCALAR_CODE = A + "performs/specs/Forms/Scalars.antt", A + "performs/src/scalars.rt"
 KINDS, KIND_CODE = A + "performs/specs/Forms/Kinds.antt", A + "performs/src/kinds.rt"
 PRODUCTS, PRODUCT_CODE = A + "performs/specs/Forms/Products.antt", A + "performs/src/products.rt"
 DIVISION, DIVISION_CODE = A + "performs/specs/Forms/Division.antt", A + "performs/src/division.rt"
@@ -166,10 +168,11 @@ QUIETLY = A + "performs/specs/Forms/Quietly.antt"
 QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
+BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
+COMPARING = A + "performs/lemmas/Comparing.antt"
 ADC_ASKS = "_ false = record { runs = λ _ _ _ is. rw is refl; needs = λ _ _ is. rw is refl; origins = λ _ _. refl; asks = λ _ _ read. read"
 COMPILE = O + "src/lib.rt"
 WRAPPER = O + "lowering/src/shared/wrapper.rt"
-BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
 WRONG = [
     ("a wrapper and a body are joined without being whole words", COMPILE, "% CODE_UNIT != 0 || body.bytes().len() % CODE_UNIT != 0 {", "% CODE_UNIT == CODE_UNIT {", "o3 theorem"),
     ("a wrapper reads the slot that another thread may be filling with a plain load", WRAPPER, [
@@ -310,8 +313,47 @@ WRONG = [
     ], None, "arm64_performs contracts"),
     ("128 bits move from the wrong register", VECTORS, "d.n n.n n.n ]) none\n\n-- `LDUR", "d.n n.n d.n ]) none\n\n-- `LDUR", "arm64_performs contracts"),
     ("a load of 128 bits is a store", VECTORS, "load_quad = 0x3CC00000", "load_quad = 0x3C800000", "arm64_performs contracts"),
-    ("the exclusive or of two registers is zero", VECTORS, "= eqb first.n second.n", "= eqb second.n second.n", "arm64_performs contracts"),
-    ("zero comes from an OR", VECTORS, "0x6E201C00", "0x4EA01C00", "arm64_performs contracts"),
+    ("the exclusive or of two registers is an OR", LANES, [
+        (LANES, "= some 0x6E201C00", "= some 0x4EA01C00"),
+        (LANE_LEMMAS, "xors : Bitwise (Whole.Packed PackedOp.Xorps) 0x6E201C00", "xors : Bitwise (Whole.Packed PackedOp.Xorps) 0x4EA01C00"),
+        (LANE_LEMMAS, "0x6E201C00 Richer.Whole.eor first second omega is_eor", "0x4EA01C00 Richer.Whole.orr first second omega is_orr"),
+    ], None, "arm64_performs contracts"),
+    ("ANDNPS clears in the other operand", LANES, [
+        (LANES, "(some 0x4E601C00) d second first", "(some 0x4E601C00) d first second"),
+        (LANE_LEMMAS, "0x4E601C00 d second first", "0x4E601C00 d first second"),
+        (LANE_LEMMAS, "Richer.Whole.bic second first", "Richer.Whole.bic first second"),
+        (LANE_LEMMAS, "stands.vec first.n small.2, stands.vec second.n small.1", "stands.vec first.n small.1, stands.vec second.n small.2"),
+    ], None, "arm64_performs contracts"),
+    ("lanes of 16 bits are added as lanes of 8", LANES, [
+        (LANES, "some (0x4E208400 + lane_size w)", "some (0x4E208400 + lane_size Width.W8)"),
+        (LANE_LEMMAS, "0x4E608400 omega Lanewise.add Width.W16 is_add_16", "0x4E208400 omega Lanewise.add Width.W16 is_add_8"),
+    ], None, "arm64_performs contracts"),
+    ("a difference of lanes is a sum", LANES, [
+        (LANES, "some (0x6E208400", "some (0x4E208400"),
+        (LANE_LEMMAS, "0x6E208400 omega Lanewise.sub Width.W8 is_sub_8", "0x4E208400 omega Lanewise.add Width.W8 is_add_8"),
+    ], None, "arm64_performs contracts"),
+    ("the lesser lane is the greater", LANES, [
+        (LANES, "up_to_32 w 0x6E206C00", "up_to_32 w 0x6E206400"),
+        (LANE_LEMMAS, "0x6E206C00 omega Lanewise.umin Width.W8 is_umin_8", "0x6E206400 omega Lanewise.umax Width.W8 is_umax_8"),
+    ], None, "arm64_performs contracts"),
+    ("lanes are compared by order, not for equality", LANES, [
+        (LANES, "up_to_32 w 0x6E208C00", "up_to_32 w 0x4E203400"),
+        (LANE_LEMMAS, "is_and, is_bic,", "is_and, is_bic, is_cmgt_8,"),
+        (LANE_LEMMAS, "0x6E208C00 omega Lanewise.cmeq Width.W8 is_cmeq_8", "0x4E203400 omega Lanewise.cmgt Width.W8 is_cmgt_8"),
+    ], None, "arm64_performs contracts"),
+    ("the encoder's ANDNPS clears in the other operand", A + "performs/src/lanes.rt", "of_three(0x4E601C00, d, second, first)", "of_three(0x4E601C00, d, first, second)", "arm64_performs theorem"),
+    ("the encoder adds lanes of another width", A + "performs/src/lanes.rt", "Width::W16 => 0x400000,", "Width::W16 => 0x800000,", "arm64_performs theorem"),
+    ("the lower lanes in turn are the upper", LANES, [
+        (LANES, "some (0x4E003800", "some (0x4E007800"),
+        (LANE_LEMMAS, "0x4E003800 omega Shuffle.zip1 Width.W8 is_zip1_8", "0x4E007800 omega Shuffle.zip2 Width.W8 is_zip2_8"),
+    ], None, "arm64_performs contracts"),
+    ("the encoder's lanes in turn begin with the second operand", A + "performs/src/lanes.rt", "of_any(0x4E003800, w, d, first, second)", "of_any(0x4E003800, w, d, second, first)", "arm64_performs theorem"),
+    ("a shuffle takes its lanes from V0", VECTORS, "0x6E040600 + to", "0x6E040400 + to", "arm64_performs contracts"),
+    ("a shuffle reads its order from the other end", VECTORS, [
+        (VECTORS, "place_word 0 (order % 4) d", "place_word 0 (order / 4 / 4 / 4 % 4) d"),
+        (A + "performs/lemmas/Shuffling.antt", "small.0 0 (order % 4) 0 (here", "small.0 0 (order / 4 / 4 / 4 % 4) 0 (here"),
+    ], None, "arm64_performs contracts"),
+    ("the encoder puts two lanes in one place", VECTOR_CODE, "placed(2, order / 4 / 4 % 4, d)", "placed(1, order / 4 / 4 % 4, d)", "arm64_performs theorem"),
     ("the encoder stores 128 bits of another register", VECTOR_CODE, "0x3C800000, 0, src.n", "0x3C800000, 0, 0", "arm64_performs theorem"),
     ("the lower halves change places", VECTORS, "low_halves_word = three_registers 0x4EC03800", "low_halves_word d n m = three_registers 0x4EC03800 d m n", "arm64_performs contracts"),
     ("a turn goes down", SHIFTS, "ShiftOp.Rol d count = some (extract_word wide d d d (up_from wide count))", "ShiftOp.Rol d count = some (extract_word wide d d d count)", "arm64_performs contracts"),
@@ -478,6 +520,35 @@ WRONG = [
     ("a relocation is a byte late", LISTING, "ends[position] - 4", "ends[position] - 3", "o3_emit theorem"),
     ("a line may name constants that aren't there", LISTING, "if pool.is_empty() {", "if lines.is_empty() {", "o3_emit theorem"),
     ("the constants may reach past 31 bits", LISTING, "bytes.len() >= 1 << 31", "bytes.len() >= 1 << 32", "o3_emit theorem"),
+    ("a load of one float is a store", VECTORS, "float_load_words = float_access_words 0x3C400000", "float_load_words = float_access_words 0x3C000000", "arm64_performs contracts"),
+    ("a single float is stored as a double", VECTORS, "float_log Float.F32 = 2", "float_log Float.F32 = 3", "arm64_performs contracts"),
+    ("the encoder loads a double where a single is asked for", VECTOR_CODE, "memory::at_way(0x3C400000, if let Float::F32 = f { 2 } else { 3 }", "memory::at_way(0x3C400000, if let Float::F32 = f { 3 } else { 3 }", "arm64_performs theorem"),
+    ("a 32-bit number is converted as 64 bits", SCALARS, "from_integer_opcode Float.F32 Size.S32 = 0x1E220000", "from_integer_opcode Float.F32 Size.S32 = 0x9E220000", "arm64_performs contracts"),
+    ("a number is converted as one without a sign", SCALARS, "from_integer_opcode Float.F64 Size.S64 = 0x9E620000", "from_integer_opcode Float.F64 Size.S64 = 0x9E630000", "arm64_performs contracts"),
+    ("a single comes where a double is asked for", SCALARS, "from_integer_opcode Float.F64 Size.S32 = 0x1E620000", "from_integer_opcode Float.F64 Size.S32 = 0x1E220000", "arm64_performs contracts"),
+    ("a single fills the lowest 64 bits", SCALARS, "low_lane_word Float.F32 d = three_registers 0x6E040400", "low_lane_word Float.F32 d = three_registers 0x6E080400", "arm64_performs contracts"),
+    ("the first operand's other bits aren't copied", SCALARS, "cond (eqb d first) [ low_lane_word f d ]", "cond (eqb d d) [ low_lane_word f d ]", "arm64_performs contracts"),
+    ("the encoder doesn't copy the first operand", SCALAR_CODE, "if dst.n == first.n {", "if dst.n == dst.n {", "arm64_performs theorem"),
+    ("a sum of floats is a difference", SCALARS, "some (three_registers (0x1E202800 + if_double f) 16 x y)", "some (three_registers (0x1E203800 + if_double f) 16 x y)", "arm64_performs contracts"),
+    ("a sum takes the second operand's NaN first", SCALARS, "some (three_registers (0x1E202800 + if_double f) 16 x y)", "some (three_registers (0x1E202800 + if_double f) 16 y x)", "arm64_performs contracts"),
+    ("a difference is taken the other way", SCALARS, "some (three_registers (0x1E203800 + if_double f) 16 x y)", "some (three_registers (0x1E203800 + if_double f) 16 y x)", "arm64_performs contracts"),
+    ("a quotient of doubles is of singles", SCALARS, "some (three_registers (0x1E201800 + if_double f) 16 x y)", "some (three_registers 0x1E201800 16 x y)", "arm64_performs contracts"),
+    ("the root is of the first operand", SCALARS, "some (three_registers (opcode + if_double f) 16 y 0)", "some (three_registers (opcode + if_double f) 16 x 0)", "arm64_performs contracts"),
+    ("a floor is a ceiling", SCALARS, "unary_opcode FloatUn.Floor = some 0x1E254000", "unary_opcode FloatUn.Floor = some 0x1E24C000", "arm64_performs contracts"),
+    ("the encoder multiplies where it should divide", SCALAR_CODE, "registers(0x1E201800 + double", "registers(0x1E200800 + double", "arm64_performs theorem"),
+    ("a fused sum adds the first operand", SCALARS, "if_double f + d * 2 ^ 10) 16 x y", "if_double f + x * 2 ^ 10) 16 x y", "arm64_performs contracts"),
+    ("a fused sum takes the product away", SCALARS, "three_registers (0x1F000000 + if_double f", "three_registers (0x1F008000 + if_double f", "arm64_performs contracts"),
+    ("a double is made where a single is asked for", SCALARS, "to_format_opcode Float.F32 = 0x1E624000", "to_format_opcode Float.F32 = 0x1E22C000", "arm64_performs contracts"),
+    ("a fused sum keeps the first operand's other bits", SCALAR_CODE, "xmm.n), f, dst, dst)", "xmm.n), f, dst, first)", "arm64_performs theorem"),
+    ("the encoder makes a single where a double is asked for", SCALAR_CODE, "{ 0x1E624000 } else { 0x1E22C000 }", "{ 0x1E624000 } else { 0x1E624000 }", "arm64_performs theorem"),
+    ("floats that can't be compared come out as unequal", COMPARING, [
+        (SCALARS, "compare_word f 7 5", "compare_word f 7 1"), (COMPARING, " 7 5 ", " 7 1 "), (COMPARING, "flags_from 5", "flags_from 1")],
+        None, "arm64_performs contracts"),
+    ("floats are compared again only if they can't be", COMPARING, [
+        (SCALARS, "compare_word f 7 5", "compare_word f 6 5"), (COMPARING, " 7 5 ", " 6 5 "), (COMPARING, "holds 7", "holds 6")],
+        None, "arm64_performs contracts"),
+    ("a comparison of floats leaves SF as x86 does", SCALARS, "after_comparison Flag.zf = Origin.set\n", "after_comparison Flag.zf = Origin.set\nafter_comparison Flag.sf = Origin.set\n", "arm64_performs contracts"),
+    ("the encoder compares two floats the other way round", SCALAR_CODE, "xmm.n * 0x10000 + a.n * 0x20", "a.n * 0x10000 + xmm.n * 0x20", "arm64_performs theorem"),
 ]
 
 

@@ -102,7 +102,17 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
 - Moves of 128 bits between vector registers, and from and to memory: `ORR`, `LDUR` and `STUR` of Q registers, with every
   form of address. And `xorps` of a register with itself, which is zero: `EOR`.
 - `punpcklqdq` of registers, and `pshufd` with 0xEE, which takes the upper half twice: `ZIP1` and `ZIP2`.
+- Sums, differences, products, the lesser, the greater and equality, each by lanes of two vector registers, and `AND`, `ORR`,
+  `EOR` and `BIC` of all their bits. Also the lanes of both in turn, `ZIP1` and
+  `ZIP2`, and four lanes of 32 bits in any order. A64 has no product and no lesser or greater of 64-bit lanes, and they are refused.
 - `movd` and `movq` between a general register and a vector register: `FMOV`.
+- Loads and stores of one float, single or double, with every form of address: `LDUR` and `STUR` of S and D registers.
+- What gives one float and keeps the first operand's other bits, single and double, from a register: `addss`, `mulss`, `subss`, `divss`,
+  `sqrtss`, `roundss` toward zero, down, up and to even, `cvtsi2ss` from 32 and 64 bits, `cvtss2sd` and `cvtsd2ss`, and `vfmadd` with the target as the
+  number that is added. The float is made in V16, as A64 clears the rest of the register it writes, and `INS` then puts it into the target.
+  The NaN that comes out is ARM64's choice, and `exec` has the same one here (`Arm64.Floats`). It holds where FPCR.DN is 0, as it is when macOS starts a thread.
+- Comparisons of two floats in registers, single and double, as two `FCCMP`. x86-64 says "less, equal and unordered" for a NaN, and no single
+  comparison of A64's does, so the second one sets those flags where the first found a NaN. ZF, CF and PF are right after it, SF and OF are lost.
 - Each of these operations with VEX too, in the same words. VEX differs above bit 128 only, and there no register of A64 stands
   for anything (`lemmas/Coded.antt`).
 - Atomic loads and stores of 8 to 64 bits, `LDAR` and `STLR`, and atomic swaps and additions of 32 and 64 bits, `SWPAL` and
@@ -125,8 +135,8 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   addition and a jump through a register, which are above. The constants follow the code.
 
 Everything else is refused: other arithmetic on 8 and 16 bits, `adc` and `sbb` with memory, `neg` and `not` of memory, `set` of memory,
-`movsx` to 32 bits, other shifts, `sar` and `sarx` among them, `rol` by one place where flags are kept, other multiplication, `div` by memory, `idiv`, floats, other
-operations on vectors, and atomic updates of 8 and 16 bits.
+`movsx` to 32 bits, other shifts, `sar` and `sarx` among them, `rol` by one place where flags are kept, other multiplication, `div` by memory, `idiv`, operations
+of one float from memory, a float as an integer, rounding halves away from zero, other operations on vectors, and atomic updates of 8 and 16 bits.
 
 ## How the state is shown
 
@@ -172,7 +182,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 256 wrong variants refused and two controls
+This proves everything that these theorems need, with no axiom, and has to see 292 wrong variants refused and two controls
 accepted. **All variants last ran at `19d4349c9`, when there were 67.** Since then `arm64_performs` has been accepted alone,
 contracts and theorem, with each new family. All of them run next.
  `runs/main.rt` prints what `try_encode` writes, and `runs/compare.py` runs that on this Mac and compares X0 to X15, the

@@ -359,8 +359,14 @@ class Proof:
             words += ["--antt", f"{prefix}{f}={path}"]
         return words
 
+    @functools.cache
+    def reads_model(self, crate):
+        """Whether a file of over/ makes a crate outside our folder import the ARM64 model."""
+        at = f"{self.src}/{CRATES[crate][0]}"
+        return any(re.search(rf"^(from|use|unfoldable pub from) {layers.MODEL}\.", open(f"{at}/{f}").read(), re.M) for f in files(at, ".antt"))
+
     def words(self, crate):
-        about_arm64 = any(CRATES[c][0].startswith(A) for c in below(crate) + [crate])
+        about_arm64 = any(CRATES[c][0].startswith(A) or self.reads_model(c) for c in below(crate) + [crate])
         layer = layers.layer_of(crate, LIBRARY, f"{self.src}/{CRATES[crate][0]}/BUILD.bazel", about_arm64)
         logic = ["--checked-logic", layers.folder(self.out, layer), *layers.words(self.out, layer, *libraries())]
         return ["--threads", THREADS, *logic, *self.interfaces(crate),

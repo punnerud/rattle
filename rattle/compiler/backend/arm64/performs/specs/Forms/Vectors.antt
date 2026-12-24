@@ -1,15 +1,15 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Moves of 128 bits: between vector registers, and from and to memory. No alignment is asked for, on either side. Also
--- the exclusive or of a register with itself, which is how x86 writes zero, and halves put together.
+-- halves put together. `Lanes` has the other operations.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
 from Rattle.arm64_performs.specs.Forms.Common use is_ours
+from Rattle.arm64_performs.specs.Forms.Lanes use lanes_words
 from Rattle.arm64_performs.specs.Forms.Memory use by_way, way_to
 from Rattle.assembler.specs.Encoding use three_registers
-from Rattle.machine.types use Vreg, Width
-from Rattle.x64.types use
-    Mem-Type as Mem, Xm, vector-LaneOp as LaneOp, vector-PackedOp as PackedOp, vector-Whole as Whole
+from Rattle.machine.types use Float, Vreg, Width
+from Rattle.x64.types use Mem-Type as Mem, Xm, vector-LaneOp as LaneOp, vector-Whole as Whole
 from native.Bool use eqb
 from std.Bool use Bool, cond, ◌&&◌
 from std.List use List, [], ◌∷◌
@@ -26,18 +26,25 @@ vector_access_words opcode t place = cond (is_ours t.n) (by_way opcode 0 t.n (wa
 abbrev pub load_quad : ℕ
 load_quad = 0x3CC00000
 
+-- `LDUR` and `STUR` of S and D registers. A load clears what is above it, as on x86.
+abbrev pub float_log : Float → ℕ
+float_log Float.F32 = 2
+float_log Float.F64 = 3
+
+abbrev pub float_access_words : (opcode : ℕ) → Float → Vreg → Mem → Option (List ℕ)
+float_access_words opcode f t place = cond (is_ours t.n) (by_way opcode (float_log f) t.n (way_to place)) none
+
+abbrev pub float_load_words : Float → Vreg → Mem → Option (List ℕ)
+float_load_words = float_access_words 0x3C400000
+
+abbrev pub float_store_words : Float → Mem → Vreg → Option (List ℕ)
+float_store_words f place t = float_access_words 0x3C000000 f t place
+
 abbrev pub vector_load_words : Vreg → Mem → Option (List ℕ)
 vector_load_words = vector_access_words load_quad
 
 abbrev pub vector_store_words : Mem → Vreg → Option (List ℕ)
 vector_store_words place t = vector_access_words 0x3C800000 t place
-
--- `EOR Vd.16B, Vn.16B, Vn.16B`. Of two different registers it has no words here.
-abbrev pub clear_word : (d n : ℕ) → ℕ
-clear_word d n = three_registers 0x6E201C00 d n n
-
-abbrev pub is_itself : (first second : Vreg) → Bool
-is_itself first second = eqb first.n second.n
 
 -- `ZIP1 Vd.2D, Vn.2D, Vm.2D`: the lower halves of both.
 abbrev pub low_halves_word : (d n m : ℕ) → ℕ
@@ -48,19 +55,26 @@ abbrev pub upper_twice_word : (d n : ℕ) → ℕ
 upper_twice_word d n = three_registers 0x4EC07800 d n n
 
 abbrev pub vector_operation_words : Whole → (d first : Vreg) → Xm → Option (List ℕ)
-vector_operation_words (Whole.Packed PackedOp.Xorps) d first (Xm.Xmm second) =
-    cond (is_itself first second)
-      (cond (is_ours d.n && is_ours first.n) (some [ clear_word d.n first.n ]) none)
-      none
 vector_operation_words (Whole.Lanes LaneOp.UnpackLow Width.W64) d first (Xm.Xmm second) =
     cond (is_ours d.n && (is_ours first.n && is_ours second.n))
       (some [ low_halves_word d.n first.n second.n ]) none
+vector_operation_words by d first (Xm.Xmm second) = lanes_words by d first second
 vector_operation_words _ _ _ _ = none
 
--- 0xEE is the one order that code for programs needs.
+-- This order takes one word.
 abbrev pub takes_upper : (order : ℕ) → Bool
 takes_upper order = eqb order 0xEE
 
+-- `INS Vd.S[to], V16.S[from]`.
+abbrev pub place_word : (to from d : ℕ) → ℕ
+place_word to from d = 0x6E040600 + to * 0x80000 + from * 0x2000 + d
+
+-- `d` may be `n`, so all four lanes are taken from a copy.
+abbrev pub placing_words : (order d n : ℕ) → List ℕ
+placing_words order d n =
+    [ three_registers 0x4EA01C00 16 n n, place_word 0 (order % 4) d, place_word 1 (order / 4 % 4) d, place_word 2 (order / 4 / 4 % 4) d,
+      place_word 3 (order / 4 / 4 / 4 % 4) d ]
+
 abbrev pub shuffle_words : (d n : Vreg) → (order : ℕ) → Option (List ℕ)
 shuffle_words d n order =
-    cond (takes_upper order) (cond (is_ours d.n && is_ours n.n) (some [ upper_twice_word d.n n.n ]) none) none
+    cond (is_ours d.n && is_ours n.n) (some (cond (takes_upper order) [ upper_twice_word d.n n.n ] (placing_words order d.n n.n))) none

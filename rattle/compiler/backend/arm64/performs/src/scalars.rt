@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! What gives one float, and keeps the first operand's other bits.
+
+ghost {
+    from Rattle.arm64_performs.specs.Forms.Scalars use
+        compare_words, float_operation_words, from_integer_opcode, from_integer_words, fused_words, low_lane_word, over_first,
+        to_format_words
+};
+ghost { from Rattle.arm64_performs.specs.Spelled use Listed };
+
+use crate::spell::{Words, registers, three, two};
+use machine::{Float, FloatUn, Size, Vreg};
+use x64::{FloatOp, Rm, Xm};
+
+/// `word` leaves its float in V16.
+fn over_first(word: u32, f: Float, dst: Vreg, first: Vreg) -> Option<Words>
+    requires { (dst.n < 16) × (first.n < 16) }
+    ensures { Listed result (Option.some (word ∷ over_first f dst.n first.n)) }
+{
+    let opcode = if let Float::F32 = f { 0x6E040400 } else { 0x6E080400 };
+    let last = registers(opcode, dst.n, 16, 0);
+    if dst.n == first.n {
+        two(word, last)
+    } else {
+        three(word, registers(0x4EA01C00, dst.n, first.n, first.n), last)
+    }
+}
+
+pub(crate) fn from_integer(f: Float, s: Size, dst: Vreg, first: Vreg, src: &Rm) -> Option<Words>
+    ensures { Listed result (from_integer_words f s dst first src.now) }
+{
+    let Rm::Reg { reg } = src else {
+        return None;
+    };
+    if dst.n >= 16 || first.n >= 16 || reg.n >= 16 {
+        return None;
+    }
+    let opcode = match (f, s) {
+        (Float::F32, Size::S32) => 0x1E220000,
+        (Float::F64, Size::S32) => 0x1E620000,
+        (Float::F32, Size::S64) => 0x9E220000,
+        (Float::F64, Size::S64) => 0x9E620000,
+    };
+    over_first(registers(opcode, 16, reg.n, 0), f, dst, first)
+}
+
+pub(crate) fn operation(op: FloatOp, f: Float, dst: Vreg, first: Vreg, src: &Xm) -> Option<Words>
+    ensures { Listed result (float_operation_words op f dst first src.now) }
+{
+    let Xm::Xmm { xmm } = src else {
+        return None;
+    };
+    if dst.n >= 16 || first.n >= 16 || xmm.n >= 16 {
+        return None;
+    }
+    let double = if let Float::F32 = f { 0 } else { 0x400000 };
+    let word = match op {
+        FloatOp::Add => registers(0x1E202800 + double, 16, first.n, xmm.n),
+        FloatOp::Mul => registers(0x1E200800 + double, 16, first.n, xmm.n),
+        FloatOp::Sub => registers(0x1E203800 + double, 16, first.n, xmm.n),
+        FloatOp::Div => registers(0x1E201800 + double, 16, first.n, xmm.n),
+        FloatOp::Of { op: FloatUn::Sqrt } => registers(0x1E21C000 + double, 16, xmm.n, 0),
+        FloatOp::Of { op: FloatUn::Trunc } => registers(0x1E25C000 + double, 16, xmm.n, 0),
+        FloatOp::Of { op: FloatUn::Floor } => registers(0x1E254000 + double, 16, xmm.n, 0),
+        FloatOp::Of { op: FloatUn::Ceil } => registers(0x1E24C000 + double, 16, xmm.n, 0),
+        FloatOp::Of { op: FloatUn::RoundEven } => registers(0x1E244000 + double, 16, xmm.n, 0),
+        FloatOp::Of { op: FloatUn::Round } => return None,
+    };
+    over_first(word, f, dst, first)
+}
+
+/// The first operand times the second, and the target added to it.
+pub(crate) fn fused(f: Float, dst: Vreg, first: Vreg, src: &Xm) -> Option<Words>
+    ensures { Listed result (fused_words f dst first src.now) }
+{
+    let Xm::Xmm { xmm } = src else {
+        return None;
+    };
+    if dst.n >= 16 || first.n >= 16 || xmm.n >= 16 {
+        return None;
+    }
+    let double = if let Float::F32 = f { 0 } else { 0x400000 };
+    over_first(registers(0x1F000000 + double + dst.n * 0x400, 16, first.n, xmm.n), f, dst, dst)
+}
+
+/// A float of the other format.
+pub(crate) fn to_format(to: Float, dst: Vreg, first: Vreg, src: &Xm) -> Option<Words>
+    ensures { Listed result (to_format_words to dst first src.now) }
+{
+    let Xm::Xmm { xmm } = src else {
+        return None;
+    };
+    if dst.n >= 16 || first.n >= 16 || xmm.n >= 16 {
+        return None;
+    }
+    let opcode = if let Float::F32 = to { 0x1E624000 } else { 0x1E22C000 };
+    over_first(registers(opcode, 16, xmm.n, 0), to, dst, first)
+}
+
+/// Two `FCCMP`. The first always compares. If one is no number, the second gives the flags that x86 gives then.
+pub(crate) fn compared(f: Float, a: Vreg, b: &Xm) -> Option<Words>
+    ensures { Listed result (compare_words f a b.now) }
+{
+    let Xm::Xmm { xmm } = b else {
+        return None;
+    };
+    if a.n >= 16 || xmm.n >= 16 {
+        return None;
+    }
+    let double = if let Float::F32 = f { 0 } else { 0x400000 };
+    let both = 0x1E200400 + double + xmm.n * 0x10000 + a.n * 0x20;
+    two(both + 0xE000, both + 0x7005)
+}

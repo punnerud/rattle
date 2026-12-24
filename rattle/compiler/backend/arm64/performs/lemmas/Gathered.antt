@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The lanes that an instruction of A64 gathers are those of x86's, if each lane alone is.
+
+from Arm64.RicherRuns use gathered, lane_at
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.machine.specs.Sizes use width
+from Rattle.machine.types use Width
+from RattleLanguage.Options use pair_up
+from RattleLemmas.Digits use of_digits, to_digits
+from RattleLemmas.Lanes use join_lanes, lanes, lanewise
+from RattleLemmas.Widths use bits
+from RattleX86Arithmetic.Proofs.Lanes use lanes-mod-two-pow
+from native.Bits use two-pow-pos
+from native.Nat use div-div-eq-div-mul, div-one, mod-lt, mul-add, mul_assoc, mul_comm, pow-add
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (count : ℕ) where
+  abbrev base : ℕ
+  base = 2 ^ count
+
+  up_one : (number : ℕ) → 2 ^ (count * suc number) ≡ base * 2 ^ (count * number)
+  up_one number =
+      let same : count * suc number ≡ count + count * number = grind_qf in
+      rw same (pow-add 2 count (count * number))
+
+  at_none : 2 ^ (count * 0) ≡ 1
+  at_none = let none : count * 0 ≡ 0 = grind_qf in rw none refl
+
+  across : (x b p : ℕ) → x * (b * p) ≡ b * (x * p)
+  across x b p = sym (mul_assoc x b p) ∙ ap (◌* p) (mul_comm x b) ∙ mul_assoc b x p
+
+  -- The first lane, and the others one place further up.
+  split : (number : ℕ) (f : ℕ → ℕ)
+      → gathered count (suc number) f ≡ f 0 % base + base * gathered count number (λ i. f (suc i))
+  unfolding gathered
+  split zero f = rw at_none omega
+  split (suc number) f =
+      let last = f (suc number) % base in
+      let before = gathered count number (λ i. f (suc i)) in
+      ap (◌+ last * 2 ^ (count * suc number)) (split number f)
+      ∙ rw (up_one number, across last base (2 ^ (count * number)), mul-add base before (last * 2 ^ (count * number))) omega
+
+  first_lane : (a : ℕ) → lane_at count a 0 ≡ a % base
+  first_lane a = rw (at_none, div-one a) refl
+
+  next_lane : (a i : ℕ) → lane_at count a (suc i) ≡ lane_at count (a / base) i
+  next_lane a i = rw (up_one i, div-div-eq-div-mul a base (2 ^ (count * i))) refl
+
+  pub are_digits : (number : ℕ) (one other : ℕ → ℕ → ℕ) (a b : ℕ)
+      → ((x y : ℕ) → x < base → y < base → one x y % base ≡ other x y % base)
+      → gathered count number (λ i. one (lane_at count a i) (lane_at count b i))
+        ≡ of_digits base (map (λ v. v % base) (pair_up other (to_digits base number a) (to_digits base number b)))
+  unfolding gathered
+  are_digits zero _ _ _ _ _ = refl
+  are_digits (suc number) one other a b agree =
+      split number (λ i. one (lane_at count a i) (lane_at count b i))
+      ∙ ap₂ (λ (low high : ℕ). low + base * high)
+          (rw (first_lane a, first_lane b)
+            (agree (a % base) (b % base) (mod-lt a (two-pow-pos count)) (mod-lt b (two-pow-pos count))))
+          (ap (gathered count number) (λ i index. one (next_lane a index i) (next_lane b index i))
+            ∙ are_digits number one other (a / base) (b / base) agree)
+
+abbrev pub log_of : Width → ℕ
+log_of Width.W8 = 0
+log_of Width.W16 = 1
+log_of Width.W32 = 2
+log_of Width.W64 = 3
+
+abbrev pub in_lanes : Width → (ℕ → ℕ → ℕ) → (a b : ℕ) → ℕ
+in_lanes w one a b =
+    let count = 8 * 2 ^ log_of w in
+    gathered count (128 / count) λ i. one (lane_at count a i) (lane_at count b i)
+
+abbrev lanewise_of : Width → (ℕ → ℕ → ℕ) → (a b : List ℕ) → ℕ
+lanewise_of w other a b = join_lanes (width w) (pair_up other a b)
+
+-- An instruction of x86 sees 128 bits.
+low_part : (w : Width) (a : ℕ) → lanes 16 (width w) (a % 2 ^ 128) ≡ lanes 16 (width w) a
+low_part Width.W8 a = lanes-mod-two-pow 16 (width Width.W8) a 128 omega
+low_part Width.W16 a = lanes-mod-two-pow 16 (width Width.W16) a 128 omega
+low_part Width.W32 a = lanes-mod-two-pow 16 (width Width.W32) a 128 omega
+low_part Width.W64 a = lanes-mod-two-pow 16 (width Width.W64) a 128 omega
+
+pub are_lanes : (w : Width) (one other : ℕ → ℕ → ℕ) (a b : ℕ)
+    → ((x y : ℕ) → x < 2 ^ bits (width w) → y < 2 ^ bits (width w)
+      → one x y % 2 ^ bits (width w) ≡ other x y % 2 ^ bits (width w))
+    → in_lanes w one a b ≡ lanewise 16 (width w) other (a % 2 ^ 128) (b % 2 ^ 128)
+unfolding join_lanes lanes
+are_lanes Width.W8 one other a b agree =
+    are_digits 8 16 one other a b agree ∙ sym (ap₂ (lanewise_of Width.W8 other) (low_part Width.W8 a) (low_part Width.W8 b))
+are_lanes Width.W16 one other a b agree =
+    are_digits 16 8 one other a b agree ∙ sym (ap₂ (lanewise_of Width.W16 other) (low_part Width.W16 a) (low_part Width.W16 b))
+are_lanes Width.W32 one other a b agree =
+    are_digits 32 4 one other a b agree ∙ sym (ap₂ (lanewise_of Width.W32 other) (low_part Width.W32 a) (low_part Width.W32 b))
+are_lanes Width.W64 one other a b agree =
+    are_digits 64 2 one other a b agree ∙ sym (ap₂ (lanewise_of Width.W64 other) (low_part Width.W64 a) (low_part Width.W64 b))
