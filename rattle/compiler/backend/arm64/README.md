@@ -97,7 +97,8 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
 With `--slow` it also puts the other six errors in the model at once, and sees the proofs refuse each.
 
 Quick has a check of its own, which `check.sh` doesn't run: `quick/prove.py OUT`, with the same settings. It takes about two hours on an
-Apple M1, for the contracts of 96 crates, and theorem and typing of 41. With `--wrong` it also sees 35 wrong variants refused.
+Apple M1, for the contracts of 96 crates, and theorem and typing of 41. With `--wrong` it also sees 35 wrong variants refused,
+but 13 of the refusals [show nothing yet](../../../docs/STATUS.md).
 
 ### What is left out
 

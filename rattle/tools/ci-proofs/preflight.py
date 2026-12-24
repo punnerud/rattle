@@ -10,7 +10,8 @@ compiler and the name of the log. Where HEAD has the same ids, the result holds.
 `old`. A text names a result by a link to its file.
 
 Besides that it looks at the lists: each wrong variant's text is found in its file, and the lemma, module, crate and step that have to refuse it exist;
-the lists of theorems name crates that the scripts prove; Quick's entry points are those that enable.py was written for; targets.tsv and UNCHECKED.md are right.
+the lists of theorems name crates that the scripts prove; Quick's entry points are those that enable.py was written for; targets.tsv and UNCHECKED.md are right;
+and the sources that a Python script below tools/arm64-port names are there, as far as its text gives the path.
 
 A list that it doesn't know is a fault too. Its shape goes into `edits_of`."""
 import ast, contextlib, functools, hashlib, importlib.util, io, json, os, re, subprocess, sys
@@ -152,7 +153,7 @@ def of_script(its, part, crates):
     """performs/prove.py's and quick/prove.py's rows: a name, a file, the text, what takes its place, and who refuses it."""
     script = A + ("performs/prove.py" if part == "o3" else "quick/prove.py")
     for name, file, old, new, where in its.WRONG:
-        if part == "o3" and not isinstance(old, str):
+        if new is None or (part == "o3" and not isinstance(old, str)):
             for f in dict.fromkeys(f for f, *_ in old): edit(script, name, f, [(a, b) for g, a, b in old if g == f], False)
         else: edit(script, name, file, [(old, new)] if isinstance(old, str) else list(zip(old, new, strict=True)), False)
         if where is None: continue
@@ -200,6 +201,91 @@ def of_words():
 def lemma(who, name, folders):
     count("lemmas that have to refuse")
     if not any(name in declared(f) for f in folders): fault(f"{who}: nothing in {' or '.join(folders)} declares {name}")
+
+
+# ------------------------------------------------------------------------------------------------ paths in the port's checks
+
+PORT = "rattle/tools/arm64-port/"
+SOURCES = re.compile(r"rattle/(compiler|library|logic|bootstrap|bazel|antt|tests)/")
+
+
+class Unknown(Exception): pass
+
+
+def path_given(n, names, script):
+    """The text that an expression gives, if that is known without running anything."""
+    known = lambda n: path_given(n, names, script)
+    match n:
+        case ast.Constant(value=str()): return n.value
+        case ast.Name(id="__file__"): return f"{ROOT}/{script}"
+        case ast.Name(ctx=ast.Load()) if n.id in names: return names[n.id]
+        case ast.BinOp(op=ast.Div()): return os.path.join(known(n.left), known(n.right))
+        case ast.BinOp(op=ast.Add()): return known(n.left) + known(n.right)
+        case ast.JoinedStr(): return "".join(known(v.value if isinstance(v, ast.FormattedValue) else v) for v in n.values)
+        case ast.Attribute(attr="parent"): return os.path.dirname(known(n.value))
+        case ast.Subscript(value=ast.Attribute(attr="parents"), slice=ast.Constant(value=int())):
+            path = known(n.value.value)
+            for _ in range(n.slice.value + 1): path = os.path.dirname(path)
+            return path
+        case ast.Call():
+            match ast.unparse(n.func):
+                case "Path" | "pathlib.Path" | "os.path.join" | "str" if n.args: return os.path.join(*map(known, n.args))
+                case "os.path.dirname": return os.path.dirname(known(n.args[0]))
+                case "os.path.abspath" | "os.path.realpath" | "os.path.normpath": return os.path.normpath(known(n.args[0]))
+            if isinstance(n.func, ast.Attribute) and n.func.attr in ("resolve", "absolute"): return os.path.normpath(known(n.func.value))
+            if isinstance(n.func, ast.Attribute) and n.func.attr == "joinpath": return os.path.join(known(n.func.value), *map(known, n.args))
+    raise Unknown
+
+
+def paths_in(script):
+    """Each path that a Python script names, with its line. Statements are read in their order, as a name may get another value on the way,
+    and a name whose value isn't known has none. A part of a longer path isn't given by itself."""
+    found, later, top = [], [], {}
+    def look(node, names):
+        try:
+            its = path_given(node, names, script)
+            found.append((node.lineno, its))
+        except Unknown:
+            for c in ast.iter_child_nodes(node):
+                if isinstance(c, (ast.expr, ast.keyword, ast.comprehension)): look(c, names)
+    def forget(names, node): [names.pop(n.id, None) for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    def visit(body, names):
+        for s in body:
+            if isinstance(s, (ast.FunctionDef, ast.ClassDef)): later.append((s, names)); continue
+            for c in ast.iter_child_nodes(s):
+                if isinstance(c, ast.withitem): look(c.context_expr, names)
+                elif isinstance(c, ast.expr): look(c, names)
+            if isinstance(s, ast.Assign):
+                for to in s.targets:
+                    both = isinstance(to, ast.Tuple) and isinstance(s.value, ast.Tuple) and len(to.elts) == len(s.value.elts)
+                    for x, y in list(zip(to.elts, s.value.elts)) if both else [(to, s.value)]:
+                        try: its = path_given(y, names, script) if isinstance(x, ast.Name) else None
+                        except Unknown: its = None
+                        forget(names, x)
+                        if its is not None: names[x.id] = its
+            elif isinstance(s, (ast.For, ast.With, ast.AugAssign)): forget(names, s)
+            for part in ("body", "orelse", "finalbody"): visit(getattr(s, part, []), names)
+            for h in getattr(s, "handlers", []): visit(h.body, names)
+    visit(ast.parse(text_of(script)).body, top)
+    while later:
+        f, names = later.pop(); own = top | names
+        if isinstance(f, ast.FunctionDef):
+            for a in ast.walk(f.args):
+                if isinstance(a, ast.arg): own.pop(a.arg, None)
+        visit(f.body, own)
+    return found
+
+
+def of_port():
+    """The sources that the checks below tools/arm64-port read. Such a check runs only on a Mac, late, and in its own folder, so a path is seen from there."""
+    for script in files():
+        if not script.startswith(PORT) or not script.endswith(".py"): continue
+        for line, path in sorted(set(paths_in(script))):
+            if "\n" in path or "*" in path or len(path) > 300: continue
+            at = os.path.relpath(os.path.join(ROOT, os.path.dirname(script), path), ROOT)
+            if not SOURCES.match(at): continue
+            count("paths in the port's checks")
+            if not os.path.lexists(f"{ROOT}/{at}"): fault(f"{script}:{line}: there is no {at}")
 
 
 # ------------------------------------------------------------------------------------------------ the other lists
@@ -251,7 +337,7 @@ def look():
         if part not in its: continue
         crates = set(its[part].prove.CRATES)
         of_script(its[part], part, crates); rows(f"{A}{folder}statements.tsv", crates)
-    of_darwin(); of_words(); entry_points()
+    of_darwin(); of_words(); entry_points(); of_port()
     by_itself("targets.tsv", A + "targets.py")
     if hasattr(ci, "same_unchecked"): by_itself("UNCHECKED.md", "rattle/tools/ci-proofs/ci_proofs.py", "unchecked")
 

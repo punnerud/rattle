@@ -53,7 +53,9 @@ def stand_in(prove, seen, out):
             if module: return f"--> x/arm64/theory/lemmas/{module}.antt"
         if differs(tree, prove.EXECUTE) and (crate, step) == ("arm64_theory", "contracts"):
             return "\n".join(f"--> x/arm64/theory/lemmas/{m}.antt" for *_, m in prove.WRONG_MODEL)
-        if differs(tree, prove.WRITER) and (crate, step) == ("assembler", "theorem"): return "assembler-not_loadable"
+        if (text := differs(tree, prove.WRITER)) and (crate, step) == ("assembler", "theorem"):
+            own = [why for _, old, new, why in getattr(prove, "WRONG_WRITER", ()) if text == edited(prove.WRITER, [(old, new)])]
+            return f"assembler-impl-Assembler-{own[0]}-returns" if own else "assembler-not_loadable"
         if differs(tree, prove.FIELDS) and (crate, step) == ("object", "contracts"): return "--> x/object/lemmas/Stubs.antt"
         if differs(tree, prove.REFERENCES) and (crate, step) == ("assembler", "contracts"): return "--> x/assembler/lemmas/Symbols.antt"
         if differs(tree, prove.LINES) and (crate, step) == ("tables", "theorem"): return "line-add-returns\nfound 1 error"
@@ -107,7 +109,7 @@ def play(what, out):
         its = ci_proofs.load_script(part, out)
         ci_proofs.load_script = lambda *_: its
         if part == "o3": prove.O3_WRONG = its.WRONG
-        else: prove.QUICK_WRONG = [([(v[1], *edit) for edit in ([v[2:4]] if isinstance(v[2], str) else zip(v[2], v[3]))], its.refused_by(v)) for v in its.WRONG]
+        else: prove.QUICK_WRONG = [(its.edits_of(v), its.refused_by(v)) for v in its.WRONG]
     prove.parts.RECORD = os.environ.get("RECORD", prove.parts.RECORD)
     seen, said = [], io.StringIO()
     run = stand_in(prove, seen, os.path.realpath(out))
@@ -546,6 +548,19 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertTrue(its(text.replace("`apply`", "it"))[1].startswith("apply has code and rests on a file of ours"))
             self.assertTrue(its(text.replace("`apply`", "`apply`, `link`"))[1].startswith("link is in UNCHECKED.md, but it is checked"))
             self.assertEqual(its(text.replace("`apply`", "`apply`, `rewrite`"))[1], "rewrite is in UNCHECKED.md twice")
+
+    def test_preflight_reads_the_paths_of_the_ports_checks(self):
+        import preflight
+        lines = ["from pathlib import Path", "import os", "HERE = os.path.dirname(os.path.realpath(__file__))", "def main(folder):",
+                 "    with open(HERE + '/own.txt') as f:", "        runtime = Path('../../../compiler/runtime')", "        code = (runtime/'encode.rt').read_text()",
+                 "        more = (folder/'x.rt').read_text(), os.path.join(HERE, '..', f'{HERE}.tsv')", "    runtime = folder", "    return (runtime/'gone.rt').read_text()", "ROOT = os.path.normpath(HERE + '/../../..')", "text = open(ROOT + '/logic/gone.antt')"]
+        script = preflight.PORT + "M7-any/check.py"
+        with unittest.mock.patch.object(preflight, "text_of", lambda path: "\n".join(lines)): found = preflight.paths_in(script)
+        self.assertLessEqual({(5, f"{preflight.ROOT}/{preflight.PORT}M7-any/own.txt"), (6, "../../../compiler/runtime"), (7, "../../../compiler/runtime/encode.rt")}, set(found))
+        self.assertFalse([p for _, p in found if p.endswith("runtime/gone.rt")])
+        with unittest.mock.patch.multiple(preflight, text_of=lambda path: "\n".join(lines), files=lambda: [script], faults=[], looked={}):
+            preflight.of_port()
+            self.assertEqual(preflight.faults, [f"{script}:6: there is no rattle/compiler/runtime", f"{script}:7: there is no rattle/compiler/runtime/encode.rt", f"{script}:12: there is no rattle/logic/gone.antt"])
 
     def test_recheck_lists_every_theorem(self):
         """`recheck` starts late, and stops before it reads any term if statements.tsv lacks one of prove.py's theorems."""

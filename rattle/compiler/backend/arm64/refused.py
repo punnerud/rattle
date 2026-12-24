@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Judges why a wrong variant was refused, for each `prove.py --wrong` here.
+
+A refusal counts only where it shows that the change is wrong: at the changed function's postcondition, at a claim that is
+false now, or where the word is decoded as another instruction. Where a lemma only spells the old word, a right word in another form
+would be refused as well, so that shows nothing. No text says whether the claim is the one that the change was made for. A
+variant may name it, and then the refusal has to stand in that lemma or function."""
+import os, re
+from typing import NamedTuple
+
+NO_NAME = r"in scope|has no field|missing field|unused|not used|syntax|parse|token|is not a function|applied to an argument"
+NOT_PROVED = r"the goal does(?:n't| not) follow|the goal fails|the part `|the fact that is missing|list a hypothesis|`cc` proves"
+# An equation whose sides are words, or lists of them.
+OF_WORDS = r"(?:three_registers|some|cond [^≡]*(?:∷|none|_words)|\w+_words?|\w+\.before \+\+|\(?own \+\+|\[) ?.* ≡ |.* ≡ (?:some )?(?:own|code|words)$"
+
+
+class Refusal(NamedTuple):
+    shown: bool
+    place: str  # file:line, or empty
+    claim: str  # the lemma or function that the place is in, if its text is given
+    reason: str
+
+
+def last_part(text):
+    """The last argument of a call."""
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        depth += (text[i] in ")]}") - (text[i] in "([{")
+        if text[i] == " " and not depth: return text[i + 1:]
+    return text
+
+
+def shows(error):
+    """Whether one error is about a claim that the change made false."""
+    first, flat = error.split("\n")[0], re.sub(r"\s+", " ", error)
+    at = re.search(r"--> (\S+?):\d", error)
+    if at and at[1].endswith(".rt"): return "has goals that its tactic doesn't prove" in first
+    if re.search(NO_NAME, first): return False
+    # What a signature leaves folded is no claim yet.
+    if re.match(r"`rw`|this `and_word`", first): return False
+    if first.startswith("expected type") and "does not unfold here" in flat: return False
+    # Which free register the lemma names. The right value there would be refused as well.
+    if re.search(r"`\d+` \(expected\), right after `Stands [^`]*\(put`, and the other has `\d+` ", flat): return False
+    if "the two indices" in first: return "right after `record {registers = " in first
+    if re.search(NOT_PROVED, first): return True
+    want, got = re.search(r"expected type `(.*?)`(?: |,|\.|$)", flat), re.search(r"but this has type `(.*?)`(?: |\.|$)", flat)
+    # Two values, as the solver compared them.
+    sides = re.search(r"`([^`]*)` ≟ `([^`]*)` does not hold", flat) or re.search(r"error: `([^`]*)` --> .*? ≟ `([^`]*)` does not hold", "error: " + flat)
+    if sides and not (want and got): return not any(re.match(OF_WORDS + r"|decode\b|HasWords?\b|AreWords\b", it) for it in sides.groups())
+    if not (want and got): return any(f"{it} `" in first for it in ("the two sides are", "the two types are", "one side reads"))
+    want, got = want[1], got[1]
+    if re.match(r"HasWords?\b|AreWords\b|Site\b", want): return False
+    # The words come last. If they are the same, the two differ in what the words do.
+    if re.match(r"Sound\b|Synced\b|Acts\b|LaneRun\b", want): return last_part(want) == last_part(got)
+    decoded = [re.search(r"\bdecode (.*?) ≡ ", it) for it in (want, got)]
+    if any(decoded): return all(decoded) and decoded[0][1] == decoded[1][1]
+    return not re.match(OF_WORDS, want)
+
+
+def named_at(text, line):
+    """The lemma or function that a line is in."""
+    for it in reversed(text.split("\n")[:line]):
+        if found := re.match(r"\s*(?:(?:pub(?:\(crate\))?|abbrev|const|unsafe) )*(?:fn (\w+)|([^\s:(){}=]+) :(?: |$))", it): return found[1] or found[2]
+    return ""
+
+
+def in_signature(text, line, name):
+    """Whether a line is before the first clause of the lemma `name`, so that no claim has been tried."""
+    for it in reversed(text.split("\n")[:line]):
+        if found := re.match(rf"\s*(?:pub |abbrev )*{re.escape(name)}(?![^\s:])(?P<colon> :(?: |$))?", it): return bool(found["colon"]) and " = " not in it
+    return False
+
+
+def judge(said, text_of=lambda at: "", claim=None, examples=()):
+    """What the refusal's whole text says. `text_of` gives a file's text as it was tried. With `claim`, the refusal shows something
+    only in the lemma or function of that name. An example may be refused only since its text no longer fits, so an error in
+    the files `examples` is read only if there's no other."""
+    errors = re.split(r"^.*?error: ", said, flags=re.M)[1:]
+    if not errors: return Refusal(False, "", "", said.strip()[:300])
+    place_of = lambda error: re.search(r"--> (\S+?):(\d+)", error)
+    chosen = next((e for e in errors if (at := place_of(e)) and not at[1].endswith(tuple(examples))), errors[0])
+    at, reason = place_of(chosen), chosen.split("\n")[0][:300]
+    if not at: return Refusal(False, "", "", reason)
+    text = text_of(at[1]) or ""
+    name = named_at(text, int(at[2]))
+    shown = shows(chosen) and not (name and at[1].endswith(".antt") and in_signature(text, int(at[2]), name))
+    if shown and claim and claim != name: shown, reason = False, f"it had to be refused in {claim}, not in {name}: {reason}"
+    return Refusal(shown, f"{at[1]}:{at[2]}", name, reason)
+
+
+def keep(folder, name, said):
+    """Writes the whole text, also of a variant that was accepted, so that somebody can read it later."""
+    os.makedirs(folder, exist_ok=True)
+    with open(f"{folder}/{re.sub(r'[^A-Za-z0-9]+', '-', name).strip('-')}.txt", "w") as file: file.write(said or "ACCEPTED\n")

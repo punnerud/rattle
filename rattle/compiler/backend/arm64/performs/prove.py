@@ -10,7 +10,7 @@ import os, re, shutil, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 WORDS, sys.argv = sys.argv, sys.argv[:2]  # it knows no other arguments
-import parts, prove
+import parts, prove, refused
 from prove import A, B, CRATES, OUT, Proof, Surprise, below, lay_out
 
 O = B + "codegen/optimizing/"
@@ -171,6 +171,8 @@ QUIET_CODE = A + "performs/src/quietly.rt"
 BITS_CODE = A + "performs/src/bits.rt"
 SHIFTS_BY = A + "performs/specs/Forms/ShiftsBy.antt"
 BITS_LEMMA, SHIFTS_BY_LEMMA = A + "performs/lemmas/Bits.antt", A + "performs/lemmas/ShiftsBy.antt"
+WHOLE_LANES, SCALAR_LEMMAS, FLOAT_ACCESS = (A + f"performs/lemmas/{name}.antt" for name in ("WholeLanes", "Scalars", "FloatAccess"))
+PACKED_LEMMAS, PACKED_WORDS, SHIFTING = (A + f"performs/lemmas/{name}.antt" for name in ("PackedLanes", "PackedWords", "ShiftingEach"))
 PACKED = A + "performs/specs/Forms/Packed.antt"
 MASKS, MASK_CODE = A + "performs/specs/Forms/Masks.antt", A + "performs/src/masks.rt"
 LANE_CODE, SHIFT_CODE = A + "performs/src/lanes.rt", A + "performs/src/shifts.rt"
@@ -181,6 +183,7 @@ MEMORY, MEMORY_CODE = A + "performs/specs/Forms/Memory.antt", A + "performs/src/
 MEMORY_LEMMA, INDEX_WORDS = A + "performs/lemmas/Memory.antt", A + "performs/lemmas/IndexWords.antt"
 COMPILE = O + "src/lib.rt"
 WRAPPER = O + "lowering/src/shared/wrapper.rt"
+SYNCING, EXCHANGING = A + "performs/specs/Forms/Syncing.antt", A + "performs/lemmas/Exchanging.antt"
 WRONG = [
     ("a wrapper and a body are joined without being whole words", COMPILE, "% CODE_UNIT != 0 || body.bytes().len() % CODE_UNIT != 0 {", "% CODE_UNIT == CODE_UNIT {", "o3 theorem"),
     ("a wrapper reads the slot that another thread may be filling with a plain load", WRAPPER, [
@@ -293,9 +296,121 @@ WRONG = [
     ("the encoder's atomic addition is SWPAL", A + "performs/src/syncing.rt", "0x38E00200", "0x38E08200", "arm64_performs theorem"),
     ("a compare-exchange compares with X16", A + "performs/specs/Forms/Syncing.antt", "cond wide 3 2 * 2 ^ 30 + 17 * 2 ^ 16", "cond wide 3 2 * 2 ^ 30 + 16 * 2 ^ 16", "arm64_performs contracts"),
     ("a compare-exchange of 32 bits has 64", A + "performs/specs/Forms/Syncing.antt", "cond wide 3 2 * 2 ^ 30", "3 * 2 ^ 30", "arm64_performs contracts"),
-    ("a compare-exchange has no barrier", A + "performs/specs/Forms/Syncing.antt", "  0xD50339BF,", "  0xAA1103F1,", "arm64_performs contracts"),
-    ("a compare-exchange that fails skips its barrier", A + "performs/specs/Forms/Syncing.antt", "  0x54000060,", "  0x54000061,", "arm64_performs contracts"),
-    ("a compare-exchange always writes X0", A + "performs/specs/Forms/Syncing.antt", "  0x54000060,", "  0x54000040,", "arm64_performs contracts"),
+    # To one thread both do the same as the right words. The proof follows them, but the chip asks for the barrier.
+    ("the barrier only where the CASAL fails", EXCHANGING, [
+        (SYNCING, """  0xD50339BF,
+  three_registers (at_width wide 0xEB000000) 31 0 17,
+  0x54000040,
+""",
+         """  three_registers (at_width wide 0xEB000000) 31 0 17,
+  0x54000060,
+  0xD50339BF,
+"""),
+        (EXCHANGING, "judging wide = [ 0xD50339BF, three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000040, 0xAA1103E0 ]",
+         "judging wide = [ three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000060, 0xD50339BF, 0xAA1103E0 ]"),
+        (EXCHANGING, "branches : decode 0x54000040 ≡ some (branch_if 0 2)",
+         "branches : decode 0x54000060 ≡ some (branch_if 0 3)"),
+        (EXCHANGING, """  -- After the access: the barrier, and then two steps where the numbers were equal and three where they weren't.
+  settles_either_way :
+      (same ≡ true → Then (with_pc (now.pc + 16) (judged wide now)))
+      → (same ≡ false → Then (with_pc (now.pc + 16) (moved 0 17 (judged wide now))))
+      → Quietly arm64_chip image Then now
+  settles_either_way made failed = elim words [
+    | then bar (then compare (then branch (then move _))) ↦
+      let plain = loud_is_plain 31 0 17 wide true in
+      waits_once image Then now held (richer Richer.barrier) bar sizes.0 bars refl refl
+        (λ bytes. ap (λ pc. record { registers = with_pc pc now; bytes = bytes }) (omega only sizes))
+        (waits_once image Then held s (loud wide true 31 0 17) (here compare (omega only [])) (omega only sizes)
+          (is_loud 31 0 17 wide true omega) plain.0
+          (plain.1 held) (λ bytes. loud_runs 31 0 17 wide true (record { registers = held; bytes = bytes }))
+          (by_test same
+            (λ equal.
+              waits_once image Then s (with_pc (now.pc + 16) s) (branch_if 0 2) (here branch (omega only s_at)) (omega only (s_at, sizes))
+                branches refl refl
+                (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_here, equal, s_at, sizes)))
+                (settles (subst⁻¹ Then as_before (made equal))))
+            λ differs.
+              waits_once image Then s (with_pc (now.pc + 12) s) (branch_if 0 2) (here branch (omega only s_at)) (omega only (s_at, sizes))
+                branches refl refl
+                (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_here, differs, s_at, sizes)))
+                (waits_once image Then (with_pc (now.pc + 12) s) (with_pc (now.pc + 16) (moved 0 17 s)) (logic orr 0 31 17)
+                  (here move (omega only [])) (omega only sizes) moves_out refl refl
+                  (λ bytes. ap (λ pc. record { registers = with_pc pc (moved 0 17 s); bytes = bytes }) (omega only sizes))
+                  (settles (subst⁻¹ (λ s. Then (with_pc (now.pc + 16) (moved 0 17 s))) as_before (failed differs))))))
+  ]
+    where
+      held : Registers
+      held = with_pc (now.pc + 4) now
+
+      s : Registers
+      s = judged wide held
+
+      as_before : with_pc (now.pc + 16) s ≡ with_pc (now.pc + 16) (judged wide now)
+      as_before = judged_anywhere wide now (now.pc + 4) (now.pc + 16)
+
+      is_here : s.z ≡ same
+      is_here = ap (λ (s : Registers). s.z) as_before ∙ is_same
+
+      s_at : s.pc ≡ now.pc + 8
+      s_at = omega only sizes
+
+      here : {word a b : ℕ} → HasWord image a word → b ≡ a → HasWord image b word
+      here {word} has is = subst⁻¹ (λ at. HasWord image at word) is has
+""",
+         """  -- After the access: two steps where the numbers were equal, and four where they weren't.
+  settles_either_way :
+      (same ≡ true → Then (with_pc (now.pc + 16) (judged wide now)))
+      → (same ≡ false → Then (with_pc (now.pc + 16) (moved 0 17 (judged wide now))))
+      → Quietly arm64_chip image Then now
+  settles_either_way made failed = elim words [
+    | then compare (then branch (then bar (then move _))) ↦
+      let plain = loud_is_plain 31 0 17 wide true in
+      waits_once image Then now s (loud wide true 31 0 17) compare sizes.0 (is_loud 31 0 17 wide true omega) plain.0
+        (plain.1 now) (λ bytes. loud_runs 31 0 17 wide true (record { registers = now; bytes = bytes }))
+        (by_test same
+          (λ equal.
+            waits_once image Then s (with_pc (now.pc + 16) s) (branch_if 0 3) (here branch (omega only s_at)) (omega only (s_at, sizes))
+              branches refl refl
+              (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_same, equal, s_at, sizes)))
+              (settles (made equal)))
+          λ differs.
+            waits_once image Then s (with_pc (now.pc + 8) s) (branch_if 0 3) (here branch (omega only s_at)) (omega only (s_at, sizes))
+              branches refl refl
+              (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_same, differs, s_at, sizes)))
+              (waits_once image Then (with_pc (now.pc + 8) s) (with_pc (now.pc + 12) s) (richer Richer.barrier)
+                (here bar (omega only [])) (omega only sizes) bars refl refl
+                (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (omega only sizes))
+                (waits_once image Then (with_pc (now.pc + 12) s) (with_pc (now.pc + 16) (moved 0 17 s)) (logic orr 0 31 17)
+                  (here move (omega only [])) (omega only sizes) moves_out refl refl
+                  (λ bytes. ap (λ pc. record { registers = with_pc pc (moved 0 17 s); bytes = bytes }) (omega only sizes))
+                  (settles (failed differs)))))
+  ]
+    where
+      s : Registers
+      s = judged wide now
+
+      s_at : s.pc ≡ now.pc + 4
+      s_at = omega only sizes
+
+      here : {word a b : ℕ} → HasWord image a word → b ≡ a → HasWord image b word
+      here {word} has is = subst⁻¹ (λ at. HasWord image at word) is has
+"""),
+    ], None, "arm64_performs contracts", "follows_it"),
+    ("a NOP for the barrier after a CASAL", EXCHANGING, [
+        (SYNCING, """  0xD50339BF,
+""",
+         """  0xD503201F,
+"""),
+        (EXCHANGING, "judging wide = [ 0xD50339BF, three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000040, 0xAA1103E0 ]",
+         "judging wide = [ 0xD503201F, three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000040, 0xAA1103E0 ]"),
+        (EXCHANGING, "bars : decode 0xD50339BF ≡ some (richer Richer.barrier)",
+         "bars : decode 0xD503201F ≡ some hint"),
+        (EXCHANGING, "held (richer Richer.barrier) bar",
+         "held hint bar"),
+        (EXCHANGING, "use Instr, branch_if, casal, decode, decode_more, logic",
+         "use Instr, branch_if, casal, decode, decode_more, hint, logic"),
+    ], None, "arm64_performs contracts", "follows_it"),
+    ("a compare-exchange always writes X0", A + "performs/specs/Forms/Syncing.antt", "  0x54000040,", "  0x54000020,", "arm64_performs contracts"),
     ("a compare-exchange never writes X0", A + "performs/specs/Forms/Syncing.antt", "  0xAA1103E0,", "  0xAA1103F1,", "arm64_performs contracts"),
     ("a compare-exchange compares 64 bits of 32", A + "performs/specs/Forms/Syncing.antt", "three_registers (at_width wide 0xEB000000) 31 0 17", "three_registers 0xEB000000 31 0 17", "arm64_performs contracts"),
     ("the encoder's compare-exchange orders nothing where it fails", A + "performs/src/syncing.rt", "0xD50339BF", "0xD503201F", "arm64_performs theorem"),
@@ -395,8 +510,12 @@ WRONG = [
     ], None, "arm64_performs contracts"),
     ("the encoder puts two lanes in one place", VECTOR_CODE, "placed(2, order / 4 / 4 % 4, d)", "placed(1, order / 4 / 4 % 4, d)", "arm64_performs theorem"),
     ("the encoder stores 128 bits of another register", VECTOR_CODE, "0x3C800000, 0, src.n", "0x3C800000, 0, 0", "arm64_performs theorem"),
-    ("a fused sum by lanes takes the product away", LANES, "some 0x4E60CC00", "some 0x4EE0CC00", "arm64_performs contracts"),
-    ("128 bits from memory are loaded where the operation doesn't look", VECTORS, "access_word load_quad 0 16", "access_word load_quad 0 17", "arm64_performs contracts"),
+    ("a fused sum of doubles by lanes is of singles", LANES, [
+        (LANES, "some 0x4E60CC00", "some 0x4E20CC00"),
+        (LANE_LEMMAS, "Float.F64 0x4E60CC00 omega is_fmla_64", "Float.F32 0x4E20CC00 omega is_fmla_32")], None, "arm64_performs contracts"),
+    ("128 bits from memory are loaded where the operation doesn't look", VECTORS, [
+        (VECTORS, "is_ours first.n) (words 16) none", "is_ours first.n) (words 15) none"),
+        (WHOLE_LANES, "run 16 ", "run 15 ")], None, "arm64_performs contracts"),
     ("the encoder's operation by lanes doesn't look where 128 bits from memory are", VECTOR_CODE, "operation_word(by, dst, first, 16)", "operation_word(by, dst, first, 15)", "arm64_performs theorem"),
     ("the encoder's fused sum by lanes is of the wrong width", A + "performs/src/lanes.rt", "Mix::Doubles => of_three(0x4E60CC00", "Mix::Doubles => of_three(0x4E20CC00", "arm64_performs theorem"),
     ("a turn goes down", SHIFTS, "ShiftOp.Rol d count = some (extract_word wide d d d (up_from wide count))", "ShiftOp.Rol d count = some (extract_word wide d d d count)", "arm64_performs contracts"),
@@ -579,11 +698,28 @@ WRONG = [
         (LANES, "some (0x6E200C00 + lane_size w)", "some (0x4E208400 + lane_size w)"),
         (LANE_LEMMAS, "0x6E200C00 omega Lanewise.uqadd Width.W8 is_uqadd_8", "0x4E208400 omega Lanewise.add Width.W8 is_add_8"),
     ], None, "arm64_performs contracts"),
-    ("a sum of doubles by lanes is of singles", LANES, "float_lane_size Float.F64 = 0x400000", "float_lane_size Float.F64 = 0", "arm64_performs contracts"),
-    ("less by lanes is asked in x86's order", LANES, "word_of_three (some (0x6EA0E400 + float_lane_size f)) d second first", "word_of_three (some (0x6EA0E400 + float_lane_size f)) d first second", "arm64_performs contracts"),
-    ("a difference by lanes is a sum", LANES, "some (0x4EA0D400 + float_lane_size f)", "some (0x4E20D400 + float_lane_size f)", "arm64_performs contracts"),
-    ("a double from memory is loaded as a single", VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16", "arm64_performs contracts"),
-    ("a float from memory is loaded where the sum doesn't look", VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17", "arm64_performs contracts"),
+    ("a sum of doubles by lanes is of singles", LANES, [
+        (LANES, "some (0x4E20D400 + float_lane_size f)", "some 0x4E20D400"),
+        (LANE_LEMMAS, "0x4E60D400 omega FloatPair.fadd Float.F64 is_fadd_64", "0x4E20D400 omega FloatPair.fadd Float.F32 is_fadd_32")], None, "arm64_performs contracts"),
+    ("less by lanes is asked in x86's order", LANES, [
+        (LANES, "(some (0x6EA0E400 + float_lane_size f)) d second first", "(some (0x6EA0E400 + float_lane_size f)) d first second"),
+        (LANE_LEMMAS, "turned_run (Whole.Floats FloatLaneOp.Lt", "floats_run (Whole.Floats FloatLaneOp.Lt")], None, "arm64_performs contracts"),
+    ("a difference by lanes is a sum", LANES, [
+        (LANES, "some (0x4EA0D400 + float_lane_size f)", "some (0x4E20D400 + float_lane_size f)"),
+        (LANE_LEMMAS, "0x4EA0D400 omega FloatPair.fsub Float.F32 is_fsub_32", "0x4E20D400 omega FloatPair.fadd Float.F32 is_fadd_32")], None, "arm64_performs contracts"),
+    ("a double from memory is loaded as a single", VECTORS, [
+        (VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16"),
+        (SCALAR_LEMMAS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16"),
+        (COMPARING, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16"),
+        (FLOAT_ACCESS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 2 16"),
+        (FLOAT_ACCESS, "(is_access 16 way.from way.offset small true f)", "(is_access 16 way.from way.offset small true Float.F32)"), (FLOAT_ACCESS, "in word_fits f 0x3C400000 16", "in word_fits Float.F32 0x3C400000 16")], None, "arm64_performs contracts"),
+    ("a float from memory is loaded where the sum doesn't look", VECTORS, [
+        (VECTORS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17"),
+        (SCALAR_LEMMAS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17"),
+        (COMPARING, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17"),
+        (FLOAT_ACCESS, "access_word 0x3C400000 (float_log f) 16", "access_word 0x3C400000 (float_log f) 17"),
+        (FLOAT_ACCESS, "(is_access 16 way.from", "(is_access 17 way.from"), (FLOAT_ACCESS, "in word_fits f 0x3C400000 16", "in word_fits f 0x3C400000 17"),
+        (FLOAT_ACCESS, "let small : (16 < 32) × (way.from < 32) × (way.offset < 512) = omega only (usable.from, usable.offset) in\n          let there", "let small : (17 < 32) × (way.from < 32) × (way.offset < 512) = omega only (usable.from, usable.offset) in\n          let there")], None, "arm64_performs contracts"),
     ("a fused sum takes the product away", SCALARS, "three_registers (0x1F000000 + if_double f", "three_registers (0x1F008000 + if_double f", "arm64_performs contracts"),
     ("a double is made where a single is asked for", SCALARS, "to_format_opcode Float.F32 = 0x1E624000", "to_format_opcode Float.F32 = 0x1E22C000", "arm64_performs contracts"),
     ("a fused sum keeps the first operand's other bits", SCALAR_CODE, "first.n, src), f, dst, dst)", "first.n, src), f, dst, first)", "arm64_performs theorem"),
@@ -643,21 +779,48 @@ WRONG = [
     ("the encoder spreads 32 bits for 64", LANE_CODE, "Width::W64 => of_three(0x4E000400, d, second, 8)", "Width::W64 => of_three(0x4E000400, d, second, 4)", "arm64_performs theorem"),
     ("a comparison with memory compares with V0", SCALARS, "compare_word f 14 0 a.n 16, compare_word f 7 5 a.n 16", "compare_word f 14 0 a.n 0, compare_word f 7 5 a.n 0", "arm64_performs contracts"),
     ("the encoder compares V0 with what was in memory", SCALAR_CODE, "comparing(f, a.n, 16)", "comparing(f, 0, 16)", "arm64_performs theorem"),
-    ("a count of ones leaves out the upper half", BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x1E270000 0x1E270000", "arm64_performs contracts"),
-    ("a count of 32 bits counts the bits above", BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x9E670000 0x9E670000", "arm64_performs contracts"),
+    ("a count of ones leaves out the upper half", BITS, [
+        (BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x1E270000 0x1E270000"),
+        (BITS_LEMMA, "goes (fmov_to_d 16 n) w0 (is_to_xmm 16 n", "goes (richer (Richer.float_of_word 16 n)) w0 (is_word_to_vector 16 n")], None, "arm64_performs contracts"),
+    ("a count of 32 bits counts the bits above", BITS, [
+        (BITS, "cond wide 0x9E670000 0x1E270000", "cond wide 0x9E670000 0x9E670000"),
+        (BITS_LEMMA, "goes (richer (Richer.float_of_word 16 n)) w0 (is_word_to_vector 16 n", "goes (fmov_to_d 16 n) w0 (is_to_xmm 16 n")], None, "arm64_performs contracts"),
     ("the encoder counts X17 in place of the operand", BITS_CODE, "{ 0x1E270000 }, 16, n, 0)", "{ 0x1E270000 }, 16, 17, 0)", "arm64_performs theorem"),
-    ("whole numbers become floats without their sign", LANES, "some 0x4E20D800", "some 0x6E20D800", "arm64_performs contracts"),
+    ("the first operand's whole numbers become floats", LANES, [
+        (LANES, "Cvtdq2ps) d _ second = word_of_three (some 0x4E20D800) d second 1", "Cvtdq2ps) d first _ = word_of_three (some 0x4E20D800) d first 1"),
+        (PACKED_LEMMAS, "(three_registers 0x4E20D800 d b 1)", "(three_registers 0x4E20D800 d a 1)"),
+        (PACKED_LEMMAS, "FloatAlone.scvtf binary32 d b", "FloatAlone.scvtf binary32 d a"),
+        (PACKED_LEMMAS, "is_scvtf d b", "is_scvtf d a")], None, "arm64_performs contracts"),
     ("the encoder makes floats of the first operand", LANE_CODE, "of_three(0x4E20D800, d, second, 1)", "of_three(0x4E20D800, d, first, 1)", "arm64_performs theorem"),
-    ("sums of distances are of signed bytes", PACKED, "0x6E207400 d first second", "0x4E207400 d first second", "arm64_performs contracts"),
+    ("distances are summed twice, not three times", PACKED, [
+        (PACKED, "0x6E602800 + d * 32 + d, 0x6EA02800 + d * 32 + d ]", "0x6E602800 + d * 32 + d ]"),
+        (PACKED_LEMMAS, "richer (Richer.add_long_pairs 1 d d), richer (Richer.add_long_pairs 2 d d) ]", "richer (Richer.add_long_pairs 1 d d) ]"),
+        (PACKED_LEMMAS, "    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt))));\n  means = λ small. ((is_uabd", "    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)));\n  means = λ small. ((is_uabd"),
+        (PACKED_LEMMAS, "((is_pairs_16 d small.0, omega only small), ((is_pairs_32 d small.0, omega only small), tt))));", "((is_pairs_16 d small.0, omega only small), tt)));")], None, "arm64_performs contracts"),
     ("the encoder sums distances twice, not three times", LANE_CODE, "            d: 0x6EA02800 + d * 32 + d,\n", "            d: 0x6E602800 + d * 32 + d,\n", "arm64_performs theorem"),
-    ("a product by lanes is of signed numbers", PACKED, "0x2EB0C220", "0x0EB0C220", "arm64_performs contracts"),
+    ("a product by lanes is the first operand's square", PACKED, [
+        (PACKED, "0x0EA12810 + second * 32", "0x0EA12810 + first * 32"),
+        (PACKED_LEMMAS, "Richer.cut false Cut.xtn 2 16 b", "Richer.cut false Cut.xtn 2 16 a"),
+        (PACKED_LEMMAS, "is_lower_second b small.2", "is_lower_second a (omega only small)")], None, "arm64_performs contracts"),
     ("the encoder multiplies the first operand by itself", LANE_CODE, "three(0x0EA12810 + second * 32,", "three(0x0EA12810 + first * 32,", "arm64_performs theorem"),
-    ("a shift by lanes takes a count's lowest byte as it is", PACKED, "three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400 d first 17", "three_registers 0x4EA01C00 17 second second, three_registers 0x6EA04400 d first 17", "arm64_performs contracts"),
-    ("a shift by lanes stops at 31", PACKED, "    [ 0x4F010411, three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400", "    [ 0x4F0007F1, three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400", "arm64_performs contracts"),
-    ("a shift right by lanes keeps the sign", PACKED, "0x6EA0BA31, three_registers 0x6EA04400", "0x6EA0BA31, three_registers 0x4EA04400", "arm64_performs contracts"),
-    ("a shift right by lanes goes left", PACKED, "0x6EA0BA31, three_registers", "0x4EA01E31, three_registers", "arm64_performs contracts"),
+    ("a shift by lanes takes a count's lowest byte as it is", PACKED, [
+        (PACKED, "[ 0x4F010411, three_registers 0x6EA06C00 17 second 17, three_registers 0x6EA04400 d first 17 ]", "[ three_registers 0x6EA04400 d first second ]"),
+        (SHIFTING, "  first = richer (Richer.fill true 2 32 17);\n  others = [ richer (Richer.lanewise true Lanewise.umin 2 17 b 17), richer (Richer.lanewise true Lanewise.ushl 2 d a 17) ];\n  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)),\n    ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)));\n  means = λ small. ((is_most, omega only []), ((is_umin_32 17 b 17 (omega only small), omega only small), ((is_ushl_32 d a 17 (omega only small), omega only small), tt)));", "  first = richer (Richer.lanewise true Lanewise.ushl 2 d a b);\n  others = [];\n  quiet = ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt);\n  means = λ small. ((is_ushl_32 d a b (omega only small), omega only small), tt);"),
+        (SHIFTING, "(itself, (no_scratch a small.1).1, second_is b fits) (shifts_32 true", "itself (shifts_32 true")], None, "arm64_performs contracts"),
+    ("a shift by lanes stops at 31", PACKED, [
+        (PACKED, "0x4F010411", "0x4F0007F1"),
+        (PACKED_WORDS, "decode 0x4F010411 ≡ some (richer (Richer.fill true 2 32 17))", "decode 0x4F0007F1 ≡ some (richer (Richer.fill true 2 31 17))"),
+        (SHIFTING, "Richer.fill true 2 32 17", "Richer.fill true 2 31 17")], None, "arm64_performs contracts"),
+    ("a shift right by lanes goes left", PACKED, [
+        (PACKED, "0x6EA0BA31, three_registers", "three_registers"),
+        (SHIFTING, "richer (Richer.alone Alone.neg 2 17 17), ", ""),
+        (SHIFTING, "((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), ((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt))));\n  means = λ small. ((is_most", "((refl, λ _. refl, λ _. (refl, refl, refl, refl, refl)), tt)));\n  means = λ small. ((is_most"),
+        (SHIFTING, "((is_negated_32, omega only []),\n    ((is_ushl_32 d a 17 (omega only small), omega only small), tt))));", "((is_ushl_32 d a 17 (omega only small), omega only small), tt)));")], None, "arm64_performs contracts"),
     ("the encoder shifts the counts by the numbers", LANE_CODE, "three(0x4F010411, registers(0x6EA06C00, 17, second, 17), registers(0x6EA04400, d, first, 17))", "three(0x4F010411, registers(0x6EA06C00, 17, first, 17), registers(0x6EA04400, d, second, 17))", "arm64_performs theorem"),
-    ("a long lane is emptied only from 128", PACKED, "0x6F7A0411 + second * 32, 0x6EE0BA31, 0x4F410631, three_registers 0x6EE02C00 17 first 17, three_registers", "0x6F790411 + second * 32, 0x6EE0BA31, 0x4F410631, three_registers 0x6EE02C00 17 first 17, three_registers", "arm64_performs contracts"),
+    ("a long lane is emptied only from 128", PACKED, [
+        (PACKED, "0x6F7A0411", "0x6F790411"),
+        (PACKED_WORDS, "decode (0x6F7A0411 + n * 32) ≡ some (richer (Richer.shift_right 3 6 17 n))", "decode (0x6F790411 + n * 32) ≡ some (richer (Richer.shift_right 3 7 17 n))"),
+        (SHIFTING, "Richer.shift_right 3 6 17 b", "Richer.shift_right 3 7 17 b")], None, "arm64_performs contracts"),
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
 ]
 
@@ -672,32 +835,16 @@ def check(proof, crate, step):
     except Surprise as e: return str(e)
 
 
-def refusal(said, file):
-    """Where the first error is, what it says, and whether it can be about the claim that the change made false. A warning
-    isn't what refuses. An error in the changed file itself, or about names, fields or syntax, shows nothing of the claim, unless
-    it gives values for which a goal fails. But the
-    contract of changed code is in that code's file, so there a goal that isn't proved does, and nothing else. A lemma or an
-    example is refused where it is, for a claim that its proof no longer meets. The others
-    still have to be read: it may be only a text that no longer fits another."""
-    errors = re.findall(r"^.*?error: (.*)\n(?:(?!.*error: ).*\n)*?\s*--> (\S+?):(\d+)", said, re.M)
-    if not errors: return None, said.strip()[:300], False
-    # An example may be refused only because its text no longer fits, so what proves the claim goes first.
-    reason, at, line = next((e for e in errors if not e[1].endswith(EXAMPLES)), errors[0])
-    place, reason = f"{at}:{line}", reason[:300]
-    if file.endswith(at) or at.endswith(file):
-        if file.endswith(".rt"): return place, reason, "has goals that its tactic doesn't prove" in reason
-        # A tactic that gives values for which the goal fails has shown the claim false, wherever it stands.
-        first = re.split(r"^.*?error: ", said, maxsplit=2, flags=re.M)[1] if at == errors[0][1] else ""
-        if re.search(r"\bthe goal fails, (?:where it asks for\b[^\n]*\n?[^\n]* )?at `", first): return place, reason, True
-        return place, reason, "/lemmas/" in file and re.search("expected type|the two types|the two sides differ only where one has", reason) is not None
-    about_text = re.search(r"in scope|has no field|missing field|unused|not used|expected (a|an|one of) |syntax|parse|token", reason)
-    return place, reason, not about_text
+def refusal(said, file, text_of=lambda at: "", claim=None):
+    """Where the first error is, what it says, and whether it shows the variant wrong. ../refused.py has the rule."""
+    it = refused.judge(said, text_of, claim, EXAMPLES)
+    return it.place or None, it.reason, it.shown
 
 
 def one_wrong(tree, proof, variant):
     """Tries one of WRONG, and raises Surprise if it is accepted, refused by another step, or shows nothing. The control has
     to be accepted. No step writes what is known of the crates below the goals, so that is only linked."""
-    name, file, old, new, where = variant
+    (name, file, old, new, where), claim = variant[:5], (*variant[5:], None)[0]  # the lemma where it has to fail, if it says so
     goals = GOALS if not where or where.split()[0] in GOALS else (where.split()[0],)
     edits = [(file, old, new)] if isinstance(old, str) else old  # a list changes each place, everywhere it stands
     keep, texts = OUT + "/wrong", {}
@@ -724,9 +871,11 @@ def one_wrong(tree, proof, variant):
             if os.path.lexists(f"{tree}/rattle/{at}"): os.remove(f"{tree}/rattle/{at}")
             os.symlink(source, f"{tree}/rattle/{at}")
         shutil.rmtree(keep, ignore_errors=True)
+    refused.keep(OUT + "/said", name, said)
     if found != where: raise Surprise(f"{name}: {found}, not {where}\n{(said or '')[:3000]}")
     if not where: print(f"accepted: {name}", flush=True); return
-    place, reason, shown = refusal(said, file)
+    def text_of(at): return texts.get(at) or (open(f"{tree}/rattle/{at}").read() if os.path.exists(f"{tree}/rattle/{at}") else "")
+    place, reason, shown = refusal(said, file, text_of, claim)
     if not shown: raise Surprise(f"NOT SHOWN by {found}, at {place}: {name}\n    {reason}")
     print(f"refused by {found}, at {place}: {name}\n    {reason}", flush=True)
 
