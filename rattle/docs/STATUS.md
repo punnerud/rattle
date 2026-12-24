@@ -294,7 +294,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - [x] Each run in turns is a run of the original's process in which every store lands at once
       ([`InProcess.antt`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)). So a safe source gives the premise that no run in turns has a
       race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the two gaps below. Accepted with
-      stored results only, so far.
+      stored results only, so far. All 41 wrong variants of these proofs are refused. 11 of them show that a wrong step is found out. The other 30
+      weaken what a proof is given, and show only that it is used.
     - [ ] A program that meets all premises of `never_race_in_turns` at once. None is shown, so the theorem isn't shown to say something of any
       program. The examples in `order` meet only the premises there, for their own words. On macOS the model's kernel first needs
       the service that ends the start (`sets_up`).
