@@ -1,0 +1,188 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A whole program that starts threads, on macOS.** Each run of its words that Arm's rules allow, a graph of accesses, is one in
+-- which the threads take turns: of the words as they lie, with no gate, and each thread after a call that started it (`Starts`). The
+-- process of the source follows those turns (`Forking.follows`), and no such turns have a race.
+
+from Arm64.Decode use Instr, decode
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Answers use mapping_may_answer, may_answer, others_may_answer
+from Rattle.arm64_darwin.specs.Lemmas.Loosest use AtCall, HasForm, IsFollowed, never_starts
+from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct
+from Rattle.arm64_darwin.specs.Lemmas.ThreadSystem use
+    ThreadCall, ThreadsAreDistinct, closes_pages, creates, maps_aligned, sleeps_there, wakes_there
+use Rattle.arm64_darwin.specs.Lemmas.TwoSteps
+from Rattle.arm64_darwin.specs.Lemmas.TwoSteps use is_created, writes_id_holds, writer
+from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart, is_writer
+from Rattle.arm64_darwin.specs.Chip use Quiet, Silent, closes_map, darwin_chip, mapping_place, place_of, tells_id
+from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_steps
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Starts use IsBegunAsAsked, StartsAsAsked
+from Rattle.arm64_darwin.specs.System use
+    Call, IsDarwin, Returns, argument, gives_way, maps_pages, service_for, symbol_of, unmaps_pages
+from Rattle.arm64_darwin.specs.Threads use
+    Begins, ComesBack, Created, HasRoom, HasThreads, create_symbol, from_close, from_map, from_unmap, from_wait, from_wake, from_yield
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, is_for_call, macos, table_at, table_size, to_create
+from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Paired use Races
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, state
+from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, begins, run
+from Rattle.arm64_processor.specs.Chip use HasWord
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use
+    AnswersFit, CallsReach, HasPageCalls, IsSame, KeepsCallers, MayStart, PassesArguments
+from Rattle.arm64_theorems.specs.Lemmas.Looser use looser_forking, runs_there
+from Rattle.arm64_theorems.specs.Lemmas.Safe use
+    apart, keeps_barriers_in_started_turns, never_races, no_races_in_started_turns, sound, unborn
+from Rattle.arm64_theorems.specs.Lemmas.Wider use wider
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleInstances.Behavior use IsSafe, Source
+from RattleIntegers.Integer use ℤ
+from RattleFunction.Processor use Image
+from RattleLanguage.Bytes use Range
+from RattleFunction.Processor use plain
+from RattleLanguage.Options use is_some
+from RattleThreads.Kernel use Kernel, Service, starts_thread
+from Rattle.arm64_theorems.specs.Lemmas.Others use OnlyReturns, may_wait, may_wake, may_yield
+from RattleThreads.Machine use Host, Label, Process
+from RattleThreads.Mixing use MayMix
+from RattleThreads.Runs use ProcessSteps
+from RattleThreads.Start use IsStartWith, Layouts
+from RattleThreads.Theorem use IsLinked
+from std.Bool use Bool, false, false≢true, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+from Rattle.arm64_darwin.specs.Lemmas.Starting use AtStart, BeginsThere, HasStartForm
+from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, Stores, up_to
+from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, has_of_words, is_run_of_words, of_words, run_of_words
+from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun
+from Rattle.arm64_order.specs.Lemmas.Machine use There
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, gave
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use spawns_at
+from Rattle.arm64_order.specs.Lemmas.Spawned use done_at, its_graph, more_of, the_bound, wide_parts
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, Done
+from Rattle.arm64_order.specs.Lemmas.Widened use limit_is
+from Rattle.arm64_theorems.specs.Lemmas.Forking use Followed
+from Prim.Native.Nat use suc, ◌<◌
+from native.Decide use ℕ_discrete
+from std.Logic use ◌⊎◌
+
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
+    (own : Host (processor_of (wider (silent_steps quiet)) abi)) (source : Source)
+    -- What the original asks.
+    (layouts : Layouts (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source)
+    (given : Option Range) (first : Process (processor_of (wider (silent_steps quiet)) abi))
+    (linked : (place : layouts.Place) → IsLinked (layouts.build place))
+    (starts : IsStartWith (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet))
+        layouts given first)
+    (safe : IsSafe source)
+    -- The two gaps.
+    (never_mixes : ¬ MayMix source)
+    (word_at : (address : ℕ) → ℕ)
+    (is_image : (address word : ℕ) → HasWord own.image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true))
+    (none_outside : (address : ℕ) (i : Instr) → own.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
+        → decode (word_at address) ≡ some i → ⊥)
+    (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+        → own.kernel.service_at s ≡ none)
+    (calls : HasPageCalls (silent_steps quiet) abi
+        (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) word_at)
+    (has_stack : is_some given ≡ true)
+    (origin : Process (processor_of (wider (silent_steps quiet)) abi)) (before : List Label) (path : ProcessSteps own first before origin)
+    (to_system : CallsReach (silent_steps quiet) abi
+        (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) word_at
+        (AtStart address_of may_call own.image quiet) origin)
+    (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : table_at macos + table_size macos ≤ parts.limit)
+    (darwin : IsDarwin abi own.kernel own.image address_of may_call)
+    -- The run of the words: what each thread ran and the graph of its accesses, as `Spawned.threads_in_turns` takes them.
+    (g : Graph) (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (ram : (address : ℕ) → ℕ)
+    (has : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at))
+    (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run ram has t j))
+    (is_dependency : (load store : ℕ) → Dec (ByWords word_at start parts g r is_run ram has is_known load store)) where
+  -- The graph with the dependencies of the words, and the run over it.
+  abbrev pub the_graph : Graph
+  the_graph = its_graph word_at start parts g r is_run ram has is_known is_dependency
+
+  abbrev pub the_run : Run (arm64 word_at) start parts the_graph
+  the_run = run_of_words word_at start parts g r is_run ram has is_known is_dependency
+
+  mod _ (formed : IsFormed the_graph) (allowed : IsAllowed the_graph) (size : ℕ) (is_size : the_graph.size ≡ up_to size)
+      (asked : FromRun word_at start parts the_graph the_run (is_run_of_words word_at start parts g r is_run ram has is_known is_dependency) ram
+        (has_of_words word_at start parts g r is_run ram has is_known is_dependency) formed size is_size)
+      (all_started : (t n : ℕ) → r.ran t n → ¬ (t ≡ 0)
+        → (u : ℕ) × (m : ℕ) × (r.ran u m) × (spawns_at word_at (r.before u m) ≡ some t)) where
+    -- The steps' pieces, with one empty piece more where a call starts a thread. All that follows is said of these.
+    abbrev pub the_parts : Parts
+    the_parts = wide_parts word_at start parts g r is_run ram has is_known is_dependency formed allowed size is_size asked all_started
+
+    abbrev wider_limit : table_at macos + table_size macos ≤ the_parts.limit
+    wider_limit = subst⁻¹ (λ n. table_at macos + table_size macos ≤ n) (limit_is parts _ _ _) is_wide
+
+    abbrev pub its_bound : ℕ
+    its_bound = the_bound word_at start parts g r is_run ram has is_known is_dependency formed allowed size is_size asked all_started
+
+    -- Where the access at slot `s` of `parts` is among them.
+    abbrev pub wide_slot : (thread slot : ℕ) → ℕ
+    wide_slot t s = s + more_of word_at start parts g r is_run ram has is_known is_dependency formed allowed size is_size asked all_started t (suc (parts.number t s))
+
+    -- **The words as they lie**, without gates.
+    abbrev pub its_words : Code
+    its_words = code (arm64 word_at) start the_parts
+
+    mod _ (starts_as : StartsAsAsked quiet may_call word_at start the_parts ram)
+        (as_origin : IsSame (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet))
+          word_at is_image none_outside asks calls start the_parts wider_limit origin source
+          (never_races (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+            calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path) (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+          (sound (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+            calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path) (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+          (apart (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+            calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path) (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+          starts.writable_is_loaded (AtStart address_of may_call own.image quiet) to_system start
+          (unborn (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+            calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path) (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+          (begins its_words ram) origin) where
+      pub record InSource : Type 0 where
+        -- **Turns of the words**, in which no thread runs before a call started it.
+        pub turns : List ℕ
+        pub may : Allowed its_words ram turns
+        pub in_order : Starts word_at start the_parts its_bound ram turns
+        -- Each access of each step that ran is done in them, in its thread.
+        pub is_done : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+            → Done its_words ram (run its_words ram turns) t (wide_slot t s)
+        -- **Each load gets what the run of the words has for it.**
+        pub gets : (t s a : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+            → (code (arm64 word_at) start parts).reads t s (gave (arm64 word_at) start parts the_graph the_run t) a ≡ true
+            → (run its_words ram turns).gave t (wide_slot t s) a ≡ the_graph.value (the_graph.source (the_run.load t (parts.number t s) a))
+        -- Memory has at the end what the newest store to the byte wrote.
+        pub untouched : (a : ℕ) → a < parts.limit → ((y : ℕ) → Stores the_graph y → the_graph.location y ≡ a → ⊥)
+            → (run its_words ram turns).memory a ≡ ram a
+        pub written : (a x : ℕ) → a < parts.limit → Stores the_graph x → the_graph.location x ≡ a
+            → ((y : ℕ) → Stores the_graph y → the_graph.location y ≡ a → the_graph.version y ≤ the_graph.version x)
+            → (run its_words ram turns).memory a ≡ the_graph.value x
+        -- **The process of the source comes to where those turns are.** Its thread `i` is the words' thread `π i`, and it has loaded what
+        -- that one has (`alike`, `standing`).
+        pub follows : Followed (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet))
+            word_at is_image none_outside asks calls start the_parts wider_limit origin source
+            (never_races (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+              calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path) (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+            (sound (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+              calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path) (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+            (apart (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+              calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path) (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+            starts.writable_is_loaded (AtStart address_of may_call own.image quiet) to_system
+            (unborn (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+              calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path) (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+            its_bound ram turns
+        -- **No turns in which each thread comes after its start have a data race**, these among them.
+        pub no_race : (others : List ℕ) → Allowed its_words ram others → Starts word_at start the_parts its_bound ram others
+            → (race : Races its_words ram (run its_words ram others))
+            → (race.one ≡ 0) ⊎ IsStarted word_at start the_parts its_bound ram others race.one
+            → (race.other ≡ 0) ⊎ IsStarted word_at start the_parts its_bound ram others race.other → ⊥
+
+      pub source_theorem : InSource
+      source_theorem = ?
