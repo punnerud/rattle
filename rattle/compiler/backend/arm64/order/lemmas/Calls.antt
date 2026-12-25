@@ -6,6 +6,17 @@
 -- kernel's table, and a call of `mmap` marks pages there that no one has and then stores zeros to them. The original has an unmapping as a
 -- write to its pages too: `plain_access` in `logic/semantics/machine/src/World.antt` says that `unmap_pages` writes the range. So a thread
 -- that touches a page while another unmaps it has a race.
+--
+-- **A call of `mprotect` with PROT_NONE (`closes`)** is one step by the caller: it stores anything to each byte of the pages from X0 for X1
+-- bytes, as the first step of an unmapping does, and answers 0 or -1; if it fails it stores nothing. The table is left as it is. That a
+-- later access faults is what makes the store harmless. The place is for that protection alone: a theorem asks of the word here that the
+-- system serves the closing of those pages, which `HasThreads` says for PROT_NONE and no other.
+--
+-- **Why the added stores of `munmap` and `mprotect` drop no run of a safe program.** For each real run there is one with the store added. Put
+-- it, at each byte, before the accesses that are ordered after the call and after all others. Those ordered after it are closed upwards, as
+-- coherence and reads-from between threads are in the order, so the place is consistent and no new cycle comes. An access that then comes
+-- after the store reads anything, and it is the process's safety that excludes it, as the processor's fault would. This rests on one thing
+-- of macOS: when `munmap` or `mprotect` returns, the old translations are gone on all processors.
 
 from Arm64.Decode use Instr, decode
 from Arm64.Execute use Access, Bytes, Machine, access_of, execute, reads, set_bytes, updates, writes
@@ -42,6 +53,7 @@ table_size tiny = 2
 
 pub data Op : Type 0 where
   pages : Sizes → PageStep → Op
+  closes : Op  -- a call of `mprotect` with PROT_NONE
   chip : Instr → Op
   only_returns : Op
   creates : Op
@@ -92,6 +104,10 @@ to_create = 0x100000020
 abbrev pub to_tell : ℕ
 to_tell = 0x100000021
 
+-- The place of a call of `mprotect`.
+abbrev pub to_close : ℕ
+to_close = 0x100000022
+
 abbrev pub to_take : ℕ
 to_take = 0x100000002
 
@@ -127,11 +143,12 @@ op_of word =
       (cond (is_for_pages word) (some (pages (sizes_of word) (page_step word)))
         (cond (eqb word to_create) (some creates)
           (cond (eqb word to_tell) (some tells)
-            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))))
+          (cond (eqb word to_close) (some closes)
+            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))))))
 
 -- Whether a number in the program's place is for a call and is no word.
 abbrev pub is_for_call : (word : ℕ) → Bool
-is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || is_silent word
+is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close || is_silent word
 
 -- The model has registers past X31 that no word reads or writes. X32 to X127 are left to what the chip keeps there (`Chip.antt`: the thread's
 -- error and its ID), and a call keeps them. From X128 on they are what the system will answer, whatever that is: X128 to X159 say what the
@@ -260,6 +277,7 @@ accesses_of only_returns _ = none
 accesses_of creates _ = none
 accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)
 accesses_of (silently _) _ = none
+accesses_of closes s = page_access macos spoils s
 
 -- Only the bytes of the access count, so it needn't say of the others that they stay.
 abbrev pub sets : Op → Registers → Bytes → (address : ℕ) → ℕ
@@ -269,6 +287,7 @@ sets only_returns _ bytes = bytes
 sets creates _ bytes = bytes
 sets tells s _ = λ a. answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256
 sets (silently _) _ bytes = bytes
+sets closes s bytes = page_sets macos spoils s bytes
 
 abbrev pub carries_out : Op → Machine → Machine
 carries_out (chip i) now = execute i now
@@ -280,6 +299,7 @@ carries_out creates now = record { registers = record now.registers { pc = now.r
 carries_out tells now =
     record { registers = returned_from_others now.registers; bytes = sets tells now.registers now.bytes }
 carries_out (silently gave) now = record { registers = returned_silently gave now.registers; bytes = now.bytes }
+carries_out closes now = record { registers = returned now.registers; bytes = sets closes now.registers now.bytes }
 
 -- The first step of `pthread_create` leaves the answers where they are, and the program gets in X0 what decided the start.
 pub one_answer : (s : Registers) (bytes other : Bytes)
