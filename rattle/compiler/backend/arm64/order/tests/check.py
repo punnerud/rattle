@@ -11,6 +11,7 @@ ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURN
 STARTING = "Starting"
 GRANTING = "Granting"
 ALLOWED = "GatedAllowed"
+GATED_RUN = "GatedRun"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -294,6 +295,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the parent may access memory between its barrier and the call", ALLOWED, "g.thread x ≡ suc (s.parent k) → suc (g.slot x) ≡ s.step k → ⊥", "g.thread x ≡ suc (s.parent k) → suc (g.slot x) ≡ suc (s.step k) → ⊥", "in_thread"),
     ("the graph says that a thread started before its parent's barrier", ALLOWED, "g.started_at (suc k) ≡ s.step k\n", "g.started_at (suc k) ≡ s.step k - 2\n", "to_child"),
     ("what reaches one start's gate counts as before what any other's leads to", ALLOWED, "pub order : Later from to\n        pub head : Head from a", "pub order : Later from from\n        pub head : Head from a", "via_accesses"),
+    ("a started thread begins with a barrier for loads alone", GATED_RUN, "word_at (start k).pc ≡ 0xD5033BBF", "word_at (start k).pc ≡ 0xD50339BF", "is_starting"),
+    ("the barrier before the call that starts a thread is one for loads alone", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "pub has_barrier : word_at at ≡ 0xD50339BF\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "barrier_event"),
 ]
 
 
