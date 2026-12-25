@@ -12,11 +12,13 @@ use Rattle.arm64_darwin.specs.Lemmas.Entering
 use Rattle.arm64_darwin.specs.Lemmas.Library
 use Rattle.runtime.specs.Begin as begin
 use Rattle.runtime.specs.Begin as begin
+use Rattle.runtime.specs.Begin as begin
 use RattleDarwin.Write
 from Arm64.Richer use Transfer as Moving, ahead, decode_richer, moves, sum_constant_at
-from Arm64.Decode use Instr, decode, decode_more, movk, movz, richer
+from Arm64.Decode use Instr, branch, decode, decode_more, movk, movz, richer
 from Arm64.Execute use execute
 from Arm64.State use Registers
+from Arm64.Execute use signed
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
@@ -114,6 +116,15 @@ written_holds place (first ∷ rest) ram small =
 
 -- ## What a refusal does
 
+-- `B` from `address` to `destination`: the linker's, as each of `Begin.antt`'s branches to the trap is.
+pub record IsJump (image : Image) (address destination : ℕ) : Type 0 where
+  pub word : ℕ
+  pub imm26 : ℕ
+  pub has_word : HasWord image address word
+  pub means : decode word ≡ some (branch imm26)
+  pub is_aligned : address % 4 ≡ 0
+  pub lands : (address + signed 28 (4 * imm26)) % 2 ^ 64 ≡ destination
+
 mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
     (abi : Running.Abi (starting_chip moves_sp quiet))
     (host : Host (processor_of (starting_chip moves_sp quiet) abi)) where
@@ -133,6 +144,9 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
             → Refuses text bytes next after.registers)
         → Refuses text bytes now registers
     writes : {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
+        {back trap : ℕ}
+        → IsJump host.image back trap
+        → HasWord host.image trap break_word
         → host.kernel.service_at registers
           ≡ some (finds_transfer λ _. some (write_row λ n. registers.x n % 2 ^ 64))
         → registers.x 0 % 2 ^ 64 ≡ 2
@@ -140,23 +154,8 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
         → Holds_text (registers.x 1 % 2 ^ 64) text (view host now)
         → ((result : ℤ) (after : Registers)
             → host.kernel.Resumes registers result after
-            → host.kernel.service_at after ≡ some (ends_process overflowed))
+            → after.pc ≡ back)
         → Refuses text bytes now registers
-
-  -- Whatever the start is to reach, this never does: it is a part of `Early` for every `Arrived`.
-  pub refused :
-      (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
-      {text : List ℕ} {bytes : ℕ}
-      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
-      → Refuses text bytes now registers
-      → Early host Arrived now registers
-  refused Arrived (goes rights within may next) =
-      runs_one rights within may
-        λ after stepped following keeps. refused Arrived (next after stepped following keeps)
-  refused Arrived {now = now} {registers} (writes is_asked _ _ _ trapped) =
-      asks (finds_transfer λ _. some (write_row λ n. registers.x n % 2 ^ 64)) is_asked tt
-        (λ _ never. absurd (false≢true never))
-        λ result later way after resumed bytes. gives_up (trapped result after resumed)
 
   -- Instructions that only read and write, and leave SP alone, then whatever comes after them.
   pub refusing :
@@ -196,6 +195,41 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
             keeps.sees (next after went)
             λ last there later pages seen.
               continue last there later (pages ∙ keeps.same_mapped) seen
+
+  -- Whatever the start is to reach, this never does: it is a part of `Early` for every `Arrived`.
+  pub refused :
+      (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
+      {readable writable : (address : ℕ) → Bool}
+      {text : List ℕ} {bytes : ℕ}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
+      → ImageIsRead host.image readable
+      → ((mapped : ℕ → Bool) → Within host mapped (plain readable writable))
+      → ((last : Registers) → HasWord host.image last.pc break_word
+          → host.kernel.service_at last ≡ some (ends_process overflowed))
+      → Refuses text bytes now registers
+      → Early host Arrived now registers
+  unfolding decode decode_more decode_richer
+  refused Arrived image_is_read can traps (goes rights within may next) =
+      runs_one rights within may
+        λ after stepped following keeps.
+          refused Arrived image_is_read can traps (next after stepped following keeps)
+  refused Arrived {readable = readable} {writable = writable} {now = now} {registers} image_is_read
+        can traps (writes {back = back} {trap} jump has_trap is_asked _ _ _ comes_back) =
+      asks (finds_transfer λ _. some (write_row λ n. registers.x n % 2 ^ 64)) is_asked tt
+        (λ _ never. absurd (false≢true never))
+        λ result later way after resumed bytes.
+          let at : after.pc ≡ back = comes_back result after resumed in
+          let cpu : Cpu Registers = cpu_in host later after in
+          running quiet moves_sp abi host Arrived {readable = readable} {writable = writable}
+            {Then = λ last. last.registers.pc ≡ trap} {now = later} {cpu = cpu} (can later.mapped)
+            refl
+            (Entering.step {image = host.image} {readable = readable} {writable = writable}
+              (λ last. last.registers.pc ≡ trap) 0 0 {pc = back} {word = jump.word} {i = branch jump.imm26} {now = cpu}
+              at jump.is_aligned jump.has_word jump.means refl tt
+              (arrives (rw at jump.lands)))
+            λ last there next _ _.
+              gives_up (traps last.registers (subst⁻¹ (λ (pc : ℕ). HasWord host.image pc break_word)
+                  there has_trap))
 
   -- One instruction that moves SP.
   pub lowers :
@@ -351,7 +385,9 @@ pub record IsRefusal (image : Image) (ram : ℕ → ℕ) (base write : ℕ) (tex
   pub has_length : HasWord image (base + 4 * (3 + 5 * count text)) length_word
   pub length_means : decode length_word ≡ some (movz 2 bytes 0)
   pub calls : IsNear image ram (base + 4 * (4 + 5 * count text)) write
-  pub has_trap : HasWord image (base + 4 * (5 + 5 * count text)) break_word
+  pub trap : ℕ
+  pub jumps : IsJump image (base + 4 * (5 + 5 * count text)) trap
+  pub has_trap : HasWord image trap break_word
   pub is_short : (count text ≤ 9) × (bytes < 65536)
   pub are_small : Small text
   pub is_aligned : base % 4 ≡ 0
@@ -380,13 +416,11 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
             ≡ some (finds_transfer λ _. some (write_row λ n. before.x n % 2 ^ 64)))
       → ((before after : Registers) (result : ℤ) → before.pc ≡ write → before.sp ≡ sp - 80
           → host.kernel.Resumes before result after → after.pc ≡ before.x 30 % 2 ^ 64)
-      → ((registers : Registers) → HasWord host.image registers.pc break_word
-          → host.kernel.service_at registers ≡ some (ends_process overflowed))
       → Refuses quiet moves_sp abi host text bytes now cpu.registers
   unfolding decode decode_more decode_richer
   refuses {readable = readable} {writable = writable} {text = text} {bytes} {base} {sp} {write}
         {ram} {now = now} {cpu = cpu} it image_is_read apart (square, room, small) can_write within
-        same knows allowed serves back traps =
+        same knows allowed serves back =
       let low : ℕ = sp - 80 in
       let down : Instr = richer (sum_constant_at true false 80 31 31) in
       let lowered : Cpu Registers = cpu_of (execute down (machine_of cpu)) in
@@ -480,7 +514,7 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
                               })
                               λ e called. arrives called)
             λ last there later unchanged shown.
-              writes
+              writes it.jumps it.has_trap
                 (serves last.registers there.at there.has_sp
                   ∙ refl)
                 (rw there.has.1.1.1.0 (omega only))
@@ -488,10 +522,8 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
                 (rw (there.has.1.1.0, shown, there.has_ram)
                   (written_holds low text ram it.are_small))
                 λ result after resumed.
-                  let came : after.pc ≡ base + 4 * (5 + 5 * count text) =
-                    back last.registers after result there.at there.has_sp resumed
-                    ∙ (rw there.has.0 (omega only (it.is_low, it.is_short.0))) in
-                  traps after (rw came it.has_trap)
+                  back last.registers after result there.at there.has_sp resumed
+                  ∙ (rw there.has.0 (omega only (it.is_low, it.is_short.0)))
 
 -- ## The three of `Begin.antt`
 
@@ -503,15 +535,16 @@ signal_words = [
     0xF2E00009, 0xF90013E9, 0xD2800040, 0x910003E1, 0xD2800482
 ]
 
-pub signal_refusal : {image : Image} {ram : ℕ → ℕ} {base write : ℕ}
+pub signal_refusal : {image : Image} {ram : ℕ → ℕ} {base write trap : ℕ}
     → HasWords image base signal_words
-    → HasWords image (base + 120) [ 0xD4200020 ]
+    → IsJump image (base + 120) trap
+    → HasWord image trap break_word
     → IsNear image ram (base + 116) write
     → base % 4 ≡ 0
     → base + 4096 < 2 ^ 47
     → IsRefusal image ram base write begin.no_signal 36
 unfolding decode decode_more decode_richer
-signal_refusal words trap near aligned low = record {
+signal_refusal {trap = trap} words jumps trapped near aligned low = record {
   has_lowering = word_at omega (word_of words 0 omega);
   has_text =
       (record {
@@ -591,7 +624,9 @@ signal_refusal words trap near aligned low = record {
   has_length = word_at omega (word_of words 28 omega);
   length_means = refl;
   calls = near;
-  has_trap = word_at omega (word_of trap 0 omega);
+  trap = trap;
+  jumps = jumps;
+  has_trap = trapped;
   is_short = (omega only, omega only);
   are_small = (omega only, (omega only, (omega only, (omega only, (omega only, tt)))));
   is_aligned = aligned;
@@ -609,15 +644,16 @@ number_words = [
     0xD28008A2
 ]
 
-pub number_refusal : {image : Image} {ram : ℕ → ℕ} {base write : ℕ}
+pub number_refusal : {image : Image} {ram : ℕ → ℕ} {base write trap : ℕ}
     → HasWords image base number_words
-    → HasWords image (base + 200) [ 0xD4200020 ]
+    → IsJump image (base + 200) trap
+    → HasWord image trap break_word
     → IsNear image ram (base + 196) write
     → base % 4 ≡ 0
     → base + 4096 < 2 ^ 47
     → IsRefusal image ram base write begin.no_number 69
 unfolding decode decode_more decode_richer
-number_refusal words trap near aligned low = record {
+number_refusal {trap = trap} words jumps trapped near aligned low = record {
   has_lowering = word_at omega (word_of words 0 omega);
   has_text =
       (record {
@@ -753,7 +789,9 @@ number_refusal words trap near aligned low = record {
   has_length = word_at omega (word_of words 48 omega);
   length_means = refl;
   calls = near;
-  has_trap = word_at omega (word_of trap 0 omega);
+  trap = trap;
+  jumps = jumps;
+  has_trap = trapped;
   is_short = (omega only, omega only);
   are_small = (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, tt)))))))));
   is_aligned = aligned;
@@ -769,15 +807,16 @@ stack_words = [
     0x910003E1, 0xD2800562
 ]
 
-pub stack_refusal : {image : Image} {ram : ℕ → ℕ} {base write : ℕ}
+pub stack_refusal : {image : Image} {ram : ℕ → ℕ} {base write trap : ℕ}
     → HasWords image base stack_words
-    → HasWords image (base + 140) [ 0xD4200020 ]
+    → IsJump image (base + 140) trap
+    → HasWord image trap break_word
     → IsNear image ram (base + 136) write
     → base % 4 ≡ 0
     → base + 4096 < 2 ^ 47
     → IsRefusal image ram base write begin.no_stack 43
 unfolding decode decode_more decode_richer
-stack_refusal words trap near aligned low = record {
+stack_refusal {trap = trap} words jumps trapped near aligned low = record {
   has_lowering = word_at omega (word_of words 0 omega);
   has_text =
       (record {
@@ -871,7 +910,9 @@ stack_refusal words trap near aligned low = record {
   has_length = word_at omega (word_of words 33 omega);
   length_means = refl;
   calls = near;
-  has_trap = word_at omega (word_of trap 0 omega);
+  trap = trap;
+  jumps = jumps;
+  has_trap = trapped;
   is_short = (omega only, omega only);
   are_small = (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, tt))))));
   is_aligned = aligned;
