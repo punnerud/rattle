@@ -1669,6 +1669,19 @@ WRONG = [
     ("the first line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are && (its_own || position == 0);", "o3_emit theorem"),
     ("a line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are || its_own;", "o3_emit theorem"),
     ("no line's words are looked at for X18 to X29", O + "emit/src/encode/leaving.rt", "are_low(&bytes[start..end])", "are_low(&bytes[start..start])", "o3_emit theorem"),
+    ("CF is claimed after the lowest bit is cleared", A + "performs/src/flags.rt", [
+        (A + "performs/src/flags.rt", "BitsOp::Blsi | BitsOp::Blsr, .. } => set_if(sets, Flags { cf: false, ..INTEGERS }),", "BitsOp::Blsi | BitsOp::Blsr, .. } => set_if(sets, INTEGERS),"),
+        (form("Bits"), "after_lowest Flag.cf = Origin.lost", "after_lowest Flag.cf = Origin.set")], None, "arm64_performs contracts"),
+    ("the lowest bit is cleared and the result isn't tested", A + "performs/src/bits.rt",
+        "three(0xD1000400 + n * 32 + 16, registers(and, d, n, 16), zero_test(wide, d))", "two(0xD1000400 + n * 32 + 16, registers(and, d, n, 16))", "arm64_performs theorem"),
+    ("the lowest bit is taken alone and the source is tested", A + "performs/src/bits.rt",
+        "registers(and, d, n, 16), zero_test(wide, d)),\n            BitsOp::Blsr", "registers(and, d, n, 16), zero_test(wide, n)),\n            BitsOp::Blsr", "arm64_performs theorem"),
+    ("a shift in memory isn't tested where its flags are read", A + "performs/src/changed.rt",
+        "if sets { tested(wide, op, 17, by) } else { quiet(wide, op, 17, by) }", "quiet(wide, op, 17, by)", "arm64_performs theorem"),
+    ("CF is claimed after a shift in memory", A + "performs/src/flags.rt", [
+        (A + "performs/src/flags.rt", "set_if(sets, Flags { zf: true, sf: true, ..NONE }),", "set_if(sets, Flags { cf: true, zf: true, sf: true, ..NONE }),"),
+        (form("Shifts"), "after_result Flag.zf = Origin.set", "after_result Flag.cf = Origin.set\nafter_result Flag.zf = Origin.set")], None,
+        "arm64_performs contracts"),
 ]
 
 # Mistakes that these theorems don't catch, since they are about one thread. None is known now: a compare-exchange without its barrier
