@@ -8,13 +8,17 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
-enum { CELLS = 1 << 12, STEP = 32 };  // a cell for each line of 128 bytes
+// The words of two cells are STRIDE words apart: 256 bytes, and 4 KiB where one word is shared, which the second load of
+// those tests gets ahead of the first thousands of times as often.
+enum { CELLS = 1 << 12, STEP = 32, WIDE = 512 };
 typedef uint64_t u64;
-static _Alignas(128) u64 X[CELLS * STEP], Y[CELLS * STEP];
+static _Alignas(128) u64 X[CELLS * WIDE], Y[CELLS * WIDE];
+static u64 STRIDE;
 static u64 R0[CELLS], R1[CELLS], R2[CELLS];
 static uint32_t ORDER[CELLS];
-static _Atomic int GATE;
+static _Atomic int GATE, EACH;
 static int ROUNDS;
 
 static inline void casal(u64 *p, u64 old, u64 new) { __asm__ volatile("casal %0, %1, [%2]" : "+r"(old) : "r"(new), "r"(p) : "memory"); }
@@ -28,7 +32,7 @@ static inline void stlr(u64 *p, u64 n) { __asm__ volatile("stlr %0, [%1]" : : "r
 static inline void dmb(void) { __asm__ volatile("dmb ish" : : : "memory"); }
 
 typedef void Body(uint32_t i, int who);
-#define AT(a) (&a[(u64)i * STEP])
+#define AT(a) (&a[(u64)i * STRIDE])
 // Each stores to its own word and then loads the other's. Both loads giving 0 is the result to look for.
 #define CROSS(name, store) \
     static void name(uint32_t i, int who) { \
@@ -93,7 +97,19 @@ static void *run(void *arg) {
     int who = (int)(intptr_t)arg, at = 0;
     for (int r = 0; r < ROUNDS; r++) {
         meet(++at);
-        for (int k = 0; k < CELLS; k++) BODY(ORDER[k], who);
+        for (int k = 0; k < CELLS; k++) {
+            uint32_t i = ORDER[k];
+            // Where one word is shared, the threads meet at each cell, the one that looks has the word at hand, and the
+            // one that shares it starts a little later, by a different time for each cell. Without this they are seldom
+            // at the same words at the same time.
+            if (LOOK == SHARED) {
+                if (!who) (void)ldr(AT(X));
+                atomic_fetch_add(&EACH, 1);
+                while (atomic_load(&EACH) < 2 * (r * CELLS + k + 1)) {}
+                for (int d = who ? (k + r) & 63 : 0; d; d--) __asm__ volatile("nop");
+            }
+            BODY(i, who);
+        }
         meet(++at);
         if (!who) for (uint32_t i = 0; i < CELLS; i++) {
             SEEN += LOOK == SHARED ? R1[i] == 1 && R2[i] == 0 : LOOK == LOOPED ? R0[i] == 1 && R1[i] == 1 : R0[i] == 0 && R1[i] == 0;
@@ -124,7 +140,17 @@ static const struct { const char *name; Body *body; int look, may; } TESTS[] = {
     // Arm allows these two, but few processors do it. If they aren't seen, the eleven before them say little.
     {"control: LDR, failed CASAL, STR", loop_failed, 2, 2},
     {"control: LDR, STR", loop_none, 2, 2}};
-enum { COUNT = sizeof TESTS / sizeof *TESTS, TRIES = 20 };
+enum { COUNT = sizeof TESTS / sizeof *TESTS, CEILING = 300 };  // seconds for a control that hasn't been seen
+// Runs one test once more, and says how often its result was seen. Without a second thread it ends the program.
+static u64 once(int t) {
+    BODY = TESTS[t].body; LOOK = TESTS[t].look; SEEN = 0; atomic_store(&GATE, 0); atomic_store(&EACH, 0);
+    STRIDE = LOOK == SHARED ? WIDE : STEP;
+    pthread_t other;
+    if (pthread_create(&other, 0, run, (void *)1)) exit(2);
+    run(0); pthread_join(other, 0);
+    return SEEN;
+}
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 int main(int count, char **args) {
     ROUNDS = count > 1 ? atoi(args[1]) : 2000;
     uint32_t seed = 1;
@@ -134,22 +160,29 @@ int main(int count, char **args) {
         uint32_t j = (seed >> 8) % (i + 1), t = ORDER[i];
         ORDER[i] = ORDER[j]; ORDER[j] = t;
     }
-    // Whether a control shows its result depends on the cores that the threads get, so all is run until each has.
-    u64 seen[COUNT] = {0}; int tries = 0, bad = 0, waiting = 1;
-    for (; waiting && tries < TRIES; tries++) {
+    // A result that the rules forbid fails at once. Whether a control shows its result depends on the cores that the
+    // threads get and on the chip, so those that haven't are run until they do, for CEILING seconds at most.
+    u64 seen[COUNT] = {0}, runs[COUNT] = {0};
+    double start = now();
+    for (int waiting = 1, first = 1; waiting && (first || now() - start < CEILING); first = 0) {
         waiting = 0;
         for (int t = 0; t < COUNT; t++) {
-            BODY = TESTS[t].body; LOOK = TESTS[t].look; SEEN = 0; atomic_store(&GATE, 0);
-            pthread_t other;
-            if (pthread_create(&other, 0, run, (void *)1)) return 2;
-            run(0); pthread_join(other, 0);
-            seen[t] += SEEN; waiting |= TESTS[t].may == 1 && !seen[t];
+            if (!first && !(TESTS[t].may == 1 && !seen[t])) continue;
+            seen[t] += once(t); runs[t]++;
+            if (!TESTS[t].may && seen[t]) {
+                printf("%-31s %9llu of %llu  SEEN: THE RULE IS WRONG\n", TESTS[t].name, seen[t], runs[t] * ROUNDS * CELLS);
+                return 1;
+            }
+            waiting |= TESTS[t].may == 1 && !seen[t];
         }
     }
+    int unseen = 0;
     for (int t = 0; t < COUNT; t++) {
-        int may = TESTS[t].may, ok = may == 2 || may == (seen[t] > 0); bad |= !ok;
-        printf("%-31s %9llu of %llu  %s\n", TESTS[t].name, seen[t], (u64)tries * ROUNDS * CELLS,
-               ok ? (!may ? "never seen" : seen[t] ? "seen, as it may be" : "never seen, though Arm allows it") : may ? "NOT SEEN: THE TEST IS TOO WEAK" : "SEEN: THE RULE IS WRONG");
+        int may = TESTS[t].may;
+        unseen |= may == 1 && !seen[t];
+        printf("%-31s %9llu of %llu  %s\n", TESTS[t].name, seen[t], runs[t] * ROUNDS * CELLS,
+               !may ? "never seen" : seen[t] ? "seen, as it may be"
+               : may == 1 ? "not seen on this chip, so the row beside it shows nothing here" : "never seen, though Arm allows it");
     }
-    return bad;
+    return unseen ? 3 : 0;
 }

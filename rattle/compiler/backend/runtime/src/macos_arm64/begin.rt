@@ -4,10 +4,11 @@
 //! macOS made. Its parts, with the encoder's code between them:
 //!
 //! 1. `takes`: ignores SIGPIPE. The encoder's code then measures the arguments and the environment (`inputs::measure_strings`).
-//! 2. `maps_inputs`: maps room for them. The encoder's code copies them there, and stores where they are.
+//! 2. `keeps_measures`: keeps what was measured in registers that a call leaves alone.
 //! 3. `picks_sizes`, `reads_setting`: how large the stacks are, as threads.c picks them.
-//! 4. `maps_stack`: the main stack, with a page below it that can't be used, and the settings. The encoder's code fills in the
-//!    tables and calls `main`.
+//! 4. `maps_stack`: one mapping, with a page that can't be used at its bottom, then the main stack, and above the stack's top
+//!    room for the inputs, as Linux has them there; and the settings. The encoder's code copies the inputs, stores where they
+//!    are, fills in the tables and calls `main`.
 //! 5. `ends`: `exit`, which runs the handlers and doesn't return. macOS does the same with what C's `main` returns.
 //!
 //! x19 to x28 are the start's own, since C keeps them and nothing returns to the caller. Each failure writes one line to file 2, and
@@ -39,17 +40,6 @@ const NO_SIGNAL: [u64; 5] = [
 
 const NO_SIGNAL_BYTES: u32 = 36;
 
-/// "rattle start: no memory for the inputs", and a line end.
-const NO_INPUTS: [u64; 5] = [
-    0x7320_656C_7474_6172,
-    0x6F6E_203A_7472_6174,
-    0x2079_726F_6D65_6D20,
-    0x2065_6874_2072_6F66,
-    0x000A_7374_7570_6E69,
-];
-
-const NO_INPUTS_BYTES: u32 = 39;
-
 /// "rattle start: RATTLE_STACK_BYTES is not a number of bytes up to 2^40", and a line end.
 const NO_NUMBER: [u64; 9] = [
     0x7320_656C_7474_6172,
@@ -77,11 +67,11 @@ const NO_STACK: [u64; 6] = [
 
 const NO_STACK_BYTES: u32 = 43;
 
-/// "RATTLE_STACK_BYTES" and zeros, for `getenv`.
+/// "RATTLE_STACK_BYTES=" and zeros.
 const SETTING: [u64; 3] = [
     0x535F_454C_5454_4152,
     0x5459_425F_4B43_4154,
-    0x0000_0000_0000_5345,
+    0x0000_0000_003D_5345,
 ];
 
 /// Stores the text on the stack, writes it to file 2 and stops.
@@ -137,27 +127,22 @@ pub fn takes() -> Words
     w
 }
 
-/// The room to map is in x6. Leaves its start in x0, and x3, x12 and x13 as they were.
-pub fn maps_inputs() -> Words
-    ensures { IsWhole result × (view result ≡ spec.maps_inputs) }
+/// Keeps the size of the inputs' lists (x12), that of the lists and the strings (x6), and the environment's list (x13).
+/// x19 takes the arguments' place from x3 again: `Follows` doesn't promise that the encoder's code leaves x19, so
+/// nothing relies on it.
+pub fn keeps_measures() -> Words
+    ensures { IsWhole result × (view result ≡ spec.keeps_measures) }
 {
     let mut w = Words::new();
-    let mapped = w.label();
+    w.put(runtime_words::mov_reg(19, 3));
     w.put(runtime_words::mov_reg(21, 12));
+    w.put(runtime_words::mov_reg(22, 6));
     w.put(runtime_words::mov_reg(20, 13));
-    w.put(runtime_words::mov_reg(1, 6));
-    asks_pages(&mut w);
-    w.jump(Jump::Cbnz(8), mapped);
-    gives_up(&mut w, &NO_INPUTS, NO_INPUTS_BYTES);
-    w.bind(mapped);
-    w.put(runtime_words::mov_reg(3, 19));
-    w.put(runtime_words::mov_reg(12, 21));
-    w.put(runtime_words::mov_reg(13, 20));
     w.finish();
     w
 }
 
-/// Leaves the stack's soft limit in x24, or 2^63 if there is none, and the machine's memory in x26. The 64 bytes at sp are
+/// Leaves the stack's soft limit in x24, or 2^63 if there is none, and the machine's memory in x26. The 128 bytes at sp are
 /// the start's from here to `reads_setting`'s end.
 fn asks_limits(w: &mut Words)
     ensures { view w.new ≡ spec.asks_limits (view w.old) }
@@ -165,7 +150,7 @@ fn asks_limits(w: &mut Words)
     let limited = w.label();
     let unknown = w.label();
     let known = w.label();
-    w.put(runtime_words::sub_imm(SP, SP, 64));
+    w.put(runtime_words::sub_imm(SP, SP, 128));
     // getrlimit(RLIMIT_STACK, sp)
     w.put(runtime_words::movz(0, 3, 0));
     w.put(runtime_words::mov_sp(1, SP));
@@ -176,24 +161,15 @@ fn asks_limits(w: &mut Words)
     w.put(runtime_words::movz(24, 0x8000, 48));
     w.bind(limited);
 
-    // sysctl({CTL_HW, HW_MEMSIZE}, 2, sp + 32, sp + 24, 0, 0)
-    w.put(runtime_words::movz(9, 6, 0));
-    w.put(runtime_words::movk(9, 24, 32));
-    w.put(runtime_words::str_x(9, SP, 16));
-    w.put(runtime_words::movz(9, 8, 0));
-    w.put(runtime_words::str_x(9, SP, 24));
-    w.put(runtime_words::movz(9, 0, 0));
-    w.put(runtime_words::str_x(9, SP, 32));
-    w.put(runtime_words::add_imm(0, SP, 16));
-    w.put(runtime_words::movz(1, 2, 0));
-    w.put(runtime_words::add_imm(2, SP, 32));
-    w.put(runtime_words::add_imm(3, SP, 24));
-    w.put(runtime_words::movz(4, 0, 0));
-    w.put(runtime_words::movz(5, 0, 0));
-    w.call(Target::Foreign("sysctl"));
-    w.put(runtime_words::mov_w(8, 0));
-    w.put(runtime_words::ldr_x(26, SP, 32));
-    w.jump(Jump::Cbnz(8), unknown);
+    // sysconf(_SC_PHYS_PAGES), which is 200 and writes no memory: the machine's memory in pages of 16 KiB. No count, -1 or
+    // one of 2^40 bytes and up counts as 2^40.
+    w.put(runtime_words::movz(0, 200, 0));
+    w.call(Target::Foreign("sysconf"));
+    w.put(runtime_words::movz(9, 0x400, 16));
+    w.put(runtime_words::cmp_reg(0, 9));
+    w.jump(Jump::BCond(HS), unknown);
+    w.put(runtime_words::movz(9, 0x4000, 0));
+    w.put(runtime_words::mul(26, 0, 9));
     w.jump(Jump::Cbnz(26), known);
     w.bind(unknown);
     w.put(runtime_words::movz(26, 0x100, 32));
@@ -201,7 +177,7 @@ fn asks_limits(w: &mut Words)
 }
 
 /// Leaves the size of the main stack in x24 and of other threads' in x25. Both are the limit. If that is above the memory, they
-/// are the memory and the default. The main stack is at most 2^40 bytes.
+/// are the memory and the default. Each is at most 2^40 bytes.
 pub fn picks_sizes(default_stack: u64) -> Words
     ensures { IsWhole result × (view result ≡ spec.picks_sizes default_stack) }
 {
@@ -223,53 +199,87 @@ pub fn picks_sizes(default_stack: u64) -> Words
     w.jump(Jump::BCond(LS), fits);
     w.put(runtime_words::mov_reg(24, 9));
     w.bind(fits);
+    let capped = w.label();
+    w.put(runtime_words::cmp_reg(25, 9));
+    w.jump(Jump::BCond(LS), capped);
+    w.put(runtime_words::mov_reg(25, 9));
+    w.bind(capped);
     w.finish();
     w
 }
 
-/// RATTLE_STACK_BYTES sets the main stack's size, if it's there and isn't empty. `strtoull` gives 2^64 - 1 if the number is too
-/// large, so the comparison finds that too. Then both sizes are at least a page.
+/// RATTLE_STACK_BYTES, a number in decimal digits, sets the main stack's size, if it's there and isn't empty. The first
+/// entry of the environment that has the name counts, as with `getenv`. A value with another byte, or above 2^40, is
+/// refused.
 pub fn reads_setting() -> Words
     ensures { IsWhole result × (view result ≡ spec.reads_setting) }
 {
     let mut w = Words::new();
+    let next = w.label();
+    let compare = w.label();
+    let found = w.label();
+    let digit = w.label();
+    let number = w.label();
     let refuses = w.label();
     let done = w.label();
-    let main_fits = w.label();
-    let threads_fit = w.label();
     w.constant(9, SETTING[0]);
     w.put(runtime_words::str_x(9, SP, 0));
     w.constant(9, SETTING[1]);
     w.put(runtime_words::str_x(9, SP, 8));
     w.constant(9, SETTING[2]);
     w.put(runtime_words::str_x(9, SP, 16));
-    w.put(runtime_words::mov_sp(0, SP));
-    w.call(Target::Foreign("getenv"));
-    w.jump(Jump::Cbz(0), done);
-    w.put(runtime_words::mov_reg(26, 0));
-    w.put(runtime_words::ldr_x(9, 26, 0));
-    w.put(runtime_words::and_low_byte(9, 9));
+    // x23 goes along the environment's list, x26 along an entry and x11 along the name.
+    w.put(runtime_words::mov_reg(23, 20));
+    w.bind(next);
+    w.put(runtime_words::ldr_x(26, 23, 0));
+    w.put(runtime_words::add_imm(23, 23, 8));
+    w.jump(Jump::Cbz(26), done);
+    w.put(runtime_words::mov_sp(11, SP));
+    w.bind(compare);
+    w.put(runtime_words::ldrb(9, 11, 0));
+    w.jump(Jump::Cbz(9), found);
+    w.put(runtime_words::ldrb(10, 26, 0));
+    w.put(runtime_words::sub_reg(9, 9, 10));
+    w.jump(Jump::Cbnz(9), next);
+    w.put(runtime_words::add_imm(26, 26, 1));
+    w.put(runtime_words::add_imm(11, 11, 1));
+    w.jump(Jump::B, compare);
+    w.bind(found);
+    w.put(runtime_words::ldrb(9, 26, 0));
     w.jump(Jump::Cbz(9), done);
-    // A minus sign, which strtoull takes.
-    w.put(runtime_words::sub_imm(9, 9, 45));
-    w.jump(Jump::Cbz(9), refuses);
-    w.put(runtime_words::mov_reg(0, 26));
-    w.put(runtime_words::add_imm(1, SP, 24));
-    w.put(runtime_words::movz(2, 0, 0));
-    w.call(Target::Foreign("strtoull"));
-    w.put(runtime_words::ldr_x(9, SP, 24));
-    w.put(runtime_words::ldr_x(9, 9, 0));
-    w.put(runtime_words::and_low_byte(9, 9));
-    w.jump(Jump::Cbnz(9), refuses);
-    w.put(runtime_words::movz(9, 0x100, 32));
-    w.put(runtime_words::cmp_reg(0, 9));
+    w.put(runtime_words::movz(8, 0, 0));
+    w.put(runtime_words::movz(10, 10, 0));
+    w.put(runtime_words::movz(11, 0x100, 32));
+    // The number so far is in x8. It is at most 2^40, so ten times it and a digit more don't wrap.
+    w.bind(digit);
+    w.put(runtime_words::ldrb(9, 26, 0));
+    w.jump(Jump::Cbz(9), number);
+    w.put(runtime_words::sub_imm(9, 9, 48));
+    w.put(runtime_words::cmp_reg(9, 10));
+    w.jump(Jump::BCond(HS), refuses);
+    w.put(runtime_words::mul(8, 8, 10));
+    w.put(runtime_words::add_reg(8, 8, 9));
+    w.put(runtime_words::cmp_reg(8, 11));
     w.jump(Jump::BCond(HI), refuses);
-    w.put(runtime_words::mov_reg(24, 0));
+    w.put(runtime_words::add_imm(26, 26, 1));
+    w.jump(Jump::B, digit);
+    w.bind(number);
+    w.put(runtime_words::mov_reg(24, 8));
     w.jump(Jump::B, done);
     w.bind(refuses);
     gives_up(&mut w, &NO_NUMBER, NO_NUMBER_BYTES);
     w.bind(done);
+    w.finish();
+    w
+}
 
+/// Both sizes are at least a page. The 64 bytes at sp are given back.
+pub fn keeps_a_page() -> Words
+    ensures { IsWhole result × (view result ≡ spec.keeps_a_page) }
+{
+    let mut w = Words::new();
+    let main_fits = w.label();
+    let threads_fit = w.label();
     w.put(runtime_words::movz(9, PAGE, 0));
     w.put(runtime_words::cmp_reg(24, 9));
     w.jump(Jump::BCond(HS), main_fits);
@@ -279,13 +289,15 @@ pub fn reads_setting() -> Words
     w.jump(Jump::BCond(HS), threads_fit);
     w.put(runtime_words::mov_reg(25, 9));
     w.bind(threads_fit);
-    w.put(runtime_words::add_imm(SP, SP, 64));
+    w.put(runtime_words::add_imm(SP, SP, 128));
     w.finish();
     w
 }
 
-/// Maps the main stack, with `reserve` bytes below its limit, stores the settings, and gives the encoder's registers what they
-/// have when `main` begins: the stack's end in x4, its limit in x15, and no locals of a thread in x14.
+/// Maps the main stack, with `reserve` bytes below its limit, and above its top room for x22 bytes of inputs, in whole
+/// pages; then stores the settings, and gives the encoder's registers what they have when `main` begins: the stack's end in
+/// x4, its limit in x15, and no locals of a thread in x14. For the code that copies the inputs, x0 is where they go, and x3,
+/// x12 and x13 are what `takes` and the measuring left.
 pub fn maps_stack(tables: u64, reserve: u64, tables_offset: u32) -> Words
     requires { (reserve < 0x2_0000_0000) × (tables_offset < 4096) }
     ensures { IsWhole result × (view result ≡ spec.maps_stack tables reserve tables_offset) }
@@ -301,6 +313,11 @@ pub fn maps_stack(tables: u64, reserve: u64, tables_offset: u32) -> Words
     w.put(runtime_words::mul(1, 1, 8));
     w.put(runtime_words::add_reg(1, 1, 8));
     w.put(runtime_words::mov_reg(27, 1));
+    w.constant(9, 16383);
+    w.put(runtime_words::add_reg(9, 22, 9));
+    w.put(runtime_words::udiv(9, 9, 8));
+    w.put(runtime_words::mul(9, 9, 8));
+    w.put(runtime_words::add_reg(1, 1, 9));
     asks_pages(&mut w);
     w.jump(Jump::Cbz(8), fails);
     w.put(runtime_words::mov_reg(28, 0));
@@ -325,6 +342,10 @@ pub fn maps_stack(tables: u64, reserve: u64, tables_offset: u32) -> Words
     w.put(runtime_words::add_reg(15, 28, 9));
     w.put(runtime_words::movz(14, 0, 0));
     w.put(runtime_words::movz(5, 0, 0));
+    w.put(runtime_words::mov_reg(0, 4));
+    w.put(runtime_words::mov_reg(3, 19));
+    w.put(runtime_words::mov_reg(12, 21));
+    w.put(runtime_words::mov_reg(13, 20));
     w.finish();
     w
 }
@@ -342,14 +363,21 @@ pub fn ends() -> Words
 }
 
 /// What those call, beside the runtime's routines.
-pub const LIBRARY: [&str; 9] = [
+pub const LIBRARY: [&str; 7] = [
     "signal",
     "write",
     "mmap",
     "getrlimit",
-    "sysctl",
-    "getenv",
-    "strtoull",
+    "sysconf",
     "mprotect",
+    "exit",
+];
+
+/// Those of `LIBRARY` that `pushed::LIBRARY` lacks, for the object's imports.
+pub const IMPORTS: [&str; 5] = [
+    "signal",
+    "write",
+    "getrlimit",
+    "sysconf",
     "exit",
 ];

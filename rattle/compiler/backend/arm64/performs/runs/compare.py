@@ -23,7 +23,7 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
     formless = name == "sext32" or name == "sar" and sets == "1" or name in ("shl", "shr", "sar", "rol") and int(value) % bits == 0
     formless |= name == "rol" and sets == "1" and int(value) % bits == 1
     formless |= name == "rorx" and int(value) % bits == 0 or name == "mulx" and bits == 32
-    formless |= name in ("blsi", "blsr", "andn") and sets == "1"
+    formless |= name == "andn" and sets == "1"
     if own == ["refused"]:
         if not formless and not narrow and (name, d) != ("callto", "4") and max(int(d), int(n)) < 16: raise SystemExit(f"refused: {line}")
         refused += 1
@@ -67,13 +67,13 @@ static int taken(int code, W nzcv) {
   return it ^ (code & 1);
 }
 int main(void) {
-  W edge[] = {0, 1, 2, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF, 0x100000000};
+  W edge[] = {0, 1, 2, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF, 0x100000000, 0x80000000};
   int cases = sizeof all / sizeof *all; long runs = 0, carries = 0, overflows = 0, quotients = 0, long_ones = 0, carried_in = 0;
   srandom(1);
   for (int c = 0; c < cases; c++) for (int k = 0; k < 2000; k++) {
     W before[18], now[18], want[17], cell = 0;
     for (int i = 0; i < 16; i++) before[i] = (W)random() << 33 ^ (W)random() << 11 ^ random();
-    if (k < 64) { before[all[c].d] = edge[k / 8]; before[all[c].n] = edge[k % 8]; }
+    if (k < 81) { before[all[c].d] = edge[k / 9]; before[all[c].n] = edge[k % 9]; }
     if (k % 7 == 0) before[all[c].n] = before[all[c].d];
     before[16] = (W)(k & 15) << 28; before[17] = 0;
     if (all[c].op == jmpto_ || all[c].op == callto_) before[17] = (W)&now[all[c].d];
@@ -158,6 +158,8 @@ int main(void) {
     all[c].run(now);
     if ((all[c].op == tzcnt_ || all[c].op == lzcnt_) && all[c].sets)  // CF says that the source is zero. SF and OF are undefined.
       want[16] = (now[16] & (W)9 << 28) | (W)(r == 0) << 30 | (W)(b != 0) << 29;
+    if ((all[c].op == blsi_ || all[c].op == blsr_) && all[c].sets) {  // ZF, SF and OF; nobody may read CF then.
+      want[16] = flags(r, bits, 0, 0); now[16] |= (W)1 << 29; }
     if (all[c].op == div_) now[16] = want[16];  // No flag is defined after it.
     if ((all[c].op == adc_ || all[c].op == sbb_) && !all[c].sets) now[16] = want[16];  // Its words use C, and nobody reads the flags later.
     if (product) now[16] &= (W)3 << 28;  // ZF and SF are undefined after a product.

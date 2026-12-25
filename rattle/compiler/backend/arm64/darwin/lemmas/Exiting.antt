@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start's last words, after `main` has returned: `AND X0, X0, #0xFF`, `BL` to `exit`'s stub. The word after it,
+-- a branch to the overflow trap, is for an `exit` that returns, which it doesn't.
+
+from Arm64.Decode use decode, decode_more
+from Arm64.State use Registers
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Entering use At, Knows, sets, word_of
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear, near_calls
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, word_at
+from Rattle.assembler.specs.Follows use Runs, arrives
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleThreads.Kernel use Service, ends_process
+from RattleBehavior.Behavior use exited
+from native.Bits use bit_and-two-pow-sub-one
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+low_byte : (word value : ℕ) → word % 2 ^ 64 ≡ value
+    → bit_and (word % 2 ^ 64 % 2 ^ 64) 255 % 2 ^ 64 ≡ value % 2 ^ 8
+low_byte word _ same =
+    rw (bit_and-two-pow-sub-one 8 (word % 2 ^ 64 % 2 ^ 64)) (omega only same)
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool}
+    (service_at : Registers → Option Service)
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) where
+  abbrev pub end_words : List ℕ
+  end_words = [ 0x92401C00 ]
+
+  -- `back` is the word after the call of `main`, and `leave` is `exit`'s stub. Its answer is the status, the low byte
+  -- of what `main` left.
+  pub ends_with :
+      {result leave : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → HasWords image base end_words
+      → ImageIsRead image readable
+      → IsNear image ram (base + 4) leave
+      → ((registers : Registers) → registers.pc ≡ leave → registers.sp ≡ sp
+          → registers.x 0 % 2 ^ 64 ≡ result % 2 ^ 8
+          → service_at registers ≡ some (ends_process (exited (result % 2 ^ 8))))
+      → Knows base sp [ (0, result) ] ram now
+      → Runs arm64_chip image (plain readable writable)
+          (λ last. (last.bytes ≡ ram)
+            × (service_at last.registers ≡ some (ends_process (exited (result % 2 ^ 8)))))
+          now
+  unfolding decode decode_more Arm64.Richer.decode_richer
+  ends_with {result} {leave} {ram} {now} words image_is_read near serves knows =
+      sets Goal base sp {i = _} {known = []} 0 4 0 (bit_and (now.registers.x 0 % 2 ^ 64 % 2 ^ 64) 255) (record {
+          at = knows.at ∙ omega;
+          has_sp = knows.has_sp;
+          has = tt;
+          has_ram = knows.has_ram;
+        }) omega
+        (word_at omega (word_of words 0 omega)) refl refl tt refl (low_byte _ _ knows.has.0) refl
+        λ one a.
+          near_calls Goal sp {known = [ (0, result % 2 ^ 8) ]} image_is_read near
+            (omega only is_low) refl
+            (record {
+              at = a.at;
+              has_sp = a.has_sp;
+              has = (a.has.0, tt);
+              has_ram = a.has_ram;
+            })
+            λ last there.
+              arrives (there.has_ram,
+                serves last.registers there.at there.has_sp there.has.1.0)
+    where
+      Goal : Cpu Registers → Type 0
+      Goal last =
+          (last.bytes ≡ ram)
+            × (service_at last.registers ≡ some (ends_process (exited (result % 2 ^ 8))))

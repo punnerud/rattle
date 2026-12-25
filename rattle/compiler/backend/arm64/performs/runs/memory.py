@@ -16,7 +16,7 @@ for line in subprocess.run([program], check=True, text=True, capture_output=True
     t, base, index, by = int(t), int(base), int(index), int(by)
     used = [t] * (side not in ("by", "back") or name == "imul") + [base] * (form != "scaled") + [index] * (form != "base")
     fits = max(used) < 16 and (form == "base" or -65536 < by < 65536 or -256 <= by < 256 or by > 0 and by % 65536 < 256)
-    if name in ("shl", "shr", "rol", "sar"): fits = fits and name in ("shl", "shr") and sets == "0" and int(value) % int(bits) != 0
+    if name in ("shl", "shr", "rol", "sar"): fits = fits and name in ("shl", "shr") and int(value) % int(bits) != 0
     elif side != "none":
         writes = name in ("add", "or", "and", "sub", "xor") and side in ("to", "by") and sets == "0"
         fits = fits and name != "adc" and (int(bits) > 16 or writes or name in ("cmp", "test", "put", "imul"))
@@ -86,6 +86,9 @@ int main(void) {
       W same = (all[c].side == by_ ? all[c].number : now[all[c].t]) + k % 3 - 1;
       memcpy((void *)at, &same, all[c].size); memcpy(hope, cell, 64);
     }
+    if ((op == shl_ || op == shr_) && k % 6 == 1) {  /* The edges. */
+      W edge[] = {0, 1, (W)1 << 63, (W)1 << 31, (W)1 << 32, ~(W)0}; memcpy((void *)at, &edge[k / 6 % 6], all[c].size); memcpy(hope, cell, 64);
+    }
     if (op >= add_) {
       W other = (all[c].side == by_ ? all[c].number : now[all[c].t]) & low, r = 0;
       memcpy(&value, (void *)at, all[c].size);
@@ -151,6 +154,7 @@ int main(void) {
     if (!(op < add_ || all[c].sets || op == cmp_ || op == test_ || op == imul_)) want[16] = 1;  /* Nobody reads them. */
     run(now, cases + 68 * c);
     if (op == imul_) now[16] &= (W)3 << 28;
+    if ((op == shl_ || op == shr_) && all[c].sets) { now[16] &= (W)3 << 30; want[16] &= (W)3 << 30; }  /* ZF and SF only. */
     if ((op == tzcnt_ || op == lzcnt_) && all[c].sets) now[16] &= (W)6 << 28;  /* SF and OF are undefined. */
     if (want[16] == 1) now[16] = 1;
     if (op == inc_ || op == dec_) { now[16] |= (W)1 << 29; want[16] |= (W)1 << 29; if (!all[c].sets) now[16] = want[16]; }
@@ -162,5 +166,5 @@ int main(void) {
 ''')
 subprocess.run(["clang", "-arch", "arm64", "-O1", "-w", source, "-o", work / "memory"], check=True)
 code = subprocess.run([work / "memory"]).returncode
-print(f"{refused} refused, each narrow, a turn or a shift whose flags are read, without a form, with a register from X16 on, or with an index and an offset of more than 16 bits")
+print(f"{refused} refused, each narrow, a turn, or an arithmetic shift whose flags are read, without a form, with a register from X16 on, or with an index and an offset of more than 16 bits")
 sys.exit(code)

@@ -254,10 +254,11 @@ def of_script(its, part, crates):
 
 
 def constants(path):
-    """What a script gives names to at its outermost level with texts, lists and other such names alone. The script itself doesn't run."""
+    """What a script gives names to at its outermost level with texts, lists and other such names alone, with what `|=` adds to
+    them later. The script itself doesn't run."""
     found = {}
     for it in ast.parse(text_of(path)).body:
-        if not isinstance(it, ast.Assign) or any(isinstance(n, (ast.Call, ast.Attribute, ast.ListComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)) for n in ast.walk(it.value)): continue
+        if not (isinstance(it, ast.Assign) or isinstance(it, ast.AugAssign) and isinstance(it.op, ast.BitOr)) or any(isinstance(n, (ast.Call, ast.Attribute, ast.ListComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)) for n in ast.walk(it.value)): continue
         with contextlib.suppress(NameError, TypeError, KeyError): exec(compile(ast.Module([it], []), path, "exec"), {"__builtins__": {}}, found)
     return found
 
@@ -276,6 +277,10 @@ def of_darwin():
             lacks = [it for it in there if text not in text_of(it)]
             if lacks and (isinstance(old, str) or lacks == there): fault(f"{row(path, name)}: {' and '.join(lacks)} has 0 of: {text[:120]!r}")
         if step and not of.endswith(".rt"): lemma(row(path, name), step[0], (A + "darwin/", "rattle/compiler/backend/macho/"))
+    # A row of `solved` changes a proof, and the script then puts that change into a row of `wrong`.
+    for name, (of, old, _) in its.get("solved", {}).items():
+        count("wrong variants' texts")
+        if not any(f"{A}darwin/{it}" in files() and old in text_of(f"{A}darwin/{it}") for it in of.split()): fault(f"{row(path, name)}: none of {of} has: {old[:120]!r}")
     for name in its.get("alarms", []) + its.get("rings", []): lemma(row(path, name), name, (A + "darwin/",))
 
 
@@ -414,6 +419,20 @@ def by_itself(what, *words):
     if r.returncode: fault(f"{what}: {(r.stdout + r.stderr).strip()[-1500:]}")
 
 
+def of_macos_hash():
+    """The pinned hash of the macOS set, where the generated crate is there: it has to be that of the sources."""
+    made = f"{ROOT}/rattle/build/compiler/proving/logic-hashes/src/lib.rt"
+    if not os.path.isfile(made): return
+    at = f"{ROOT}/rattle/logic/macos/calls/src"
+    names = sorted(os.path.relpath(os.path.join(d, f), at) for d, _, fs in os.walk(at) for f in fs if f.endswith(".antt"))
+    data = b"".join(open(f"{at}/{n}", "rb").read() + b"\0" for n in names)
+    line = " ".join(["RattleMacos", hashlib.sha256(len(data).to_bytes(8, "little") + data).hexdigest(), *names])
+    pinned = re.search(r'pub const MACOS_HASHES: &str = "([^"]*)";', open(made).read())
+    count("pinned macOS set")
+    if not pinned or pinned[1] != line + "\n":
+        fault("rattle/build/compiler/proving/logic-hashes/src/lib.rt: MACOS_HASHES isn't that of rattle/logic/macos/calls/src; generate it again")
+
+
 def look():
     import importlib
     brought.clear()
@@ -430,7 +449,7 @@ def look():
         if part not in its: continue
         crates = set(its[part].prove.CRATES)
         of_script(its[part], part, crates); rows(f"{A}{folder}statements.tsv", crates)
-    of_names(); of_darwin(); of_words(); entry_points(); of_port()
+    of_names(); of_darwin(); of_words(); entry_points(); of_port(); of_macos_hash()
     by_itself("targets.tsv", A + "targets.py")
     if hasattr(ci, "same_unchecked"): by_itself("UNCHECKED.md", "rattle/tools/ci-proofs/ci_proofs.py", "unchecked")
     by_itself("original.tsv", "rattle/tools/ci-proofs/original.py")

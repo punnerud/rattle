@@ -15,9 +15,16 @@ from RattleLinuxHost.Lists use has_list
 from RattleLinuxHost.Messages use has_header
 from RattleLinuxHost.Parameters use params_of, parse
 from RattleLinuxHost.Proofs use has_exit, has_row
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Platform use SystemCall
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u32
+from RattleLanguage.Value use Pointer, int, ptr
+from native.Bool use leb
 from RattleMacos.Calls use Row, rows
 from RattleMacos.SystemCalls use
-    call_answering, find_row, is_success_word, macos_calls, meaning, same_name, sending_flags, test_for
+    call_answering, find_row, is_success_word, macos_calls, meaning, receiving_flags, row_test, same_name, sending_flags,
+    test_for
 from RattleSpecs.SystemCalls use
     CallSignature, HasCallAs, IsAnswer, LoadsList, footprint_of, operands_of, Parameter, at_cursor as from_cursor, at_offset as from_offset, returns_number,
     returns_count, returns_word, sends_bytes, stops_program, takes_buffers, takes_header
@@ -135,12 +142,12 @@ described name =
       (λ is. some (takes_header false (λ argument. sending_flags (argument 2)),
         has_header false sending_flags
           (rw (not_report, not_readv, not_writev, not_preadv, not_pwritev, not_exit, is) refl)))
-      -- macOS's `recvmsg` may change all of its header, and no signature says that yet.
-      λ not_sendmsg. pick (same_name name "recvmsg") (λ _. none)
-      -- Nor does a signature say yet that `kevent`'s lists are apart.
-      λ not_recvmsg. pick (same_name name "kevent") (λ _. none)
-      λ not_kevent. by_entry name (find_entry name rows) (
-        (rw (not_report, not_readv, not_writev, not_preadv, not_pwritev, not_exit, not_sendmsg, not_recvmsg, not_kevent) refl)
+      λ not_sendmsg. pick (same_name name "recvmsg")
+      (λ is. some (takes_header true (λ argument. receiving_flags (argument 2)),
+        has_header true receiving_flags
+          (rw (not_report, not_readv, not_writev, not_preadv, not_pwritev, not_exit, not_sendmsg, is) refl)))
+      λ not_recvmsg. by_entry name (find_entry name rows) (
+        (rw (not_report, not_readv, not_writev, not_preadv, not_pwritev, not_exit, not_sendmsg, not_recvmsg) refl)
         ∙ find_row_is name rows)
 
 abbrev pub signature_of : (name : String) → Option CallSignature
@@ -156,6 +163,7 @@ derived_shapes =
     ∷ ("pwritev", takes_buffers false from_offset)
     ∷ ("exit", stops_program)
     ∷ ("sendmsg", takes_header false (λ argument. sending_flags (argument 2)))
+    ∷ ("recvmsg", takes_header true (λ argument. receiving_flags (argument 2)))
     ∷ shapes_of rows
   where
     shapes_of : List Row → List (String × CallSignature)
@@ -174,3 +182,19 @@ with_test other _ = other
 -- The same with each test left open, as `RattleMacosSignatures.Shapes` has them.
 abbrev pub open_shapes : List (String × (((argument : ℕ → ℕ) → Bool) → CallSignature))
 open_shapes = map (λ (it : String × CallSignature). (it.0, with_test it.1)) derived_shapes
+
+-- `SystemCalls.antt` says that no proved program can write `recvmsg`'s header while the call waits, since the call's
+-- start loads it (`start_call`, `semantics/machine/src/World.antt`). That load is `row.header` of the operands, and it
+-- holds each of the 48 bytes of macOS's header.
+pub recvmsg_loads_its_header : (row : SystemCall) → macos_calls "recvmsg" ≡ some row
+    → (header : Pointer) (descriptor flags i : ℕ) → i < 48
+    → let loaded = row.header [ int u32 (pos descriptor), ptr header, int u32 (pos flags) ] in
+      (loaded.start ≡ header) × i < loaded.size
+recvmsg_loads_its_header row listed header descriptor flags i below =
+    let operands = [ int u32 (pos descriptor), ptr header, int u32 (pos flags) ] in
+    subst (λ (it : SystemCall). ((it.header operands).start ≡ header) × i < (it.header operands).size)
+      (some-injective _ _ listed) (refl, omega only below)
+
+-- `kevent` takes no change, so it has no two lists that could be one array. (Argument 2 is their number.)
+pub kevent_takes_no_change : (argument : ℕ → ℕ) → row_test "kevent" argument ≡ leb (argument 2) 0
+kevent_takes_no_change _ = refl
