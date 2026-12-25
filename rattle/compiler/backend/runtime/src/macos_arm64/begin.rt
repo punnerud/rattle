@@ -17,7 +17,7 @@ ghost { use Rattle.runtime.specs.Begin as spec };
 ghost { from Rattle.runtime.specs.Words use IsWhole, view };
 ghost { from native.List use length };
 
-use super::words::{SP, Jump, Target, Words};
+use super::words::{SP, Jump, Label, Target, Words};
 
 /// Conditions, by their encodings.
 const HS: u32 = 2;
@@ -76,13 +76,6 @@ const NO_STACK: [u64; 6] = [
 ];
 
 const NO_STACK_BYTES: u32 = 43;
-
-/// "RATTLE_STACK_BYTES" and zeros, for `getenv`.
-const SETTING: [u64; 3] = [
-    0x535F_454C_5454_4152,
-    0x5459_425F_4B43_4154,
-    0x0000_0000_0000_5345,
-];
 
 /// Stores the text on the stack, writes it to file 2 and stops.
 fn gives_up(w: &mut Words, text: &[u64], bytes: u32)
@@ -201,7 +194,7 @@ fn asks_limits(w: &mut Words)
 }
 
 /// Leaves the size of the main stack in x24 and of other threads' in x25. Both are the limit. If that is above the memory, they
-/// are the memory and the default. The main stack is at most 2^40 bytes.
+/// are the memory and the default. Each is at most 2^40 bytes.
 pub fn picks_sizes(default_stack: u64) -> Words
     ensures { IsWhole result × (view result ≡ spec.picks_sizes default_stack) }
 {
@@ -223,48 +216,84 @@ pub fn picks_sizes(default_stack: u64) -> Words
     w.jump(Jump::BCond(LS), fits);
     w.put(runtime_words::mov_reg(24, 9));
     w.bind(fits);
+    let capped = w.label();
+    w.put(runtime_words::cmp_reg(25, 9));
+    w.jump(Jump::BCond(LS), capped);
+    w.put(runtime_words::mov_reg(25, 9));
+    w.bind(capped);
     w.finish();
     w
 }
 
-/// RATTLE_STACK_BYTES sets the main stack's size, if it's there and isn't empty. `strtoull` gives 2^64 - 1 if the number is too
-/// large, so the comparison finds that too. Then both sizes are at least a page.
+/// Goes to `next` if the byte at x26 + `at` isn't `byte`.
+fn expects(w: &mut Words, at: u32, byte: u32, next: Label)
+    requires { (at < 4096) × (byte < 4096) }
+    ensures { view w.new ≡ spec.expects at byte next.index (view w.old) }
+{
+    w.put(runtime_words::ldrb(9, 26, at));
+    w.put(runtime_words::sub_imm(9, 9, byte));
+    w.jump(Jump::Cbnz(9), next);
+}
+
+/// RATTLE_STACK_BYTES, a number in decimal digits, sets the main stack's size, if it's there and isn't empty. The first
+/// entry of the environment that has the name counts, as with `getenv`. A value with another byte, or above 2^40, is
+/// refused. Then both sizes are at least a page.
 pub fn reads_setting() -> Words
     ensures { IsWhole result × (view result ≡ spec.reads_setting) }
 {
     let mut w = Words::new();
+    let next = w.label();
+    let digit = w.label();
+    let number = w.label();
     let refuses = w.label();
     let done = w.label();
     let main_fits = w.label();
     let threads_fit = w.label();
-    w.constant(9, SETTING[0]);
-    w.put(runtime_words::str_x(9, SP, 0));
-    w.constant(9, SETTING[1]);
-    w.put(runtime_words::str_x(9, SP, 8));
-    w.constant(9, SETTING[2]);
-    w.put(runtime_words::str_x(9, SP, 16));
-    w.put(runtime_words::mov_sp(0, SP));
-    w.call(Target::Foreign("getenv"));
-    w.jump(Jump::Cbz(0), done);
-    w.put(runtime_words::mov_reg(26, 0));
-    w.put(runtime_words::ldr_x(9, 26, 0));
-    w.put(runtime_words::and_low_byte(9, 9));
+    // x20 goes along the environment's list.
+    w.bind(next);
+    w.put(runtime_words::ldr_x(26, 20, 0));
+    w.put(runtime_words::add_imm(20, 20, 8));
+    w.jump(Jump::Cbz(26), done);
+    expects(&mut w, 0, 82, next);  // R
+    expects(&mut w, 1, 65, next);  // A
+    expects(&mut w, 2, 84, next);  // T
+    expects(&mut w, 3, 84, next);  // T
+    expects(&mut w, 4, 76, next);  // L
+    expects(&mut w, 5, 69, next);  // E
+    expects(&mut w, 6, 95, next);  // _
+    expects(&mut w, 7, 83, next);  // S
+    expects(&mut w, 8, 84, next);  // T
+    expects(&mut w, 9, 65, next);  // A
+    expects(&mut w, 10, 67, next);  // C
+    expects(&mut w, 11, 75, next);  // K
+    expects(&mut w, 12, 95, next);  // _
+    expects(&mut w, 13, 66, next);  // B
+    expects(&mut w, 14, 89, next);  // Y
+    expects(&mut w, 15, 84, next);  // T
+    expects(&mut w, 16, 69, next);  // E
+    expects(&mut w, 17, 83, next);  // S
+    expects(&mut w, 18, 61, next);  // =
+    w.put(runtime_words::add_imm(26, 26, 19));
+    w.put(runtime_words::ldrb(9, 26, 0));
     w.jump(Jump::Cbz(9), done);
-    // A minus sign, which strtoull takes.
-    w.put(runtime_words::sub_imm(9, 9, 45));
-    w.jump(Jump::Cbz(9), refuses);
-    w.put(runtime_words::mov_reg(0, 26));
-    w.put(runtime_words::add_imm(1, SP, 24));
-    w.put(runtime_words::movz(2, 0, 0));
-    w.call(Target::Foreign("strtoull"));
-    w.put(runtime_words::ldr_x(9, SP, 24));
-    w.put(runtime_words::ldr_x(9, 9, 0));
-    w.put(runtime_words::and_low_byte(9, 9));
-    w.jump(Jump::Cbnz(9), refuses);
-    w.put(runtime_words::movz(9, 0x100, 32));
-    w.put(runtime_words::cmp_reg(0, 9));
+    w.put(runtime_words::movz(8, 0, 0));
+    w.put(runtime_words::movz(10, 10, 0));
+    w.put(runtime_words::movz(11, 0x100, 32));
+    // The number so far is in x8. It is at most 2^40, so ten times it and a digit more don't wrap.
+    w.bind(digit);
+    w.put(runtime_words::ldrb(9, 26, 0));
+    w.jump(Jump::Cbz(9), number);
+    w.put(runtime_words::sub_imm(9, 9, 48));
+    w.put(runtime_words::cmp_reg(9, 10));
+    w.jump(Jump::BCond(HS), refuses);
+    w.put(runtime_words::mul(8, 8, 10));
+    w.put(runtime_words::add_reg(8, 8, 9));
+    w.put(runtime_words::cmp_reg(8, 11));
     w.jump(Jump::BCond(HI), refuses);
-    w.put(runtime_words::mov_reg(24, 0));
+    w.put(runtime_words::add_imm(26, 26, 1));
+    w.jump(Jump::B, digit);
+    w.bind(number);
+    w.put(runtime_words::mov_reg(24, 8));
     w.jump(Jump::B, done);
     w.bind(refuses);
     gives_up(&mut w, &NO_NUMBER, NO_NUMBER_BYTES);
@@ -342,25 +371,21 @@ pub fn ends() -> Words
 }
 
 /// What those call, beside the runtime's routines.
-pub const LIBRARY: [&str; 9] = [
+pub const LIBRARY: [&str; 7] = [
     "signal",
     "write",
     "mmap",
     "getrlimit",
     "sysctl",
-    "getenv",
-    "strtoull",
     "mprotect",
     "exit",
 ];
 
 /// Those of `LIBRARY` that `pushed::LIBRARY` lacks, for the object's imports.
-pub const IMPORTS: [&str; 7] = [
+pub const IMPORTS: [&str; 5] = [
     "signal",
     "write",
     "getrlimit",
     "sysctl",
-    "getenv",
-    "strtoull",
     "exit",
 ];
