@@ -49,6 +49,19 @@ ADAPTED = {
     "tests/library/process:variables": {"expected_text": ("x86_64 lib .so so", "aarch64 lib .dylib dylib")},
     # Its limit on addresses finds stacks that are never freed. macOS has none, so this checks only the rest.
     "tests/ffi/threads:threads": {"ulimits": ["-s 8192"]},
+    # The system's numbers are macOS's: ECONNREFUSED 61, EADDRINUSE 48, EAGAIN 35, ELOOP 62.
+    "tests/library/io:streams": {"root_text": ("from_raw_os_error(111)", "from_raw_os_error(61)"),
+                                 "expected_text": ("111", "61")},
+    "tests/library/net:sockets": {"expected_text": [("code: 98,", "code: 48,"), ("code: 11,", "code: 35,"),
+                                                    ("code: 111,", "code: 61,")]},
+    # A Unix socket's path holds 103 bytes on macOS.
+    "tests/library/net:unix_names": {"root_text": ("[0, 1, 107, 108]", "[0, 1, 103, 104]"),
+                                     "expected_text": [("107", "103"), ("108", "104")]},
+    # `custom_flags` takes the system's own numbers, and these are macOS's.
+    "tests/library/paths:flags": {"root_text": [("O_CREAT: i32 = 0o100;", "O_CREAT: i32 = 0x200;"),
+                                                ("O_DIRECTORY: i32 = 0o200000;", "O_DIRECTORY: i32 = 0x100000;"),
+                                                ("O_NOFOLLOW: i32 = 0o400000;", "O_NOFOLLOW: i32 = 0x100;")],
+                                  "expected_text": ("Some(Some(40))", "Some(Some(62))")},
     # The message names the host.
     "tests/language/errors:target_test": {"expected_text": ("x86_64-linux", "aarch64-macos")},
 }
@@ -116,6 +129,11 @@ def absolute(label, package):
 
 
 # --- classifying ---------------------------------------------------------------------------------------
+
+def pairs(text):
+    """One (old, new) pair of ADAPTED's, or a list of them."""
+    return [text] if isinstance(text, tuple) else text
+
 
 def rows(targets):
     """(suite, label, rule, variant) of every test that Bazel would declare from these files."""
@@ -442,7 +460,8 @@ class Runner:
     def compare(self, t, work):
         expected = (t["folder"] / t["output"]).read_bytes() if t.get("output") else b""
         if "expected_text" in t:
-            expected = expected.decode().replace(*t["expected_text"]).encode()
+            for old, new in pairs(t["expected_text"]):
+                expected = expected.decode().replace(old, new).encode()
         if (work / "stdout").read_bytes() != expected:
             raise Failed("stdout differs")
 
@@ -577,10 +596,11 @@ class Runner:
                 return "pass", self.interpret(t, work)
             if "root_text" in t:
                 root = work / self.root(t).name
-                old, new = t["root_text"]
                 text = self.root(t).read_text()
-                assert old in text, label
-                root.write_text(text.replace(old, new))
+                for old, new in pairs(t["root_text"]):
+                    assert old in text, label
+                    text = text.replace(old, new)
+                root.write_text(text)
                 t["root"] = root
             exe = self.program(t, {"darwin": "baseline", "darwin-dev": "dev"}.get(variant, variant), work)
             detail = self.run_program(t, exe, work)

@@ -141,6 +141,7 @@ shim's conversion logic independently of what a given kernel returns.
 - No `io::read_vectored_with` or `write_vectored_with`, and no `os::unix::net::SocketAddrExt` (see the table below).
 - Numbers that the system gives are macOS's: errno values in `raw_os_error` (`ErrorKind` is the same on both), and signal
   numbers.
+- `OpenOptionsExt::custom_flags` takes macOS's flag numbers, and a Unix socket's path holds 103 bytes, not 107.
 - `MetadataExt::dev` and `rdev` give macOS's own device numbers. std's earlier Mac layer gave them in glibc's form.
 - `File::sync_all` and `sync_data` return `F_FULLFSYNC`'s error where a file system or a device has no such call, such as
   `/dev/null`, as Rust's std does. std's earlier Mac layer used a plain `fsync` there.
