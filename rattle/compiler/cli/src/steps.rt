@@ -18,10 +18,11 @@ use hosted::{Boundary, Image};
 use link_versions::Versions;
 use macho::{MachImport, MachInput};
 use mir_library::{Foreign, Layouts};
-use object::{Object, Rope};
+use foreign::Role;
+use object::{Object, Rope, Symbol};
 use pool::Pool;
 use resolve::{BuildTarget, Interface};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[unconfined]
@@ -243,7 +244,7 @@ pub fn link_inputs(
             // declares, as std does for `os::darwin`'s processes. C reaches an export without `main`'s knowing.
             let calls_c = adapters::needs_image(&crossings).is_some() && {
                 let main = ItemId::root(arguments.crate_name).child("main");
-                adapters::reaches_foreign(&crossings, &stored::load_reached(&inputs, main, pool)?)
+                names_foreign(&crossings, &stored::load_reached(&inputs, main, pool)?)
             };
             if calls_c || !adapters::exports(&crossings).is_empty() {
                 return link_hosted_mach_object(arguments, stored::load_whole(inputs, pool)?, pool);
@@ -273,6 +274,80 @@ pub fn link_inputs(
     outcome
 }
 
+/// Whether the objects `reached` name a foreign function that `objects` declare, in any way: a call, an address in
+/// code, or one in a static, a constant or a table. In doubt it does: a program that is wrongly hosted only links
+/// more, and one that is wrongly plain is refused by [`check_plain`].
+#[unconfined]
+fn names_foreign(objects: &[Object], reached: &[Object]) -> bool {
+    let mut wanted = HashSet::new();
+    'crossings: for crossing in &adapters::crossings(objects) {
+        if !matches!(crossing.role(), Role::ThreadEnd) {
+            wanted.insert(crossing.function());
+            wanted.insert(object::foreign_id(foreign::adapter_name(crossing.name().as_str()).as_str()));
+            if let Some(symbol) = crossing.symbol() {
+                wanted.insert(object::foreign_id(symbol.as_str()));
+            }
+        }
+    }
+    'targets: for target in targets_of(reached) {
+        if target.item().is_some_and(|it| wanted.contains(&it)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// What the code and the data of `objects` name.
+#[unconfined]
+fn targets_of(objects: &[Object]) -> Vec<Symbol> {
+    let mut targets = Vec::new();
+    'objects: for object in objects {
+        'batches: for batch in object.batches() {
+            'definitions: for definition in batch.definitions() {
+                'code: for relocation in definition.contents().relocations() {
+                    targets.push(relocation.target());
+                }
+                'data: for pointer in definition.contents().pointers() {
+                    targets.push(pointer.target());
+                }
+            }
+        }
+    }
+    targets
+}
+
+/// A program that is linked without C leaves no function undefined but those that the runtime's objects, from
+/// `runtime` on, name to the system: the rows of the table of calls.
+#[unconfined]
+fn check_plain(objects: &[Object], runtime: usize) -> Result<(), String> {
+    let mut known = HashSet::new();
+    'defined: for object in objects {
+        'batches: for batch in object.batches() {
+            'definitions: for definition in batch.definitions() {
+                known.insert(definition.symbol());
+            }
+        }
+    }
+    'runtime: for (number, object) in objects.iter().enumerate() {
+        if number >= runtime {
+            'imports: for import in object.imports() {
+                if import.is_foreign() {
+                    known.insert(import.symbol());
+                }
+            }
+        }
+    }
+    'targets: for target in targets_of(objects) {
+        if matches!(target, Symbol::Function(_)) && !known.contains(&target) {
+            return Err(
+                "error: the program names a function that is neither defined nor one of macOS's calls, and it is linked without C"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A program proved with one system's calls isn't linked with the other's.
 #[unconfined]
 fn check_system_of_verdict(arguments: &Arguments<'_>) -> Result<(), String> {
@@ -298,12 +373,14 @@ fn link_mach_object(
 ) -> Result<(), String> {
     check_system_of_verdict(arguments)?;
     let (limits, config) = (arguments.limits, arguments.runtime());
+    let runtime = needed.len();
     let objects = if arguments.names_macos_calls {
         codegen::with_named_macos_runtime(needed, arguments.crate_name, limits, config, pool)
     } else {
         codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
     }
     .map_err(|error| link_error(arguments, &error))?;
+    check_plain(&objects, runtime)?;
     let file = mach_object(arguments, objects, pool)?;
     if arguments.writes_executable {
         return write_mach_executable(arguments, file, pool);
