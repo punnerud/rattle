@@ -868,8 +868,8 @@ WRONG_SYSTEM = [
     ("a spawn that leaves the mapping's start by a plain STR", "Spawning", [("0xC89FFD28,", "0xF9000128,")], "Handing"),
     ("a spawn that leaves the mapping's start where the argument is", "Spawning", [("0x91004069,", "0x91002069,")], "Handing"),
     ("a new thread that may begin without room", "../specs/Threads", [("→ HasRoom may_call child.sp", "→ HasRoom may_call parent.sp")], "Promise"),
-    ("a start that may move SP at one word more", "Moving", [("    || eqb address stack && eqb (to + 80) from\n", "    || eqb address stack && eqb (to + 80) from\n    || eqb address 0\n")], "Moving"),
-    ("a start whose sizes may move SP by 64 bytes and not 128", "Moving", [("eqb address sizes && eqb (to + 128) from", "eqb address sizes && eqb (to + 64) from")], "Moving"),
+    ("a start that may move SP at one word more", "../specs/Turning", [("    || eqb address (stack + 132) && eqb (to + 80) from\n", "    || eqb address (stack + 132) && eqb (to + 80) from\n    || eqb address 0\n")], "Moving"),
+    ("a start whose sizes may move SP by 64 bytes and not 128", "../specs/Turning", [("eqb address sizes && eqb (to + 128) from", "eqb address sizes && eqb (to + 64) from")], "Moving"),
 ]
 
 
