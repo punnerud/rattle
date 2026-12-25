@@ -35,28 +35,30 @@ pub data Answer : Type 0 where
 pub record Row : Type 0 where
   pub name : String  -- what a program calls it
   pub symbol : Name  -- what libSystem calls it, with C's underscore in front
-  -- If C declares the function with `...`, how many arguments come before that. Apple has the others on the stack.
-  pub fixed : Option ℕ
   pub answer : Answer
   pub kinds : List Kind
 
 abbrev pub close_row : Row
 close_row = record {
-  name = "close"; symbol = [ 95, 99, 108, 111, 115, 101 ]; fixed = none; answer = int_answer;
+  name = "close"; symbol = [ 95, 99, 108, 111, 115, 101 ]; answer = int_answer;
   kinds = [ narrow ];
 }
 
--- `openat(int, const char *, int, ...)`: the mode is on the stack.
+-- `__openat(int, const char *, int, int)`: libSystem's name for the call itself. `openat` takes the mode after `...`, which
+-- Apple's convention puts at SP, where no routine may write. Like `__ulock_wait` it is exported and in the SDK's
+-- `libsystem_kernel.tbd`, and no header or manual page documents it: that it is there and takes these four in registers
+-- is assumed, and `tests/rattle-mac` has to try it on each version of macOS that is supported. What it does is what
+-- `bsd/syscalls.master` says of `openat` in Apple's published kernel.
 abbrev pub openat_row : Row
 openat_row = record {
-  name = "openat"; symbol = [ 95, 111, 112, 101, 110, 97, 116 ]; fixed = some 3; answer = int_answer;
+  name = "openat"; symbol = [ 95, 95, 95, 111, 112, 101, 110, 97, 116 ]; answer = int_answer;
   kinds = [ narrow, path, narrow, narrow ];
 }
 
 -- macOS's `struct stat` has 144 bytes on arm64, where the plain name is the one with 64-bit inodes.
 abbrev pub fstat_row : Row
 fstat_row = record {
-  name = "fstat"; symbol = [ 95, 102, 115, 116, 97, 116 ]; fixed = none; answer = int_answer;
+  name = "fstat"; symbol = [ 95, 102, 115, 116, 97, 116 ]; answer = int_answer;
   kinds = [ narrow, gives 144 ];
 }
 
@@ -67,24 +69,12 @@ pub record Reading : Type 0 where
   pub sent : List Range
   pub filled : List Range
 
--- The 8 bytes at an address, little end first.
-abbrev pub stacked : (bytes : ℕ → ℕ) → (address : ℕ) → ℕ
-stacked bytes a =
-    bytes a % 256 + 256 * (bytes (a + 1) % 256 + 256 * (bytes (a + 2) % 256 + 256 * (bytes (a + 3) % 256
-      + 256 * (bytes (a + 4) % 256 + 256 * (bytes (a + 5) % 256 + 256 * (bytes (a + 6) % 256
-      + 256 * (bytes (a + 7) % 256)))))))
-
 -- A string's size with its zero, if it has one in the first `room` bytes.
 abbrev pub string_size : (room address : ℕ) → (bytes : ℕ → ℕ) → Option ℕ
 string_size zero _ _ = none
 string_size (suc room) a bytes =
     cond (eqb (bytes a % 256) 0) (some 1) (
       elim (string_size room (a + 1) bytes) [ some size ↦ some (suc size) | none ↦ none ])
-
--- Argument `index`, where Apple's convention puts it.
-abbrev pub word_of : (fixed : Option ℕ) → (x : ℕ → ℕ) → (sp : ℕ) → (bytes : ℕ → ℕ) → (index : ℕ) → ℕ
-word_of none x _ _ index = x index
-word_of (some count) x sp bytes index = cond (ltb index count) (x index) (stacked bytes (sp + 8 * 0))
 
 abbrev pub read_one : Kind → (word : ℕ) → (bytes : ℕ → ℕ) → Reading → Option Reading
 read_one narrow word _ it = some (record it { arguments = it.arguments ++ [ word % 2 ^ 32 ] })
@@ -104,25 +94,24 @@ read_all (kind ∷ kinds) index word bytes it =
       | none ↦ none
     ]
 
--- The arguments on the stack are bytes that are sent and not shown, since what is found depends on them.
-abbrev pub start_of : (fixed : Option ℕ) → (sp : ℕ) → Reading
-start_of none _ = record { arguments = []; unshown = 0; sent = []; filled = [] }
-start_of (some _) sp = record { arguments = []; unshown = 1; sent = [ range sp 8 ]; filled = [] }
+abbrev pub nothing_read : Reading
+nothing_read = record { arguments = []; unshown = 0; sent = []; filled = [] }
 
 abbrev pub transfer_of : Row → Reading → Transfer
 transfer_of row it = record {
   name = row.name; arguments = it.arguments; sent = it.sent; unshown = it.unshown; filled = it.filled; lent = none;
 }
 
-abbrev pub find_row : Row → (x : ℕ → ℕ) → (sp : ℕ) → (bytes : ℕ → ℕ) → Option Transfer
-find_row row x sp bytes =
-    elim (read_all row.kinds 0 (word_of row.fixed x sp bytes) bytes (start_of row.fixed sp)) [
+-- Argument `index` is in X`index`: no row has a function with `...`.
+abbrev pub find_row : Row → (x : ℕ → ℕ) → (bytes : ℕ → ℕ) → Option Transfer
+find_row row x bytes =
+    elim (read_all row.kinds 0 x bytes nothing_read) [
       | some it ↦ some (transfer_of row it)
       | none ↦ none
     ]
 
-abbrev pub row_service : Row → (x : ℕ → ℕ) → (sp : ℕ) → Service
-row_service row x sp = finds_transfer (find_row row x sp)
+abbrev pub row_service : Row → (x : ℕ → ℕ) → Service
+row_service row x = finds_transfer (find_row row x)
 
 -- X0 once the function has returned. An `int`'s upper half is the function's to choose.
 abbrev pub Answered : Answer → (result : ℤ) → (word : ℕ) → Type 0
