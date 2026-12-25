@@ -26,10 +26,8 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 | `backend` | that the stages put together, from a program's MIR to its executable, give an executable of that program. Its statement is about an x86-64 process on Linux |
 | `rewrite_theory` | the step from the optimizer's runs to that executable |
 | `specializing` | that Quick's build of a proved program (specialize, compile, link) meets its contract |
-| `lanes` | that compiling on several threads gives what one thread gives |
 | `beside`, `assembled` | what a program with code from outside MIR, such as an `asm fn`, does |
 | `objects` | only that its functions meet their contracts. It serves builds with no verdict, and the original says that no theorem covers the code it writes |
-| `o3_worker` | that a thread's tables for O3 are set up as O3 needs them |
 
 ## Commands
 

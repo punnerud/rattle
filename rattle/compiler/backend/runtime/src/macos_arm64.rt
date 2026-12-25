@@ -27,8 +27,14 @@
 //! encoder writes. None says what a routine does: the
 //! model runs x86-64 code only.
 
-ghost { from Rattle.runtime.specs.Made use HasMacCalls, HasMacReport, HasOnlyWords, IsMacRuntime, IsOfWords, IsStart };
+ghost {
+    from Rattle.runtime.specs.Made use
+        HasMacCalls, HasMacReport, HasNamedCalls, HasOnlyWords, IsMacRuntime, IsOfWords, IsStart, foreign_room,
+        named_triple
+};
+ghost { from Rattle.runtime.specs.NamedRows use named_rows };
 ghost { use Rattle.runtime.specs.Darwin as parts };
+ghost { use Rattle.runtime.specs.Syscalls as made_calls };
 ghost { from Rattle.runtime.specs.Object use routine_for, wanted_by };
 ghost { from Rattle.runtime.specs.Routines use AreFew };
 ghost { from Rattle.runtime.specs.Words use IsWhole, view };
@@ -37,15 +43,19 @@ ghost { from RattleLemmas.Text use codes };
 ghost { from Rattle.runtime_words.specs.Words use AreWords };
 ghost { from RattleLemmas.Quantifiers use All };
 ghost { from RattleLinux.SystemCalls use allowed };
-ghost { from Rattle.runtime.types use Foreign };
+ghost { use Rattle.runtime.types };
+ghost { from Rattle.runtime.types use DropLocals, Foreign };
 ghost { from std.List use map };
+ghost { from std.Option use some };
 
 mod begin;
+mod named;
 mod pushed;
 mod routines;
 mod spawn;
 mod start;
 pub mod stubs;
+mod syscalls;
 mod words;
 
 use crate::{Calls, Fills, RuntimeConfig};
@@ -121,6 +131,90 @@ pub fn object(
     Object::new(definitions, imports(main, fills, reports))
 }
 
+/// The same object for a program of the macOS system: the functions it calls have macOS's meanings, not Linux's, and
+/// each is a routine that calls libSystem by name (`syscalls::by_name`, with the list in `named.rt`). No theorem covers
+/// such an object yet, and only code whose calls push has these routines: with another encoder the link finds none of
+/// them, and fails.
+pub fn named_object(
+    main: Declaration,
+    calls: &Calls,
+    fills: &Fills,
+    defaults: RuntimeConfig,
+    reserve: u32,
+) -> Object
+    requires { AreFew fills.now.ids fills.now.holes }
+    ensures {
+        types.macos_arm64-PUSHES ≡ true
+        → HasNamedCalls (wanted_by calls.now) main.symbol (map named_triple named_rows) result.definitions
+    }
+{
+    let tables = crate::table_bytes(defaults.table_space());
+    let at = main.symbol();
+    let start = start_code(at, fills, defaults.stack_size(), tables, reserve);
+
+    let mut definitions = vec![
+        crate::routine(Runtime::Start, "_start", start),
+        routine(Runtime::Overflow, "_overflow", &routines::overflow(), at),
+        routine(Runtime::MapPages, "_map_pages", &map_pages(), at),
+        routine(Runtime::UnmapPages, "_unmap_pages", &unmap_pages(), at),
+        routine(Runtime::Spawn, "_spawn", &spawn_code(reserve), at),
+        routine(Runtime::Wait, "_wait", &wait(), at),
+        routine(Runtime::Wake, "_wake", &wake(), at),
+        crate::routine(Runtime::IgnoreAction, "_ignore_action", crate::ignore_action()),
+        routine(Runtime::Panic, "_panic", &routines::panic(), at),
+        routine(Runtime::RemapPages, "_remap_pages", &remap_pages(), at),
+        crate::inputs::bounds(),
+        crate::settings(tables),
+    ];
+    definitions.append(&mut report_if_wanted(calls, at));
+    let mut imports = imports(main, fills, calls.has(ItemId::root("report")));
+    if PUSHES {
+        definitions.append(&mut named_calls(named::CALLS, calls, at));
+        named_imports(&mut imports, calls);
+    }
+    Object::new(definitions, imports)
+}
+
+fn named_calls(
+    calls: &[(&'static str, &'static str, syscalls::Answer)],
+    wanted: &Calls,
+    main: Symbol,
+) -> Vec<Definition>
+    requires { map (λ call. (call.0.now, call.1.now, call.2)) calls.now ≡ map named_triple named_rows }
+    ensures {
+        HasNamedCalls (wanted_by wanted.now) main (map named_triple named_rows) result × All HasOnlyWords result
+    }
+{
+    let mut definitions = Vec::new();
+    for call in calls {
+        if wanted.has(ItemId::root(call.0)) {
+            let symbol = Runtime::SystemCall(ItemId::root(call.0));
+            definitions.push(routine(symbol, call.0, &syscalls::by_name(call.1, call.2), main));
+        }
+    }
+    definitions
+}
+
+/// The functions of libSystem that those routines call, each once.
+fn named_imports(all: &mut Vec<Declaration>, wanted: &Calls) {
+    all.push(Declaration::foreign(syscalls::ERRNO));
+    all.push(Declaration::foreign(syscalls::ATOMIC_ADD));
+    // `imports` has declared the functions that the start and the runtime's own routines call.
+    let mut seen: Vec<&'static str> = Vec::new();
+    for name in pushed::LIBRARY {
+        seen.push(name);
+    }
+    for name in begin::IMPORTS {
+        seen.push(name);
+    }
+    for call in named::CALLS {
+        if wanted.has(ItemId::root(call.0)) && !seen.contains(&call.1) {
+            seen.push(call.1);
+            all.push(Declaration::foreign(call.1));
+        }
+    }
+}
+
 fn report_if_wanted(wanted: &Calls, main: Symbol) -> Vec<Definition>
     ensures { HasMacReport (wanted_by wanted.now) main result × All HasOnlyWords result }
 {
@@ -128,7 +222,7 @@ fn report_if_wanted(wanted: &Calls, main: Symbol) -> Vec<Definition>
     if !wanted.has(id) {
         return Vec::new();
     }
-    vec![routine(Runtime::SystemCall(id), "report", &calling(routines::REPORT), main)]
+    vec![routine(Runtime::SystemCall(id), "report", &reporting(), main)]
 }
 
 fn system_calls(calls: &[(&str, u16, u8)], wanted: &Calls, main: Symbol) -> Vec<Definition>
@@ -184,6 +278,22 @@ fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u32
 /// (see [`ForeignRoutines`]), and those that differ. Each spawned thread has `foreign` bytes for C.
 pub fn foreign_routines(reserve: u32, foreign: u64, main: Symbol) -> ForeignRoutines
     ensures { result.reserve ≤ reserve + 256 }
+    ensures has_room { result.reserve ≡ parts.reserved reserve }
+    ensures calls { result.call_c ≡ code_in (parts.call_c (parts.reserved reserve)) main }
+    ensures calls_in_registers { result.call_c_in_registers ≡ code_in (parts.call_c_in_registers (parts.reserved reserve)) main }
+    ensures enters {
+        result.enter
+        ≡ code_in (parts.enter (parts.of_hosted (codes "_lend")) (parts.of_hosted (codes "_take_back"))) main
+    }
+    ensures spawns {
+        result.spawn
+        ≡ code_in (
+            parts.pushed_spawn (parts.c_function (codes "rattle_darwin_spawn_beside")) (parts.reserved reserve)
+              (foreign_room foreign) (some (parts.of_hosted (codes "_run_thread")))
+          ) main
+    }
+    ensures ends_thread { result.end_thread ≡ code_in (parts.from_c (parts.of_hosted (codes "_end_thread_here"))) main }
+    ensures drops { result.call_drop_locals ≡ code_in (parts.calling_pushed DropLocals) main }
     ensures are_words {
         AreWords result.call_c.bytes × AreWords result.call_c_in_registers.bytes × AreWords result.enter.bytes × AreWords result.spawn.bytes
         × AreWords result.end_thread.bytes × AreWords result.call_drop_locals.bytes
@@ -251,7 +361,8 @@ pub use pushed::SPAWN;
 
 /// A routine that calls this C function with up to six words and gives its answer, if `PUSHES`.
 pub fn calling_c(name: &'static str, main: Symbol) -> Code
-    ensures { AreWords result.bytes }
+    ensures { result ≡ code_in (parts.calling_pushed (Foreign name)) main }
+    ensures are_words { AreWords result.bytes }
 {
     code_of(&pushed::calling(name), main)
 }
@@ -263,6 +374,12 @@ fn calling(name: &'static str) -> Words
     ensures { IsWhole result × (view result ≡ parts.calling_pushed (Foreign name)) }
 {
     if PUSHES { pushed::calling(name) } else { routines::calling(name) }
+}
+
+fn reporting() -> Words
+    ensures { IsWhole result × (view result ≡ made_calls.report) }
+{
+    if PUSHES { syscalls::report() } else { routines::calling(routines::REPORT) }
 }
 
 fn system_call(number: u16, narrow: u8) -> Words
@@ -326,14 +443,14 @@ fn imports(main: Declaration, fills: &Fills, reports: bool) -> Vec<Declaration> 
     all.push(main);
     if PUSHES {
         all.push(Declaration::foreign(routines::LINUX_CALL));
-        if reports {
-            all.push(Declaration::foreign(routines::REPORT));
-        }
         for name in pushed::LIBRARY {
             all.push(Declaration::foreign(name));
         }
         for name in begin::IMPORTS {
             all.push(Declaration::foreign(name));
+        }
+        if reports {
+            all.push(Declaration::foreign(syscalls::REPORT_CALL));
         }
     } else {
         for name in routines::FOREIGN {

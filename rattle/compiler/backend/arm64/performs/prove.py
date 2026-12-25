@@ -50,7 +50,7 @@ x64_convention {O}x86/convention core x64 goal_lemmas std
 x64_machine {O}x86/target core equation ids wide_low low_func low_pairs support alloc_theory x64_convention wide_x64_low x64 machine x64_support goal_lemmas std_lemmas std
 x64_layout {O}x86/layout core ids ids_func wide_low low_func refusal block_order wide_run support abi_theory x64_asm wide_x64_low x64_machine x64_layout_theory parts x64_encode x64 machine x64_support goal_lemmas std_lemmas std
 hooks {B}hooks core goal_lemmas std
-o3_emit {O}emit core arm64_performs x64_refinement o3_graph o3_interface o3_bytes o3_emission ids image wide_low low_func refusal wide_run support image_theory abi_theory x64_asm x64_assemble x64_layout wide_x64_low x64_machine x64_assemble_theory x64_layout_theory hooks object x64 machine base stack goal_lemmas std
+o3_emit {O}emit core arm64_leaving arm64_performs x64_refinement o3_graph o3_interface o3_bytes o3_emission ids image wide_low low_func refusal wide_run support image_theory abi_theory x64_asm x64_assemble x64_layout wide_x64_low x64_machine x64_assemble_theory x64_layout_theory hooks object x64 machine base stack goal_lemmas std
 o3_refinement {B}codegen/common/refinement core layout recipes x64_refinement x64_backend o3_graph o3_interface mid wide_run object assembler machine mir std
 o3_tracking {B}codegen/common/tracking core layout x64_refinement o3_interface mid wide_run object assembler machine mir std
 o3_rules {B}codegen/common/rules core layout x64_refinement x64_backend o3_graph o3_interface o3_refinement o3_tracking mid wide_run object assembler assembler_theory machine mir std
@@ -104,6 +104,8 @@ o3_passes {O}passes core o3_graph assumed equation_func ids wide_low mid mid_fun
 o3_pipeline {O}pipeline core o3_graph o3_given o3_emit o3_passes x64_layout x64_select_theory object goal_lemmas std
 fallback {B}fallback core base goal_lemmas std
 o3 {B}codegen/optimizing core layout x64_backend o3_graph o3_interface o3_refinement o3_emit refusal to_mid simplify o3_pipeline fallback object assembler base goal_lemmas limits mir std
+profile {B}profile core base goal_lemmas std
+o3_worker {O}worker core layout x64_backend o3_graph o3_interface o3_emit equation_func ids wide_low mid refusal register_alloc simplify tails o3_passes o3_pipeline x64_double x64_layout wide_x64_low x64_select o3 fallback profile x64 base goal_lemmas mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -111,6 +113,8 @@ GOALS = ("arm64_performs", "o3_bytes", "o3_emission", "o3_emit")
 # What stands on them, up to the whole of O3. A wrong word is refused in the goals, so a variant is tried against TOP only if it
 # changes TOP's own code.
 TOP = "o3"
+# What a build runs O3 through. It has no words of its own, so no variant is tried against it.
+WORKER = "o3_worker"
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what the linked words do, what an assembled function does, that it
 # does what the function of Low does, and that steps which match make a right function. `assembler_theory`, `o3_tracking`,
@@ -999,15 +1003,8 @@ WRONG = [
         *[(CHANGED_LEMMA, f"changed_with_is_sound true _ _ _ (Imm.{i} _) = refused",
            f"changed_with_is_sound true op writes place (Imm.{i} number) = with_memory true op writes (Imm.{i} number) refl place") for i in ("I16", "I8")]],
      None, "arm64_performs contracts"),
-    ("a shift of memory shifts X16", CHANGED, [
-        (CHANGED, "(shift_word wide op 17 (count", "(shift_word wide op 16 (count"),
-        *[(CHANGED_LEMMA, old, new) for old, new in (
-            ("wide 17 n m from", "wide 16 n m from"), ("is_extract 17", "is_extract 16"), ("aside 17 made", "aside 16 made"),
-            ("extract_fits 17 n", "extract_fits 16 n"), ("wide 17 17 31", "wide 16 16 31"), ("wide 17 31 17", "wide 16 31 16"),
-            ("count 17 31 _ fields", "count 16 31 _ fields"), ("count 31 17 _ fields", "count 31 16 _ fields"),
-            ("one_fits wide 17 31", "one_fits wide 16 31"), ("one_fits wide 31 17", "one_fits wide 31 16"))]], None, "arm64_performs contracts"),
+    ("a shift of memory shifts X16", CHANGED_CODE, "quiet(wide, op, 17, by) };", "quiet(wide, op, 16, by) };", "arm64_performs theorem"),
     ("the encoder stores to the constant's address", CHANGED_CODE, "(false, _) | (_, 0) =>", "(false, _) | (_, 0) | (_, 1) =>", "arm64_performs theorem"),
-    ("the encoder shifts memory where a flag is read later", CHANGED_CODE, "if sets || by == 0 ||", "if by == 0 ||", "arm64_performs theorem"),
     ("with VEX a comparison keeps the flags", WORDS_FOR, "origin sets (Inst.Op _ op) f = operation_origin sets op f", "origin sets (Inst.Op _ op) f = Origin.kept", "arm64_performs contracts"),
     ("with VEX the general registers may hold anything", A + "performs/lemmas/Coded.antt", "Shows host (set_high core high) pc cpu", "Shows host (record core { gpr = high }) pc cpu", "arm64_performs contracts"),
     ("a count keeps the flags", BITS, "after_bits sets BitsOp.Lzcnt f = cond sets (after_integers f) Origin.lost", "after_bits sets BitsOp.Lzcnt f = Origin.kept", "arm64_performs contracts"),
@@ -1238,7 +1235,8 @@ WRONG = [
     ("an address counts from the word after its line", SYMBOLS, [
         ("compiler/backend/arm64/performs/specs/Symbols.antt", "address_words r = next_word 5", "address_words r = next_word 6"),
         ("compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt", "cpu here 20 3 r distance target (next_word 5) 0x98000071 given is_next_word.1",
-         "cpu here 24 3 r distance target (next_word 6) 0x98000071 given is_far_word")], None, "o3_bytes contracts"),
+         "cpu here 24 3 r distance target (next_word 6) 0x98000071 given is_next_word.2"),
+        ("compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt", "(pc + size < 2 ^ 47)", "(pc + size < 2 ^ 48)")], None, "o3_bytes contracts"),
     ("a branch to a symbol skips one word less", SYMBOLS, [
         ("compiler/backend/arm64/performs/specs/Symbols.antt", "(0x54000000 + 6 * 2 ^ 5", "(0x54000000 + 5 * 2 ^ 5"),
         ("compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt", "(opposite_code c) 6) first (is_branch 6 _",
@@ -1660,6 +1658,23 @@ WRONG = [
         (PACKED_WORDS, "decode (0x6F7A0411 + n * 32) ≡ some (richer (Richer.shift_right 3 6 17 n))", "decode (0x6F790411 + n * 32) ≡ some (richer (Richer.shift_right 3 7 17 n))"),
         (SHIFTING, "Richer.shift_right 3 6 17 b", "Richer.shift_right 3 7 17 b")], None, "arm64_performs contracts"),
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
+    ("code that may write X18 to X29 is handed out all the same", PASS, "if !leaving::are_low(lines, &ends, &bytes) {", "if !leaving::are_low(lines, &ends, &bytes) && bytes.is_empty() {", "o3_emit theorem"),
+    ("the first line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are && (its_own || position == 0);", "o3_emit theorem"),
+    ("a line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are || its_own;", "o3_emit theorem"),
+    ("no line's words are looked at for X18 to X29", O + "emit/src/encode/leaving.rt", "are_low(&bytes[start..end])", "are_low(&bytes[start..start])", "o3_emit theorem"),
+    ("CF is claimed after the lowest bit is cleared", A + "performs/src/flags.rt", [
+        (A + "performs/src/flags.rt", "BitsOp::Blsi | BitsOp::Blsr, .. } => set_if(sets, Flags { cf: false, ..INTEGERS }),", "BitsOp::Blsi | BitsOp::Blsr, .. } => set_if(sets, INTEGERS),"),
+        (form("Bits"), "after_lowest Flag.cf = Origin.lost", "after_lowest Flag.cf = Origin.set")], None, "arm64_performs contracts"),
+    ("the lowest bit is cleared and the result isn't tested", A + "performs/src/bits.rt",
+        "three(0xD1000400 + n * 32 + 16, registers(and, d, n, 16), zero_test(wide, d))", "two(0xD1000400 + n * 32 + 16, registers(and, d, n, 16))", "arm64_performs theorem"),
+    ("the lowest bit is taken alone and the source is tested", A + "performs/src/bits.rt",
+        "registers(and, d, n, 16), zero_test(wide, d)),\n            BitsOp::Blsr", "registers(and, d, n, 16), zero_test(wide, n)),\n            BitsOp::Blsr", "arm64_performs theorem"),
+    ("a shift in memory isn't tested where its flags are read", A + "performs/src/changed.rt",
+        "if sets { tested(wide, op, 17, by) } else { quiet(wide, op, 17, by) }", "quiet(wide, op, 17, by)", "arm64_performs theorem"),
+    ("CF is claimed after a shift in memory", A + "performs/src/flags.rt", [
+        (A + "performs/src/flags.rt", "set_if(sets, Flags { zf: true, sf: true, ..NONE }),", "set_if(sets, Flags { cf: true, zf: true, sf: true, ..NONE }),"),
+        (form("Shifts"), "after_result Flag.zf = Origin.set", "after_result Flag.cf = Origin.set\nafter_result Flag.zf = Origin.set")], None,
+        "arm64_performs contracts"),
 ]
 
 # Mistakes that these theorems don't catch, since they are about one thread. None is known now: a compare-exchange without its barrier
@@ -1765,8 +1780,8 @@ def asked(may_choose=False):
 
 
 def crates_needed():
-    """The goals, TOP and the crates below them, in the order that they are proved."""
-    return list(dict.fromkeys(c for g in (*GOALS, TOP) for c in below(g) + [g]))
+    """The goals, TOP, WORKER and the crates below them, in the order that they are proved."""
+    return list(dict.fromkeys(c for g in (*GOALS, TOP, WORKER) for c in below(g) + [g]))
 
 
 def theorems_needed():

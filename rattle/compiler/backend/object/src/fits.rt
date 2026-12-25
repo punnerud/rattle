@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Finds a relocation that doesn't find an instruction of its kind where it is to be filled in.
+//!
+//! A linker asks before it fills anything in, so that it never changes bits of an instruction that the
+//! relocation isn't about.
+
+ghost { from Rattle.object.specs.Code use width };
+ghost {
+  from Rattle.object.specs.Fits use
+    AllFit, fits as fits_word, is_access_word, is_add_word, is_branch_word, is_conditional_word, is_move_word,
+    is_page_word
+};
+
+use crate::relocation::read;
+use crate::{Code, Field};
+
+/// Where the first relocation is that doesn't find a word of its kind.
+pub fn misfit(code: &Code) -> Option<u32>
+    ensures { result ≡ None → AllFit code.now.relocations code.now.bytes }
+{
+    let bytes = code.bytes();
+    for relocation in code.relocations() {
+        if !fits(relocation.field(), bytes, relocation.offset() as usize) {
+            return Some(relocation.offset());
+        }
+    }
+    None
+}
+
+fn fits(field: Field, bytes: &[u8], offset: usize) -> bool
+    requires { offset + width field ≤ length bytes.now }
+    ensures { result ≡ fits_word field offset bytes.now }
+{
+    match field {
+        Field::Branch26 | Field::Branch26OrStub(_) => {
+            offset % 4 == 0 && is_branch(read(bytes, offset))
+        }
+        Field::Cond19 | Field::Cond19OrStub(_) => {
+            offset % 4 == 0 && is_conditional(read(bytes, offset))
+        }
+        Field::AdrpAdd => {
+            offset % 4 == 0 && is_page(read(bytes, offset)) && is_add(read(bytes, offset + 4))
+        }
+        Field::AdrpLdr => {
+            offset % 4 == 0 && is_page(read(bytes, offset)) && is_access(read(bytes, offset + 4))
+        }
+        Field::MovWide => {
+            offset % 4 == 0
+                && is_move(read(bytes, offset))
+                && is_move(read(bytes, offset + 4))
+                && is_move(read(bytes, offset + 8))
+                && is_move(read(bytes, offset + 12))
+        }
+        _ => true,
+    }
+}
+
+fn is_branch(word: u32) -> bool
+    ensures { result ≡ is_branch_word word }
+{
+    word / 0x400_0000 % 32 == 5
+}
+
+fn is_conditional(word: u32) -> bool
+    ensures { result ≡ is_conditional_word word }
+{
+    word / 0x100_0000 % 256 == 0x54
+        || word / 0x200_0000 % 64 == 26
+        || word / 0x800_0000 % 8 == 3 && word / 0x100_0000 % 4 == 0
+}
+
+fn is_page(word: u32) -> bool
+    ensures { result ≡ is_page_word word }
+{
+    word / 0x8000_0000 % 2 == 1 && word / 0x100_0000 % 32 == 16
+}
+
+fn is_add(word: u32) -> bool
+    ensures { result ≡ is_add_word word }
+{
+    word / 0x40_0000 % 1024 == 0x244
+}
+
+fn is_access(word: u32) -> bool
+    ensures { result ≡ is_access_word word }
+{
+    word / 0x800_0000 % 8 == 7 && word / 0x100_0000 % 4 == 1
+}
+
+fn is_move(word: u32) -> bool
+    ensures { result ≡ is_move_word word }
+{
+    word / 0x80_0000 % 64 == 37 && word / 0x4000_0000 % 4 == 3
+}

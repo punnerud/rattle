@@ -1,0 +1,106 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A process that follows a program also follows the program that it came from by a pass over MIR, if the pass allows
+-- no more behaviors and needs no more of the kernel.
+--
+-- What is carried back is `MayFollowSource`. It differs from `FollowsSource` in one field: that a state is shown by
+-- some run of the older program is only known to be so, without saying which run, as a pass's theorem only knows
+-- that the run exists. The theorem about a process reads that field this way already.
+
+from Prim.Native.Nat use ℕ
+from RattleBehavior.Behavior use Behavior, HangingCalls, Snapshot
+from RattleFunction.Processor use Processor
+from RattleInstances.Behavior use Allows, Explains, IsSafe, Source
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use Service
+from RattleThreads.Machine use
+    Host, Label, Process, Task, abandoned, absent, answered, asking, asleep, copying, entered,
+    executing, holding, in_kernel, ready, withdrawn, working
+from RattleThreads.Needs use IsNeeded
+from RattleThreads.Proofs.Endless.Extend use goes_on
+from RattleThreads.Runs use AsksOnly, FairRun, FollowsSource, IsShown, IsSound, LooksLike, ProcessSteps
+from std.Bool use true
+from std.List use List
+from std.Logic use ∥∥₁_elim, ∥∥₁_map, ∥∥₁_prop
+from std.Option use none
+from std.Path use subst, ◌≡◌
+
+abbrev pub MayBeShown : Source → Snapshot → Type 0
+MayBeShown source seen = ∥ IsShown source seen ∥₁
+
+mod _ {processor : Processor} (host : Host processor) where
+  pub record MayFollowSource (source : Source) (first : Process processor) : Type 0 where
+    pub is_sound : (labels : List Label) (now : Process processor)
+        → ProcessSteps host first labels now
+        → now.ended ≡ none
+        → (id : ThreadId) → IsSound host now id
+    pub is_needed : (labels : List Label) (now : Process processor)
+        → ProcessSteps host first labels now
+        → now.ended ≡ none
+        → (id : ThreadId) → AsksOnly (IsNeeded source) (now.tasks id)
+    pub may_be_shown : (labels : List Label) (now : Process processor)
+        → ProcessSteps host first labels now
+        → (seen : Snapshot) → LooksLike now seen
+        → MayBeShown source seen
+    pub is_allowed : (may_hang : HangingCalls) (run : FairRun host may_hang) (behavior : Behavior)
+        → run.state 0 ≡ first
+        → ((time : ℕ) → LooksLike (run.state time) (behavior time))
+        → Allows source may_hang behavior
+
+  pub follows_may_follow : (source : Source) (first : Process processor)
+      → FollowsSource host source first
+      → MayFollowSource source first
+  follows_may_follow source first it = record {
+    is_sound = it.is_sound;
+    is_needed = it.is_needed;
+    may_be_shown = λ labels now steps seen looks. ∣ it.is_explained labels now steps seen looks ∣₁;
+    is_allowed = it.is_allowed;
+  }
+
+  -- What a run of `new` shows, a run of `old` shows: go on fairly from where it is seen.
+  shown_by_old : (new old : Source) (seen : Snapshot)
+      → IsSafe new
+      → ((may_hang : HangingCalls) (behavior : Behavior)
+          → Allows new may_hang behavior → Allows old may_hang behavior)
+      → MayBeShown new seen
+      → MayBeShown old seen
+  shown_by_old new old seen safe allows shown =
+      ∥∥₁_elim shown ∥∥₁_prop λ (run, time, starts, explains).
+        let (behavior, why, same) =
+          goes_on {source = new} safe (λ _ _. true) run time seen starts explains in
+        ∥∥₁_map (allows (λ _ _. true) behavior ∣ why ∣₁) λ it.
+          (it.run, it.clock 0, it.starts,
+            subst (Explains old it.run (it.clock 0)) same (it.explains 0))
+
+  pub follows_older : (new old : Source) (first : Process processor)
+      → IsSafe new
+      → ((may_hang : HangingCalls) (behavior : Behavior)
+          → Allows new may_hang behavior → Allows old may_hang behavior)
+      → ((service : Service) → IsNeeded new service → IsNeeded old service)
+      → MayFollowSource new first
+      → MayFollowSource old first
+  follows_older new old first safe allows needs it = record {
+    is_sound = it.is_sound;
+    is_needed = λ labels now steps goes_on_still id.
+        asks_no_more (now.tasks id) (it.is_needed labels now steps goes_on_still id);
+    may_be_shown = λ labels now steps seen looks.
+        shown_by_old new old seen safe allows (it.may_be_shown labels now steps seen looks);
+    is_allowed = λ may_hang run behavior starts looks.
+        allows may_hang behavior (it.is_allowed may_hang run behavior starts looks);
+  }
+    where
+      asks_no_more : (task : Task processor)
+          → AsksOnly (IsNeeded new) task → AsksOnly (IsNeeded old) task
+      asks_no_more (in_kernel _ service entered) asked = needs service asked
+      asks_no_more (in_kernel _ _ (asking _)) asked = asked
+      asks_no_more (in_kernel _ _ (asleep _)) asked = asked
+      asks_no_more (in_kernel _ _ (answered _)) asked = asked
+      asks_no_more (in_kernel _ _ working) asked = asked
+      asks_no_more (in_kernel _ _ (holding _)) asked = asked
+      asks_no_more (in_kernel _ _ (copying _ _)) asked = asked
+      asks_no_more (in_kernel _ _ abandoned) asked = asked
+      asks_no_more (in_kernel _ _ withdrawn) asked = asked
+      asks_no_more (ready _) asked = asked
+      asks_no_more (executing _ _) asked = asked
+      asks_no_more absent asked = asked

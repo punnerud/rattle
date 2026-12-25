@@ -139,6 +139,14 @@ is_all (updates _ _) _ _ _ _ it = inl (rw it refl)
 is_all (remakes _ _) _ _ _ _ it = inl (rw it refl)
 is_all (stores _ _ _) _ new _ _ it = inr (new, rw it refl)
 
+-- What isn't loaded at a byte that is touched is stored there.
+pub put_if_not_loaded : (d : Does) (new old : ℕ) → does_load d ≡ false → (d ≡ quiet → ⊥) → (n : ℕ) × (puts d true new old ≡ some n)
+put_if_not_loaded quiet _ _ _ not_quiet = absurd (not_quiet refl)
+put_if_not_loaded (stores _ _ _) new _ _ _ = (new, refl)
+put_if_not_loaded (loads _ _ _) _ _ wrong _ = grind only wrong
+put_if_not_loaded (updates _ _) _ _ wrong _ = grind only wrong
+put_if_not_loaded (remakes _ _) _ _ wrong _ = grind only wrong
+
 pub shaped : (d : Does) (covered : ℕ → Bool) (new old : ℕ → ℕ)
     → ((a : ℕ) → does_load d && covered a ≡ false)
       ⊎ ((a n : ℕ) → puts d (covered a) (new a) (old a) ≡ some n → (does_load d && covered a ≡ true) × (does_order d ≡ true))
@@ -465,6 +473,68 @@ mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) 
     shape = λ t j now.
         shaped (does_at t j now) (covered t j (does_at t j now)) (steps.leaves (at_slot t j now) (own t j (does_at t j now) now)) (own t j (does_at t j now) now);
   }
+
+  -- It depends only on what was loaded before: what is at a slot that loads nothing there, nothing looks at.
+  pub same_state_loaded : (thread step : ℕ) (one other : History)
+      → ((slot address : ℕ) → slot < parts.first thread step → code.reads thread slot one address ≡ true
+        → one slot address ≡ other slot address)
+      → state thread step one ≡ state thread step other
+  same_state_loaded thread zero one other _ = state_first thread one ∙ sym (state_first thread other)
+  same_state_loaded thread (suc step) one other agree =
+      let before = same_state_loaded thread step one other
+            (λ slot a low it. agree slot a (omega only (low, parts.rises thread step)) it) in
+      let found_same : finds thread step (state thread step one) one ≡ finds thread step (state thread step one) other =
+        fun_ext (λ address.
+          alike_found thread (parts.first thread step) (parts.first thread (suc step) - parts.first thread step)
+            (steps.does (state thread step one)) one other address (λ piece low high it.
+              let under : piece < parts.first thread (suc step) = omega only (low, high, parts.rises thread step) in
+              let number : parts.number thread piece ≡ step = parts.is_in thread step piece low under in
+              agree piece address under
+                (ap (λ n. does_load (steps.does (state thread n one))
+                    && covered thread piece (steps.does (state thread n one)) address) number ∙ it))) in
+      state_next thread step one
+      ∙ ap (λ s. steps.next s (finds thread step s one)) refl
+      ∙ ap (steps.next (state thread step one)) found_same
+      ∙ ap (λ s. steps.next s (finds thread step s other)) before
+      ∙ sym (state_next thread step other)
+
+  -- So all that a turn does is the same, if what its thread loaded up to it is.
+  pub code_same_loaded : (thread slot : ℕ) (one other : History)
+      → ((i address : ℕ) → i ≤ slot → code.reads thread i one address ≡ true → one i address ≡ other i address)
+      → (code.is_atomic thread slot one ≡ code.is_atomic thread slot other)
+        × (code.only_loads thread slot one ≡ code.only_loads thread slot other)
+        × ((a : ℕ) → code.reads thread slot one a ≡ code.reads thread slot other a)
+        × ((a : ℕ) → code.covers thread slot one a ≡ code.covers thread slot other a)
+        × ((a : ℕ) → code.writes thread slot one a ≡ code.writes thread slot other a)
+        × (code.is_fenced thread slot one ≡ code.is_fenced thread slot other)
+        × (code.can thread slot one ≡ code.can thread slot other)
+  code_same_loaded thread slot one other agree =
+      let states : (n : ℕ) → n ≤ parts.number thread slot → state thread n one ≡ state thread n other = λ n low.
+        same_state_loaded thread n one other (λ i a under it.
+          agree i a (omega only (under, low, first_rises parts thread n (parts.number thread slot) low, parts.is_begun thread slot)) it) in
+      let here : at_slot thread slot one ≡ at_slot thread slot other = states (parts.number thread slot) omega in
+      let does_here : does_at thread slot one ≡ does_at thread slot other = ap steps.does here in
+      let mine : own thread slot (does_at thread slot other) one ≡ own thread slot (does_at thread slot other) other =
+        fun_ext (λ a. alike_found thread slot 1 (does_at thread slot other) one other a (λ piece low high it.
+          let same : piece ≡ slot = omega only (low, high) in
+          let moved : does_load (does_at thread slot one) && covered thread slot (does_at thread slot one) a ≡ true =
+            ap (λ d. does_load d && covered thread slot d a) does_here ∙ ap (λ i. does_load (does_at thread slot other) && covered thread i (does_at thread slot other) a) (sym same) ∙ it in
+          let read = agree slot a omega moved in
+          subst (λ i. one i a ≡ other i a) (sym same) read)) in
+      let written_same : (a : ℕ) → code.writes thread slot one a ≡ code.writes thread slot other a = λ a.
+        ap (λ s. written thread slot s one a) here
+        ∙ ap (λ (now : (address : ℕ) → ℕ).
+            puts (does_at thread slot other) (covered thread slot (does_at thread slot other) a) (steps.leaves (at_slot thread slot other) now a) (now a))
+          mine in
+      (ap (λ s. does_order (steps.does s)) here,
+       ap (λ s. is_acquire_load (steps.does s)) here,
+       λ a. ap (λ s. does_load (steps.does s) && covered thread slot (steps.does s) a) here,
+       λ a. ap (λ s. covered thread slot (steps.does s) a) here,
+       written_same,
+       ap steps.is_fenced here,
+       ap (λ b. b && ltb slot (parts.first thread (suc (parts.number thread slot))))
+         (all_same (suc (parts.number thread slot)) _ _ (λ n low.
+           ap (knows_it thread n) (states n (omega only (low))))))
 
   -- ## The laws
 

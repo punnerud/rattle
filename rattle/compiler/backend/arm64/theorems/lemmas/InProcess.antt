@@ -12,7 +12,7 @@ from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Calls use
     Op, answer, call_of_others, chip, clears, gives as gives_pages, granted, has_entry, is_for_call, is_for_pages, is_granted, macos, next_in_call, no_pages, op_of, page_access,
-    page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, to_clear, to_give, to_spoil, to_take
+    page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, to_clear, to_create, to_give, to_spoil, to_take, to_tell
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_casal, is_fenced_at, is_known, isn't_exchange
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces
@@ -496,12 +496,14 @@ pub record HasPageCalls (more : More) (abi : Abi (wider more)) (host : Host (pro
   pub taking : (a : ℕ) → word_at a ≡ to_take → word_at (a + 2 ^ 64) ≡ to_clear
   pub spoiling : (a : ℕ) → word_at a ≡ to_spoil → word_at (a + 2 ^ 64) ≡ to_give
   pub no_others : (a : ℕ) → is_for_pages (word_at a) ≡ true → (word_at a ≡ to_spoil) ⊎ ((word_at a ≡ to_take) ⊎ IsSecond (word_at a))
-  -- No place that stands for a call has `DMB ISHLD` as the image's word: a stub of the linker's begins with another. So where a thread is to
+  -- No place that stands for a call has `DMB ISHLD` as the image's word: `Chosen.antt` never takes such a word for one. So where a thread is to
   -- meet that barrier, it does.
   pub isn't_barrier : (a : ℕ) → is_for_call (word_at a) ≡ true → HasWord host.image a 0xD50339BF → ⊥
   pub not_in_image : (a : ℕ) → IsSecond (word_at a) → host.image.bytes a ≡ none
   pub asks_nothing : (s : Registers) → IsSecond (word_at s.pc) → host.kernel.service_at s ≡ none
   pub isn't_run : (rights : Rights) (cpu : Processor.Cpu Registers) → more.MayRun host.image rights cpu → IsSecond (word_at cpu.registers.pc) → ⊥
+  -- No place stands for a step of `pthread_create`: a program that starts a thread isn't covered here.
+  pub no_starts : (a : ℕ) → (word_at a ≡ to_create) ⊎ (word_at a ≡ to_tell) → ⊥
 
 mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
     -- The words are the image's, but for the places that stand for a call, as `Calls` has it. A thread asks the system only there.
@@ -563,8 +565,10 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
       go : (word : ℕ) → is_for_call word ≡ false → decode word ≡ some i → op_of word ≡ some (chip i)
       go word isnt is =
-          let two = neither (eqb word call_of_others) (is_for_pages word) isnt in
-          rw (two.0, two.1, is) refl
+          let last = neither (eqb word call_of_others || is_for_pages word || eqb word to_create) (eqb word to_tell) isnt in
+          let third = neither (eqb word call_of_others || is_for_pages word) (eqb word to_create) last.0 in
+          let first = neither (eqb word call_of_others) (is_for_pages word) third.0 in
+          rw (first.0, first.1, third.1, last.1, is) refl
 
   does_is : (s : Registers) (i : Instr) → Here s i → (arm64 word_at).does s ≡ in_kind (chip i) (access_of i s)
   does_is s i here = ap (λ op. does op s) (op_is s i here)
@@ -574,6 +578,20 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       → ((i : Instr) × Here s i) ⊎ (IsSpoil s ⊎ (IsTake s ⊎ (IsOther s ⊎ IsSecond (word_at s.pc))))
   has_instr s = go (is_for_pages (word_at s.pc)) refl (eqb (word_at s.pc) call_of_others) refl (decode (word_at s.pc)) refl
     where
+      not_create : eqb (word_at s.pc) to_create ≡ false
+      not_create = no_start (eqb (word_at s.pc) to_create) refl
+        where
+          no_start : (b : Bool) → eqb (word_at s.pc) to_create ≡ b → eqb (word_at s.pc) to_create ≡ false
+          no_start false same = same
+          no_start true same = absurd (calls.no_starts s.pc (inl (grind_qf only same)))
+
+      not_tell : eqb (word_at s.pc) to_tell ≡ false
+      not_tell = no_start (eqb (word_at s.pc) to_tell) refl
+        where
+          no_start : (b : Bool) → eqb (word_at s.pc) to_tell ≡ b → eqb (word_at s.pc) to_tell ≡ false
+          no_start false same = same
+          no_start true same = absurd (calls.no_starts s.pc (inr (grind_qf only same)))
+
       go : (of_page : Bool) → is_for_pages (word_at s.pc) ≡ of_page → (is_other : Bool) → eqb (word_at s.pc) call_of_others ≡ is_other
           → (found_it : Option Instr) → decode (word_at s.pc) ≡ found_it
           → (arm64 word_at).knows s ≡ true → ((i : Instr) × Here s i) ⊎ (IsSpoil s ⊎ (IsTake s ⊎ (IsOther s ⊎ IsSecond (word_at s.pc))))
@@ -583,8 +601,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         | inr (inr second) ↦ inr (inr (inr (inr second)))
       ]
       go false _ true is _ _ _ = inr (inr (inr (inl (grind_qf only is))))
-      go false isnt false isn't (some i) is _ = inl (i, (rw (isnt, isn't) refl, is))
-      go false isnt false isn't none is it = absurd (never (rw (isnt, isn't, is) at it))
+      go false isnt false isn't (some i) is _ = inl (i, (rw (isnt, isn't, not_create, not_tell) refl, is))
+      go false isnt false isn't none is it = absurd (never (rw (isnt, isn't, not_create, not_tell, is) at it))
         where
           never : false ≡ true → ⊥
           never wrong = grind only wrong

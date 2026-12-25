@@ -1,0 +1,797 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Filling in a relocation where an instruction of its kind stands leaves each word by the rule that keeps X18 to X29:
+-- a filling changes none of the bits that the rule reads. It is about the fields that fill in instructions. A `NearWord`,
+-- an `Abs64` and x86's fields fill in data or x86 code, and nothing is claimed of them.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.arm64_leaving.specs.High use IsLow
+from Rattle.arm64_leaving.specs.Words use AreLow, word_in
+from Rattle.object.specs.Lemmas.Fields use word_at-after, word_at-append
+from Rattle.object.specs.Code use AreInside, fill, little_endian, overwrite, relocate, set_bits, width, word_at
+from Rattle.object.specs.Fits use AllFit, fits, is_conditional_word
+from Rattle.object.specs.Lemmas.Overwrite use length-little_endian, length-overwrite
+from Rattle.object.types use
+    AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub, MovWide, relocation-Field as Field,
+    relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from RattleLemmas.Proofs.Quantifiers use All-head, All-tail
+from RattleLemmas.Quantifiers use All
+from native.Bits use
+    bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and-zero, bit_or-div-two-pow,
+    bit_or-mod-two-pow, bit_or-zero
+from native.List use drop, get_or, length, length-append, length-take, take, take-append-drop
+from native.Nat use mod-eq_of_lt, mod-lt
+from native.Bool use eqb
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, append_assoc, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The fields that fill in instructions.
+abbrev pub is_instruction : Field → Bool
+is_instruction Branch26 = true
+is_instruction (Branch26OrStub _) = true
+is_instruction Cond19 = true
+is_instruction (Cond19OrStub _) = true
+is_instruction AdrpAdd = true
+is_instruction AdrpLdr = true
+is_instruction MovWide = true
+is_instruction _ = false
+
+abbrev patched : (word keep bits : ℕ) → ℕ
+patched word keep bits = bit_or (bit_and word keep) (bit_and bits (2 ^ 32 - 1 - keep))
+
+-- ## Bits that a filling keeps
+
+-- Where `keep` has ones, a patched word has the word's own bits.
+kept : (word keep bits k n : ℕ)
+    → 0 < 2 ^ n
+    → keep / 2 ^ k % 2 ^ n ≡ 2 ^ n - 1
+    → (2 ^ 32 - 1 - keep) / 2 ^ k % 2 ^ n ≡ 0
+    → patched word keep bits / 2 ^ k % 2 ^ n ≡ word / 2 ^ k % 2 ^ n
+kept word keep bits k n some ones none =
+    let others = 2 ^ 32 - 1 - keep in
+    let own = word / 2 ^ k % 2 ^ n in
+    let mine : bit_and word keep / 2 ^ k % 2 ^ n ≡ own =
+      ap (λ (v : ℕ). v % 2 ^ n) (bit_and-div-two-pow k word keep)
+      ∙ bit_and-mod-two-pow n (word / 2 ^ k) (keep / 2 ^ k)
+      ∙ ap (bit_and own) ones
+      ∙ bit_and-two-pow-sub-one n own
+      ∙ mod-eq_of_lt (mod-lt (word / 2 ^ k) some) in
+    let theirs : bit_and bits others / 2 ^ k % 2 ^ n ≡ 0 =
+      ap (λ (v : ℕ). v % 2 ^ n) (bit_and-div-two-pow k bits others)
+      ∙ bit_and-mod-two-pow n (bits / 2 ^ k) (others / 2 ^ k)
+      ∙ ap (bit_and (bits / 2 ^ k % 2 ^ n)) none
+      ∙ bit_and-zero (bits / 2 ^ k % 2 ^ n) in
+    ap (λ (v : ℕ). v % 2 ^ n) (bit_or-div-two-pow k (bit_and word keep) (bit_and bits others))
+    ∙ bit_or-mod-two-pow n (bit_and word keep / 2 ^ k) (bit_and bits others / 2 ^ k)
+    ∙ ap₂ bit_or mine theirs
+    ∙ bit_or-zero own
+
+-- ## Words by the rule
+
+-- `B` and `BL`, whatever their distance.
+low_branch : (word : ℕ) → word / 2 ^ 26 % 2 ^ 5 ≡ 5 → IsLow word
+low_branch word is = record {
+  target = λ no. absurd (grind_qf only (is, no));
+  base = λ kind _ _ _. absurd (omega only (is, kind));
+  pair_base = λ kind _ _. absurd (omega only (is, kind));
+  second = λ kind _. absurd (omega only (is, kind));
+  exchanged = λ kind. absurd (omega only (is, kind));
+}
+
+-- Another word's first register, in a word that is no load or store of a pair or with a moved base, and no `CASAL`.
+low_first : (old new : ℕ)
+    → IsLow old
+    → (old / 2 ^ 26 % 2 ^ 5 ≡ 5 → ⊥)
+    → new / 2 ^ 0 % 2 ^ 5 ≡ old / 2 ^ 0 % 2 ^ 5
+    → (new / 2 ^ 27 % 2 ^ 3 ≡ 7 → new / 2 ^ 24 % 2 ^ 2 ≡ 0 → ⊥)
+    → (new / 2 ^ 27 % 2 ^ 3 ≡ 5 → ⊥)
+    → (new / 2 ^ 21 % 2 ^ 9 ≡ 71 → ⊥)
+    → IsLow new
+low_first old new low not_branch same not_single not_pair not_casal =
+    let apart = low.target (grind_qf only (not_branch)) in
+    record {
+      target = λ _. rw same apart;
+      base = λ kind shape _ _. absurd (not_single kind shape);
+      pair_base = λ kind _ _. absurd (not_pair kind);
+      second = λ kind _. absurd (not_pair kind);
+      exchanged = λ kind. absurd (not_casal kind);
+    }
+
+-- ## The patched word of each kind
+
+branch_filled : (old bits : ℕ)
+    → old / 2 ^ 26 % 2 ^ 5 ≡ 5
+    → IsLow (patched old 0xFC000000 bits % 2 ^ 32)
+branch_filled old bits is =
+    let same = kept old 0xFC000000 bits 26 5 omega refl refl in
+    low_branch (patched old 0xFC000000 bits % 2 ^ 32) (omega only (same, is))
+
+-- `B.cond`, `CBZ`, `CBNZ` and a literal `LDR`, whose distance starts at bit 5.
+condition_filled : (old bits : ℕ)
+    → IsLow old
+    → (old / 2 ^ 24 % 2 ^ 8 ≡ 0x54) ⊎ (old / 2 ^ 25 % 2 ^ 6 ≡ 26) ⊎ ((old / 2 ^ 27 % 2 ^ 3 ≡ 3) × (old / 2 ^ 24 % 2 ^ 2 ≡ 0))
+    → IsLow (patched old 0xFF00001F bits % 2 ^ 32)
+condition_filled old bits low (inl is) =
+    let rd = kept old 0xFF00001F bits 0 5 omega refl refl in
+    let class = kept old 0xFF00001F bits 24 6 omega refl refl in
+    let new = patched old 0xFF00001F bits % 2 ^ 32 in
+    low_first old new low (λ b. omega only (b, is)) (omega only (rd))
+      (λ kind _. omega only (class, is, kind)) (λ kind. omega only (class, is, kind))
+      (λ kind. omega only (class, is, kind))
+condition_filled old bits low (inr (inl is)) =
+    let rd = kept old 0xFF00001F bits 0 5 omega refl refl in
+    let class = kept old 0xFF00001F bits 24 6 omega refl refl in
+    let new = patched old 0xFF00001F bits % 2 ^ 32 in
+    low_first old new low (λ b. omega only (b, is)) (omega only (rd))
+      (λ kind _. omega only (class, is, kind)) (λ kind. omega only (class, is, kind))
+      (λ kind. omega only (class, is, kind))
+condition_filled old bits low (inr (inr is)) =
+    let rd = kept old 0xFF00001F bits 0 5 omega refl refl in
+    let class = kept old 0xFF00001F bits 24 6 omega refl refl in
+    let new = patched old 0xFF00001F bits % 2 ^ 32 in
+    low_first old new low (λ b. omega only (b, is.0)) (omega only (rd))
+      (λ kind _. omega only (class, is.0, is.1, kind)) (λ kind. omega only (class, is.0, is.1, kind))
+      (λ kind. omega only (class, is.0, is.1, kind))
+
+page_filled : (old bits : ℕ)
+    → IsLow old
+    → old / 2 ^ 24 % 2 ^ 5 ≡ 16
+    → IsLow (patched old 0x9F00001F bits % 2 ^ 32)
+page_filled old bits low is =
+    let rd = kept old 0x9F00001F bits 0 5 omega refl refl in
+    let class = kept old 0x9F00001F bits 24 5 omega refl refl in
+    let new = patched old 0x9F00001F bits % 2 ^ 32 in
+    low_first old new low (λ b. omega only (b, is)) (omega only (rd))
+      (λ kind _. omega only (class, is, kind)) (λ kind. omega only (class, is, kind))
+      (λ kind. omega only (class, is, kind))
+
+-- The `ADD`, load or store after an `ADRP`.
+low12_filled : (old bits : ℕ)
+    → IsLow old
+    → (old / 2 ^ 22 % 2 ^ 10 ≡ 0x244) ⊎ ((old / 2 ^ 27 % 2 ^ 3 ≡ 7) × (old / 2 ^ 24 % 2 ^ 2 ≡ 1))
+    → IsLow (patched old 0xFFC003FF bits % 2 ^ 32)
+low12_filled old bits low (inl is) =
+    let rd = kept old 0xFFC003FF bits 0 5 omega refl refl in
+    let class = kept old 0xFFC003FF bits 24 6 omega refl refl in
+    let new = patched old 0xFFC003FF bits % 2 ^ 32 in
+    low_first old new low (λ b. omega only (b, is)) (omega only (rd))
+      (λ kind _. omega only (class, is, kind)) (λ kind. omega only (class, is, kind))
+      (λ kind. omega only (class, is, kind))
+low12_filled old bits low (inr is) =
+    let rd = kept old 0xFFC003FF bits 0 5 omega refl refl in
+    let class = kept old 0xFFC003FF bits 24 6 omega refl refl in
+    let new = patched old 0xFFC003FF bits % 2 ^ 32 in
+    low_first old new low (λ b. omega only (b, is.0)) (omega only (rd))
+      (λ kind shape. omega only (class, is.0, is.1, kind, shape)) (λ kind. omega only (class, is.0, kind))
+      (λ kind. omega only (class, is.0, is.1, kind))
+
+move_filled : (old bits : ℕ)
+    → IsLow old
+    → old / 2 ^ 23 % 2 ^ 6 ≡ 37
+    → IsLow (patched old 0xFFE0001F bits % 2 ^ 32)
+move_filled old bits low is =
+    let rd = kept old 0xFFE0001F bits 0 5 omega refl refl in
+    let class = kept old 0xFFE0001F bits 24 6 omega refl refl in
+    let new = patched old 0xFFE0001F bits % 2 ^ 32 in
+    low_first old new low (λ b. omega only (b, is)) (omega only (rd))
+      (λ kind _. omega only (class, is, kind)) (λ kind. omega only (class, is, kind))
+      (λ kind. omega only (class, is, kind))
+
+-- ## The bytes
+
+as_word : (bytes : List ℕ) (at : ℕ) → word_in bytes at ≡ word_at at bytes
+unfolding word_at
+as_word bytes at =
+    let two : at + 1 + 1 ≡ at + 2 = omega only in
+    let three : at + 1 + 1 + 1 ≡ at + 3 = omega only in
+    let third : get_or bytes (at + 1 + 1) 0 ≡ get_or bytes (at + 2) 0 = ap (λ (i : ℕ). get_or bytes i 0) two in
+    let fourth : get_or bytes (at + 1 + 1 + 1) 0 ≡ get_or bytes (at + 3) 0 = ap (λ (i : ℕ). get_or bytes i 0) three in
+    omega only (third, fourth)
+
+written : (front rest : List ℕ) (word : ℕ)
+    → word_at (length front) (front ++ (little_endian 4 word ++ rest)) ≡ word % 2 ^ 32
+unfolding word_at little_endian
+written front rest word =
+    let there = word_at-after front (little_endian 4 word ++ rest) 0 in
+    let first = word_at-append 0 (little_endian 4 word) rest (simp (length-little_endian) omega) in
+    let read : word_at 0 (little_endian 4 word) ≡ word % 2 ^ 32 = omega only in
+    let same : length front ≡ length front + 0 = omega only in
+    ap (λ (at : ℕ). word_at at (front ++ (little_endian 4 word ++ rest))) same
+    ∙ there ∙ first ∙ read
+
+-- The word that was written, and each other whole word, which stays.
+mod _ (offset word : ℕ) (bytes : List ℕ) (inside : offset + 4 ≤ length bytes) where
+  unfolding overwrite
+
+  head_long : length (take offset bytes) ≡ offset
+  head_long = simp (length-take) omega
+
+  there : word_at offset (overwrite offset word bytes) ≡ word % 2 ^ 32
+  there =
+      ap (λ (at : ℕ). word_at at (overwrite offset word bytes)) (sym head_long)
+      ∙ ap (word_at (length (take offset bytes)))
+          (append_assoc (take offset bytes) (little_endian 4 word) (drop (offset + 4) bytes))
+      ∙ written (take offset bytes) (drop (offset + 4) bytes) word
+
+  before : (at : ℕ) → at + 4 ≤ offset → word_at at (overwrite offset word bytes) ≡ word_at at bytes
+  before at under =
+      let front = take offset bytes in
+      let new : word_at at (overwrite offset word bytes) ≡ word_at at front =
+        ap (word_at at) (append_assoc front (little_endian 4 word) (drop (offset + 4) bytes))
+        ∙ word_at-append at front (little_endian 4 word ++ drop (offset + 4) bytes)
+            (omega only (under, head_long)) in
+      let old : word_at at bytes ≡ word_at at front =
+        ap (word_at at) (sym (take-append-drop offset bytes))
+        ∙ word_at-append at front (drop offset bytes) (omega only (under, head_long)) in
+      new ∙ sym old
+
+  after : (at : ℕ) → offset + 4 ≤ at → word_at at (overwrite offset word bytes) ≡ word_at at bytes
+  after at over =
+      let front = take offset bytes ++ little_endian 4 word in
+      let gone = take (offset + 4) bytes in
+      let rest = drop (offset + 4) bytes in
+      let as_long : length front ≡ length gone =
+        simp (length-append, length-take, length-little_endian) omega in
+      let at_long : length gone ≡ offset + 4 = simp (length-take) omega in
+      let split : at ≡ length gone + (at - (offset + 4)) = omega only (over, at_long) in
+      let new : word_at at (overwrite offset word bytes) ≡ word_at (at - (offset + 4)) rest =
+        ap (λ (a : ℕ). word_at a (front ++ rest)) (split ∙ ap (λ (l : ℕ). l + (at - (offset + 4))) (sym as_long))
+        ∙ word_at-after front rest (at - (offset + 4)) in
+      let old : word_at at bytes ≡ word_at (at - (offset + 4)) rest =
+        ap (word_at at) (sym (take-append-drop (offset + 4) bytes))
+        ∙ ap (λ (a : ℕ). word_at a (gone ++ rest)) split
+        ∙ word_at-after gone rest (at - (offset + 4)) in
+      new ∙ sym old
+
+-- ## One instruction patched
+
+set_word : (offset keep bits : ℕ) (bytes : List ℕ) → offset + 4 ≤ length bytes
+    → word_at offset (set_bits offset keep bits bytes) ≡ patched (word_at offset bytes) keep bits % 2 ^ 32
+unfolding set_bits
+set_word offset keep bits bytes inside = there offset _ bytes inside
+
+set_other : (offset keep bits : ℕ) (bytes : List ℕ) (at : ℕ) → offset + 4 ≤ length bytes
+    → (at + 4 ≤ offset) ⊎ (offset + 4 ≤ at)
+    → word_at at (set_bits offset keep bits bytes) ≡ word_at at bytes
+unfolding set_bits
+set_other offset keep bits bytes at inside (inl under) = before offset _ bytes inside at under
+set_other offset keep bits bytes at inside (inr over) = after offset _ bytes inside at over
+
+set_length : (offset keep bits : ℕ) (bytes : List ℕ) → offset + 4 ≤ length bytes
+    → length (set_bits offset keep bits bytes) ≡ length bytes
+unfolding set_bits
+set_length offset keep bits bytes inside = length-overwrite offset _ bytes inside
+
+compared : (n m : ℕ) → (n < m) ⊎ (n ≡ m) ⊎ (m < n)
+compared zero zero = inr (inl refl)
+compared zero (suc _) = inl omega
+compared (suc _) zero = inr (inr omega)
+compared (suc n) (suc m) = elim (compared n m) [
+  | inl under ↦ inl (omega only (under))
+  | inr rest ↦ elim rest [
+    | inl same ↦ inr (inl (ap suc same))
+    | inr over ↦ inr (inr (omega only (over)))
+  ]
+]
+
+one_patched : (offset keep bits : ℕ) (bytes : List ℕ)
+    → offset % 4 ≡ 0
+    → offset + 4 ≤ length bytes
+    → IsLow (patched (word_at offset bytes) keep bits % 2 ^ 32)
+    → AreLow bytes
+    → AreLow (set_bits offset keep bits bytes)
+one_patched offset keep bits bytes aligned inside new all =
+    λ word fits_in.
+      let at = 4 * word in
+      let new_bytes = set_bits offset keep bits bytes in
+      let same_length = set_length offset keep bits bytes inside in
+      let goal : IsLow (word_at at new_bytes) =
+        let untouched : (at + 4 ≤ offset) ⊎ (offset + 4 ≤ at) → IsLow (word_at at new_bytes) = λ side.
+          let still = set_other offset keep bits bytes at inside side in
+          let old : IsLow (word_at at bytes) =
+            subst (λ (w : ℕ). IsLow w) (as_word bytes at) (all word (omega only (fits_in, same_length))) in
+          subst (λ (w : ℕ). IsLow w) (sym still) old in
+        elim (compared at offset) [
+          | inl under ↦ untouched (inl (omega only (under, aligned)))
+          | inr rest ↦ elim rest [
+            | inl is ↦
+              subst (λ (w : ℕ). IsLow w) (sym (ap (λ (a : ℕ). word_at a new_bytes) is ∙ set_word offset keep bits bytes inside)) new
+            | inr over ↦ untouched (inr (omega only (over, aligned)))
+          ]
+        ] in
+      subst (λ (w : ℕ). IsLow w) (sym (as_word new_bytes at)) goal
+
+-- ## Each field
+
+low_at : (bytes : List ℕ) (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length bytes → AreLow bytes → IsLow (word_at at bytes)
+low_at bytes at aligned inside all =
+    let word = at / 4 in
+    let same : 4 * word ≡ at = omega only (aligned) in
+    let found : IsLow (word_in bytes (4 * word)) = all word (omega only (same, inside)) in
+    subst (λ (w : ℕ). IsLow w) (ap (word_in bytes) same ∙ as_word bytes at) found
+
+either : (first second : Bool) → first || second ≡ true → (first ≡ true) ⊎ (second ≡ true)
+either true _ _ = inl refl
+either false _ is = inr is
+
+-- One `ADD`, load or store after an `ADRP`, or one `MOVZ` or `MOVK` of four: the word at `at` is patched, after others
+-- that lie before it have been.
+moved : (at bits : ℕ) (bytes : List ℕ)
+    → at % 4 ≡ 0
+    → at + 4 ≤ length bytes
+    → word_at at bytes / 2 ^ 23 % 2 ^ 6 ≡ 37
+    → AreLow bytes
+    → AreLow (set_bits at 0xFFE0001F bits bytes)
+moved at bits bytes aligned inside is all =
+    one_patched at 0xFFE0001F bits bytes aligned inside
+      (move_filled (word_at at bytes) bits (low_at bytes at aligned inside all) is) all
+
+conditional : (word bits : ℕ)
+    → IsLow word
+    → is_conditional_word word ≡ true
+    → IsLow (patched word 0xFF00001F bits % 2 ^ 32)
+conditional word bits low is =
+    elim (either (eqb (word / 2 ^ 24 % 256) 0x54 || eqb (word / 2 ^ 25 % 64) 26)
+        (eqb (word / 2 ^ 27 % 8) 3 && eqb (word / 2 ^ 24 % 4) 0) is) [
+      | inl one ↦ elim (either (eqb (word / 2 ^ 24 % 256) 0x54) (eqb (word / 2 ^ 25 % 64) 26) one) [
+        | inl branch ↦ condition_filled word bits low (inl (grind_qf only (branch)))
+        | inr compare ↦ condition_filled word bits low (inr (inl (grind_qf only (compare))))
+      ]
+      | inr literal ↦ condition_filled word bits low (inr (inr (grind_qf only (literal), grind_qf only (literal))))
+    ]
+
+pub filled_low : (field : Field) (offset place target : ℕ) (bytes : List ℕ)
+    → is_instruction field ≡ true
+    → fits field offset bytes ≡ true
+    → offset + width field ≤ length bytes
+    → AreLow bytes
+    → AreLow (fill field offset place target bytes)
+filled_low Branch26 offset place target bytes _ fit inside all =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let is : word_at offset bytes / 2 ^ 26 % 2 ^ 5 ≡ 5 = grind_qf only (fit) in
+    one_patched offset _ _ bytes aligned inside (branch_filled (word_at offset bytes) _ is) all
+filled_low (Branch26OrStub _) offset place target bytes _ fit inside all =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let is : word_at offset bytes / 2 ^ 26 % 2 ^ 5 ≡ 5 = grind_qf only (fit) in
+    one_patched offset _ _ bytes aligned inside (branch_filled (word_at offset bytes) _ is) all
+filled_low Cond19 offset place target bytes _ fit inside all =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let is : is_conditional_word (word_at offset bytes) ≡ true = grind_qf only (fit) in
+    one_patched offset _ _ bytes aligned inside
+      (conditional (word_at offset bytes) _ (low_at bytes offset aligned inside all) is) all
+filled_low (Cond19OrStub _) offset place target bytes _ fit inside all =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let is : is_conditional_word (word_at offset bytes) ≡ true = grind_qf only (fit) in
+    one_patched offset _ _ bytes aligned inside
+      (conditional (word_at offset bytes) _ (low_at bytes offset aligned inside all) is) all
+filled_low AdrpAdd offset place target bytes _ fit inside all =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let page : word_at offset bytes / 2 ^ 24 % 2 ^ 5 ≡ 16 = grind_qf only (fit) in
+    let add : word_at (offset + 4) bytes / 2 ^ 22 % 2 ^ 10 ≡ 0x244 = grind_qf only (fit) in
+    let first_inside : offset + 4 ≤ length bytes = omega only (inside) in
+    let next = offset + 4 in
+    let next_aligned : next % 4 ≡ 0 = omega only (aligned) in
+    let opened = set_bits offset 0x9F00001F _ bytes in
+    let opened_low : AreLow opened =
+      one_patched offset _ _ bytes aligned first_inside
+        (page_filled (word_at offset bytes) _ (low_at bytes offset aligned first_inside all) page) all in
+    let next_inside : next + 4 ≤ length opened = omega only (inside, set_length offset _ _ bytes first_inside) in
+    let still : word_at next opened ≡ word_at next bytes =
+      set_other offset _ _ bytes next first_inside (inr (omega only)) in
+    one_patched next _ _ opened next_aligned next_inside
+      (low12_filled (word_at next opened) _ (low_at opened next next_aligned next_inside opened_low)
+        (inl (ap (λ (w : ℕ). w / 2 ^ 22 % 2 ^ 10) still ∙ add))) opened_low
+filled_low AdrpLdr offset place target bytes _ fit inside all =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let page : word_at offset bytes / 2 ^ 24 % 2 ^ 5 ≡ 16 = grind_qf only (fit) in
+    let group : word_at (offset + 4) bytes / 2 ^ 27 % 2 ^ 3 ≡ 7 = grind_qf only (fit) in
+    let unsigned : word_at (offset + 4) bytes / 2 ^ 24 % 2 ^ 2 ≡ 1 = grind_qf only (fit) in
+    let first_inside : offset + 4 ≤ length bytes = omega only (inside) in
+    let next = offset + 4 in
+    let next_aligned : next % 4 ≡ 0 = omega only (aligned) in
+    let opened = set_bits offset 0x9F00001F _ bytes in
+    let opened_low : AreLow opened =
+      one_patched offset _ _ bytes aligned first_inside
+        (page_filled (word_at offset bytes) _ (low_at bytes offset aligned first_inside all) page) all in
+    let next_inside : next + 4 ≤ length opened = omega only (inside, set_length offset _ _ bytes first_inside) in
+    let still : word_at next opened ≡ word_at next bytes =
+      set_other offset _ _ bytes next first_inside (inr (omega only)) in
+    one_patched next _ _ opened next_aligned next_inside
+      (low12_filled (word_at next opened) _ (low_at opened next next_aligned next_inside opened_low)
+        (inr (ap (λ (w : ℕ). w / 2 ^ 27 % 2 ^ 3) still ∙ group, ap (λ (w : ℕ). w / 2 ^ 24 % 2 ^ 2) still ∙ unsigned)))
+      opened_low
+filled_low MovWide offset place target bytes _ fit inside all =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let one : word_at offset bytes / 2 ^ 23 % 2 ^ 6 ≡ 37 = grind_qf only (fit) in
+    let two : word_at (offset + 4) bytes / 2 ^ 23 % 2 ^ 6 ≡ 37 = grind_qf only (fit) in
+    let three : word_at (offset + 8) bytes / 2 ^ 23 % 2 ^ 6 ≡ 37 = grind_qf only (fit) in
+    let four : word_at (offset + 12) bytes / 2 ^ 23 % 2 ^ 6 ≡ 37 = grind_qf only (fit) in
+    let in_one : offset + 4 ≤ length bytes = omega only (inside) in
+    let first = set_bits offset 0xFFE0001F _ bytes in
+    let first_low : AreLow first = moved offset _ bytes aligned in_one one all in
+    let long_one : length first ≡ length bytes = set_length offset _ _ bytes in_one in
+    let in_two : (offset + 4) + 4 ≤ length first = omega only (inside, long_one) in
+    let second = set_bits (offset + 4) 0xFFE0001F _ first in
+    let still_two : word_at (offset + 4) first ≡ word_at (offset + 4) bytes =
+      set_other offset _ _ bytes (offset + 4) in_one (inr (omega only)) in
+    let second_low : AreLow second =
+      moved (offset + 4) _ first (omega only (aligned)) in_two
+        (ap (λ (w : ℕ). w / 2 ^ 23 % 2 ^ 6) still_two ∙ two) first_low in
+    let long_two : length second ≡ length first = set_length (offset + 4) _ _ first in_two in
+    let in_three : (offset + 8) + 4 ≤ length second = omega only (inside, long_one, long_two) in
+    let third = set_bits (offset + 8) 0xFFE0001F _ second in
+    let still_three : word_at (offset + 8) second ≡ word_at (offset + 8) bytes =
+      set_other (offset + 4) _ _ first (offset + 8) in_two (inr (omega only))
+      ∙ set_other offset _ _ bytes (offset + 8) in_one (inr (omega only)) in
+    let third_low : AreLow third =
+      moved (offset + 8) _ second (omega only (aligned)) in_three
+        (ap (λ (w : ℕ). w / 2 ^ 23 % 2 ^ 6) still_three ∙ three) second_low in
+    let long_three : length third ≡ length second = set_length (offset + 8) _ _ second in_three in
+    let in_four : (offset + 12) + 4 ≤ length third = omega only (inside, long_one, long_two, long_three) in
+    let still_four : word_at (offset + 12) third ≡ word_at (offset + 12) bytes =
+      set_other (offset + 8) _ _ second (offset + 12) in_three (inr (omega only))
+      ∙ set_other (offset + 4) _ _ first (offset + 12) in_two (inr (omega only))
+      ∙ set_other offset _ _ bytes (offset + 12) in_one (inr (omega only)) in
+    moved (offset + 12) _ third (omega only (aligned)) in_four
+      (ap (λ (w : ℕ). w / 2 ^ 23 % 2 ^ 6) still_four ∙ four) third_low
+filled_low _ _ _ _ _ is _ _ _ = absurd (grind_qf only (is))
+
+-- ## A whole list of relocations
+--
+-- The linker promises only that each relocation lies inside the code (`AreInside`), not that they lie apart. So the list
+-- goes by what a filling leaves of each word: a word that was of a kind stays of it. Then what `misfit` asked of the
+-- unfilled code holds when each relocation's turn comes, whatever was filled before it.
+
+pub data Kind : Type 0 where
+  branch_kind : Kind
+  bcond_kind : Kind
+  compare_kind : Kind
+  literal_kind : Kind
+  page_kind : Kind
+  add_kind : Kind
+  access_kind : Kind
+  move_kind : Kind
+
+abbrev pub IsOfKind : Kind → ℕ → Type 0
+IsOfKind branch_kind w = (w / 2 ^ 26 % 2 ^ 5 ≡ 5)
+IsOfKind bcond_kind w = (w / 2 ^ 24 % 2 ^ 8 ≡ 84)
+IsOfKind compare_kind w = (w / 2 ^ 25 % 2 ^ 6 ≡ 26)
+IsOfKind literal_kind w = (w / 2 ^ 27 % 2 ^ 3 ≡ 3) × (w / 2 ^ 24 % 2 ^ 2 ≡ 0)
+IsOfKind page_kind w = (w / 2 ^ 31 % 2 ^ 1 ≡ 1) × (w / 2 ^ 24 % 2 ^ 5 ≡ 16)
+IsOfKind add_kind w = (w / 2 ^ 22 % 2 ^ 10 ≡ 580)
+IsOfKind access_kind w = (w / 2 ^ 27 % 2 ^ 3 ≡ 7) × (w / 2 ^ 24 % 2 ^ 2 ≡ 1)
+IsOfKind move_kind w = (w / 2 ^ 23 % 2 ^ 6 ≡ 37) × (w / 2 ^ 30 % 2 ^ 2 ≡ 3)
+
+abbrev pub mask_of : Kind → ℕ
+mask_of branch_kind = 0xFC000000
+mask_of bcond_kind = 0xFF00001F
+mask_of compare_kind = 0xFF00001F
+mask_of literal_kind = 0xFF00001F
+mask_of page_kind = 0x9F00001F
+mask_of add_kind = 0xFFC003FF
+mask_of access_kind = 0xFFC003FF
+mask_of move_kind = 0xFFE0001F
+
+-- No word is of two kinds.
+one_kind : (first second : Kind) (w : ℕ) → IsOfKind first w → IsOfKind second w → first ≡ second
+one_kind branch_kind branch_kind _ _ _ = refl
+one_kind branch_kind bcond_kind w one other = absurd (omega only (one, other))
+one_kind branch_kind compare_kind w one other = absurd (omega only (one, other))
+one_kind branch_kind literal_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind branch_kind page_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind branch_kind add_kind w one other = absurd (omega only (one, other))
+one_kind branch_kind access_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind branch_kind move_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind bcond_kind branch_kind w one other = absurd (omega only (one, other))
+one_kind bcond_kind bcond_kind _ _ _ = refl
+one_kind bcond_kind compare_kind w one other = absurd (omega only (one, other))
+one_kind bcond_kind literal_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind bcond_kind page_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind bcond_kind add_kind w one other = absurd (omega only (one, other))
+one_kind bcond_kind access_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind bcond_kind move_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind compare_kind branch_kind w one other = absurd (omega only (one, other))
+one_kind compare_kind bcond_kind w one other = absurd (omega only (one, other))
+one_kind compare_kind compare_kind _ _ _ = refl
+one_kind compare_kind literal_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind compare_kind page_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind compare_kind add_kind w one other = absurd (omega only (one, other))
+one_kind compare_kind access_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind compare_kind move_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind literal_kind branch_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind literal_kind bcond_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind literal_kind compare_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind literal_kind literal_kind _ _ _ = refl
+one_kind literal_kind page_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind literal_kind add_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind literal_kind access_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind literal_kind move_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind page_kind branch_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind page_kind bcond_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind page_kind compare_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind page_kind literal_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind page_kind page_kind _ _ _ = refl
+one_kind page_kind add_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind page_kind access_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind page_kind move_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind add_kind branch_kind w one other = absurd (omega only (one, other))
+one_kind add_kind bcond_kind w one other = absurd (omega only (one, other))
+one_kind add_kind compare_kind w one other = absurd (omega only (one, other))
+one_kind add_kind literal_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind add_kind page_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind add_kind add_kind _ _ _ = refl
+one_kind add_kind access_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind add_kind move_kind w one other = absurd (omega only (one, other.0, other.1))
+one_kind access_kind branch_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind access_kind bcond_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind access_kind compare_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind access_kind literal_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind access_kind page_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind access_kind add_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind access_kind access_kind _ _ _ = refl
+one_kind access_kind move_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind move_kind branch_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind move_kind bcond_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind move_kind compare_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind move_kind literal_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind move_kind page_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind move_kind add_kind w one other = absurd (omega only (one.0, one.1, other))
+one_kind move_kind access_kind w one other = absurd (omega only (one.0, one.1, other.0, other.1))
+one_kind move_kind move_kind _ _ _ = refl
+
+stays_of : (kind : Kind) (w bits : ℕ) → IsOfKind kind w → IsOfKind kind (patched w (mask_of kind) bits % 2 ^ 32)
+stays_of branch_kind w bits is =
+    let same0 = kept w 0xFC000000 bits 26 5 omega refl refl in
+    omega only (same0, is)
+stays_of bcond_kind w bits is =
+    let same0 = kept w 0xFF00001F bits 24 8 omega refl refl in
+    omega only (same0, is)
+stays_of compare_kind w bits is =
+    let same0 = kept w 0xFF00001F bits 25 6 omega refl refl in
+    omega only (same0, is)
+stays_of literal_kind w bits is =
+    let same0 = kept w 0xFF00001F bits 27 3 omega refl refl in
+    let same1 = kept w 0xFF00001F bits 24 2 omega refl refl in
+    (omega only (same0, is.0), omega only (same1, is.1))
+stays_of page_kind w bits is =
+    let same0 = kept w 0x9F00001F bits 31 1 omega refl refl in
+    let same1 = kept w 0x9F00001F bits 24 5 omega refl refl in
+    (omega only (same0, is.0), omega only (same1, is.1))
+stays_of add_kind w bits is =
+    let same0 = kept w 0xFFC003FF bits 22 10 omega refl refl in
+    omega only (same0, is)
+stays_of access_kind w bits is =
+    let same0 = kept w 0xFFC003FF bits 27 3 omega refl refl in
+    let same1 = kept w 0xFFC003FF bits 24 2 omega refl refl in
+    (omega only (same0, is.0), omega only (same1, is.1))
+stays_of move_kind w bits is =
+    let same0 = kept w 0xFFE0001F bits 23 6 omega refl refl in
+    let same1 = kept w 0xFFE0001F bits 30 2 omega refl refl in
+    (omega only (same0, is.0), omega only (same1, is.1))
+
+-- The words of `new` are of every kind that those of `old` were of, and there are as many bytes.
+pub record KeepsKinds (old new : List ℕ) : Type 0 where
+  pub same_length : length new ≡ length old
+  pub words : (kind : Kind) (at : ℕ) → at % 4 ≡ 0 → at + 4 ≤ length old
+      → IsOfKind kind (word_at at old) → IsOfKind kind (word_at at new)
+
+keeps_nothing : (bytes : List ℕ) → KeepsKinds bytes bytes
+keeps_nothing bytes = record { same_length = refl; words = λ _ _ _ _ is. is; }
+
+then_keeps : {first second third : List ℕ} → KeepsKinds first second → KeepsKinds second third → KeepsKinds first third
+then_keeps one two = record {
+  same_length = two.same_length ∙ one.same_length;
+  words = λ kind at aligned inside is.
+      two.words kind at aligned (omega only (inside, one.same_length)) (one.words kind at aligned inside is);
+}
+
+one_keeps : (kind : Kind) (offset bits : ℕ) (bytes : List ℕ)
+    → offset % 4 ≡ 0
+    → offset + 4 ≤ length bytes
+    → IsOfKind kind (word_at offset bytes)
+    → KeepsKinds bytes (set_bits offset (mask_of kind) bits bytes)
+one_keeps kind offset bits bytes aligned inside is = record {
+  same_length = set_length offset _ _ bytes inside;
+  words = λ other at at_aligned at_inside was.
+      let new = set_bits offset (mask_of kind) bits bytes in
+      let untouched : (at + 4 ≤ offset) ⊎ (offset + 4 ≤ at) → IsOfKind other (word_at at new) = λ side.
+        subst (λ (w : ℕ). IsOfKind other w) (sym (set_other offset _ _ bytes at inside side)) was in
+      elim (compared at offset) [
+        | inl under ↦ untouched (inl (omega only (under, at_aligned, aligned)))
+        | inr rest ↦ elim rest [
+          | inl same ↦
+            let here : IsOfKind other (word_at offset bytes) =
+              subst (λ (a : ℕ). IsOfKind other (word_at a bytes)) same was in
+            let one : other ≡ kind = one_kind other kind (word_at offset bytes) here is in
+            let stayed : IsOfKind kind (word_at at new) =
+              subst (λ (w : ℕ). IsOfKind kind w)
+                (sym (ap (λ (a : ℕ). word_at a new) same ∙ set_word offset _ _ bytes inside))
+                (stays_of kind (word_at offset bytes) bits is) in
+            subst (λ (k : Kind). IsOfKind k (word_at at new)) (sym one) stayed
+          | inr over ↦ untouched (inr (omega only (over, at_aligned, aligned)))
+        ]
+      ];
+}
+
+conditional_keeps : (offset bits : ℕ) (bytes : List ℕ)
+    → offset % 4 ≡ 0
+    → offset + 4 ≤ length bytes
+    → is_conditional_word (word_at offset bytes) ≡ true
+    → KeepsKinds bytes (set_bits offset 0xFF00001F bits bytes)
+conditional_keeps offset bits bytes aligned inside is =
+    let word = word_at offset bytes in
+    elim (either (eqb (word / 2 ^ 24 % 256) 0x54 || eqb (word / 2 ^ 25 % 64) 26)
+        (eqb (word / 2 ^ 27 % 8) 3 && eqb (word / 2 ^ 24 % 4) 0) is) [
+      | inl one ↦ elim (either (eqb (word / 2 ^ 24 % 256) 0x54) (eqb (word / 2 ^ 25 % 64) 26) one) [
+        | inl branch ↦ one_keeps bcond_kind offset bits bytes aligned inside (grind_qf only (branch))
+        | inr compare ↦ one_keeps compare_kind offset bits bytes aligned inside (grind_qf only (compare))
+      ]
+      | inr literal ↦
+        one_keeps literal_kind offset bits bytes aligned inside (grind_qf only (literal), grind_qf only (literal))
+    ]
+
+-- A word that is patched after the one four bytes or more before it.
+later : (kind : Kind) (at bits : ℕ) (bytes now : List ℕ)
+    → KeepsKinds bytes now
+    → at % 4 ≡ 0
+    → at + 4 ≤ length bytes
+    → IsOfKind kind (word_at at bytes)
+    → KeepsKinds bytes (set_bits at (mask_of kind) bits now)
+later kind at bits bytes now so_far aligned inside is =
+    then_keeps so_far
+      (one_keeps kind at bits now aligned (omega only (inside, so_far.same_length))
+        (so_far.words kind at aligned inside is))
+
+filled_keeps : (field : Field) (offset place target : ℕ) (bytes : List ℕ)
+    → is_instruction field ≡ true
+    → fits field offset bytes ≡ true
+    → offset + width field ≤ length bytes
+    → KeepsKinds bytes (fill field offset place target bytes)
+filled_keeps Branch26 offset place target bytes _ fit inside =
+    one_keeps branch_kind offset _ bytes (grind_qf only (fit)) (omega only (inside)) (grind_qf only (fit))
+filled_keeps (Branch26OrStub _) offset place target bytes _ fit inside =
+    one_keeps branch_kind offset _ bytes (grind_qf only (fit)) (omega only (inside)) (grind_qf only (fit))
+filled_keeps Cond19 offset place target bytes _ fit inside =
+    conditional_keeps offset _ bytes (grind_qf only (fit)) (omega only (inside)) (grind_qf only (fit))
+filled_keeps (Cond19OrStub _) offset place target bytes _ fit inside =
+    conditional_keeps offset _ bytes (grind_qf only (fit)) (omega only (inside)) (grind_qf only (fit))
+filled_keeps AdrpAdd offset place target bytes _ fit inside =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let page : IsOfKind page_kind (word_at offset bytes) = (grind_qf only (fit), grind_qf only (fit)) in
+    let low : IsOfKind add_kind (word_at (offset + 4) bytes) = grind_qf only (fit) in
+    later add_kind (offset + 4) _ bytes _ (one_keeps page_kind offset _ bytes aligned (omega only (inside)) page)
+      (omega only (aligned)) (omega only (inside)) low
+filled_keeps AdrpLdr offset place target bytes _ fit inside =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let page : IsOfKind page_kind (word_at offset bytes) = (grind_qf only (fit), grind_qf only (fit)) in
+    let low : IsOfKind access_kind (word_at (offset + 4) bytes) = (grind_qf only (fit), grind_qf only (fit)) in
+    later access_kind (offset + 4) _ bytes _ (one_keeps page_kind offset _ bytes aligned (omega only (inside)) page)
+      (omega only (aligned)) (omega only (inside)) low
+filled_keeps MovWide offset place target bytes _ fit inside =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let one : IsOfKind move_kind (word_at offset bytes) = (grind_qf only (fit), grind_qf only (fit)) in
+    let two : IsOfKind move_kind (word_at (offset + 4) bytes) = (grind_qf only (fit), grind_qf only (fit)) in
+    let three : IsOfKind move_kind (word_at (offset + 8) bytes) = (grind_qf only (fit), grind_qf only (fit)) in
+    let four : IsOfKind move_kind (word_at (offset + 12) bytes) = (grind_qf only (fit), grind_qf only (fit)) in
+    later move_kind (offset + 12) _ bytes _
+      (later move_kind (offset + 8) _ bytes _
+        (later move_kind (offset + 4) _ bytes _ (one_keeps move_kind offset _ bytes aligned (omega only (inside)) one)
+          (omega only (aligned)) (omega only (inside)) two)
+        (omega only (aligned)) (omega only (inside)) three)
+      (omega only (aligned)) (omega only (inside)) four
+filled_keeps _ _ _ _ _ is _ _ = absurd (grind_qf only (is))
+
+-- A conditional word of any of the three forms.
+still_conditional : (offset : ℕ) (old new : List ℕ)
+    → KeepsKinds old new
+    → offset % 4 ≡ 0
+    → offset + 4 ≤ length old
+    → is_conditional_word (word_at offset old) ≡ true
+    → is_conditional_word (word_at offset new) ≡ true
+still_conditional offset old new keeps aligned inside is =
+    let word = word_at offset old in
+    elim (either (eqb (word / 2 ^ 24 % 256) 0x54 || eqb (word / 2 ^ 25 % 64) 26)
+        (eqb (word / 2 ^ 27 % 8) 3 && eqb (word / 2 ^ 24 % 4) 0) is) [
+      | inl one ↦ elim (either (eqb (word / 2 ^ 24 % 256) 0x54) (eqb (word / 2 ^ 25 % 64) 26) one) [
+        | inl branch ↦
+          let now = keeps.words bcond_kind offset aligned inside (grind_qf only (branch)) in
+          grind_qf only (now)
+        | inr compare ↦
+          let now = keeps.words compare_kind offset aligned inside (grind_qf only (compare)) in
+          grind_qf only (now)
+      ]
+      | inr literal ↦
+        let now = keeps.words literal_kind offset aligned inside (grind_qf only (literal), grind_qf only (literal)) in
+        grind_qf only (now.0, now.1)
+    ]
+
+-- What `misfit` asked still holds of the words that a filling has left. Each field asks for kinds of whole words.
+still_fits : (field : Field) (offset : ℕ) (old new : List ℕ)
+    → KeepsKinds old new
+    → is_instruction field ≡ true
+    → offset + width field ≤ length old
+    → fits field offset old ≡ true
+    → fits field offset new ≡ true
+still_fits Branch26 offset old new keeps _ inside fit =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let word : IsOfKind branch_kind (word_at offset new) =
+      keeps.words branch_kind offset (omega only (aligned)) (omega only (inside)) (grind_qf only (fit)) in
+    grind_qf only (aligned, word)
+still_fits (Branch26OrStub _) offset old new keeps _ inside fit =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let word : IsOfKind branch_kind (word_at offset new) =
+      keeps.words branch_kind offset (omega only (aligned)) (omega only (inside)) (grind_qf only (fit)) in
+    grind_qf only (aligned, word)
+still_fits Cond19 offset old new keeps _ inside fit =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let is : is_conditional_word (word_at offset old) ≡ true = grind_qf only (fit) in
+    let now : is_conditional_word (word_at offset new) ≡ true =
+      still_conditional offset old new keeps aligned (omega only (inside)) is in
+    grind_qf only (aligned, now)
+still_fits (Cond19OrStub _) offset old new keeps _ inside fit =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let is : is_conditional_word (word_at offset old) ≡ true = grind_qf only (fit) in
+    let now : is_conditional_word (word_at offset new) ≡ true =
+      still_conditional offset old new keeps aligned (omega only (inside)) is in
+    grind_qf only (aligned, now)
+still_fits AdrpAdd offset old new keeps _ inside fit =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let page : IsOfKind page_kind (word_at offset new) =
+      keeps.words page_kind offset (omega only (aligned)) (omega only (inside)) (grind_qf only (fit), grind_qf only (fit)) in
+    let low : IsOfKind add_kind (word_at (offset + 4) new) =
+      keeps.words add_kind (offset + 4) (omega only (aligned)) (omega only (inside)) (grind_qf only (fit)) in
+    grind_qf only (aligned, page.0, page.1, low)
+still_fits AdrpLdr offset old new keeps _ inside fit =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let page : IsOfKind page_kind (word_at offset new) =
+      keeps.words page_kind offset (omega only (aligned)) (omega only (inside)) (grind_qf only (fit), grind_qf only (fit)) in
+    let low : IsOfKind access_kind (word_at (offset + 4) new) =
+      keeps.words access_kind (offset + 4) (omega only (aligned)) (omega only (inside)) (grind_qf only (fit), grind_qf only (fit)) in
+    grind_qf only (aligned, page.0, page.1, low.0, low.1)
+still_fits MovWide offset old new keeps _ inside fit =
+    let aligned : offset % 4 ≡ 0 = grind_qf only (fit) in
+    let w0 : IsOfKind move_kind (word_at offset new) =
+      keeps.words move_kind offset (omega only (aligned)) (omega only (inside)) (grind_qf only (fit), grind_qf only (fit)) in
+    let w1 : IsOfKind move_kind (word_at (offset + 4) new) =
+      keeps.words move_kind (offset + 4) (omega only (aligned)) (omega only (inside)) (grind_qf only (fit), grind_qf only (fit)) in
+    let w2 : IsOfKind move_kind (word_at (offset + 8) new) =
+      keeps.words move_kind (offset + 8) (omega only (aligned)) (omega only (inside)) (grind_qf only (fit), grind_qf only (fit)) in
+    let w3 : IsOfKind move_kind (word_at (offset + 12) new) =
+      keeps.words move_kind (offset + 12) (omega only (aligned)) (omega only (inside)) (grind_qf only (fit), grind_qf only (fit)) in
+    grind_qf only (aligned, w0.0, w0.1, w1.0, w1.1, w2.0, w2.1, w3.0, w3.1)
+still_fits _ _ _ _ _ is _ _ = absurd (grind_qf only (is))
+
+-- What the linker fills in one after another: each relocation of code whose relocations all fill in instructions, lie
+-- inside it, and passed `misfit` on the unfilled bytes.
+pub relocated_low : (address : Symbol → ℕ) (base : ℕ) (relocations : List (Relocation Symbol)) (bytes : List ℕ)
+    → All (λ r. is_instruction r.field ≡ true) relocations
+    → AreInside relocations (length bytes)
+    → AllFit relocations bytes
+    → AreLow bytes
+    → AreLow (relocate address base relocations bytes)
+relocated_low _ _ [] bytes _ _ _ all = all
+relocated_low address base (r ∷ rest) bytes instructions inside fit all =
+    let here : is_instruction r.field ≡ true = All-head (λ r. is_instruction r.field ≡ true) r rest instructions in
+    let room : r.offset + width r.field ≤ length bytes =
+      All-head (λ r. r.offset + width r.field ≤ length bytes) r rest inside in
+    let its : fits r.field r.offset bytes ≡ true = All-head (λ r. fits r.field r.offset bytes ≡ true) r rest fit in
+    let target = address r.target in
+    let next = fill r.field r.offset (base + r.offset) target bytes in
+    let keeps : KeepsKinds bytes next = filled_keeps r.field r.offset (base + r.offset) target bytes here its room in
+    let others : All (λ r. is_instruction r.field ≡ true) rest =
+      All-tail (λ r. is_instruction r.field ≡ true) r rest instructions in
+    let still_inside : AreInside rest (length next) =
+      subst (λ (size : ℕ). AreInside rest size) (sym keeps.same_length)
+        (All-tail (λ r. r.offset + width r.field ≤ length bytes) r rest inside) in
+    let rest_inside : All (λ r. r.offset + width r.field ≤ length bytes) rest =
+      All-tail (λ r. r.offset + width r.field ≤ length bytes) r rest inside in
+    let rest_fit : All (λ r. fits r.field r.offset bytes ≡ true) rest =
+      All-tail (λ r. fits r.field r.offset bytes ≡ true) r rest fit in
+    let still_fit : AllFit rest next = λ index default under.
+      let found = get_or rest index default in
+      still_fits found.field found.offset bytes next keeps (others index default under) (rest_inside index default under)
+        (rest_fit index default under) in
+    relocated_low address base rest next others still_inside still_fit
+      (filled_low r.field r.offset (base + r.offset) target bytes here its room all)

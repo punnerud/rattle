@@ -47,7 +47,7 @@ arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object as
 arm64_processor {A}processor core std std_lemmas goal_lemmas limits base object assembler arm64_decoding
 arm64_order {A}order core std std_lemmas goal_lemmas
 arm64_leaving {A}leaving core goal_lemmas std
-arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding arm64_processor
+arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding arm64_processor arm64_leaving
 table_listings {B}abi/tables/listings core assembler std
 table_linking {B}abi/tables/linking core object assembler std
 recipes {B}abi/tables/recipes core layout table_linking object assembler base goal_lemmas limits mir std
@@ -89,7 +89,7 @@ THEOREMS = {
     "arm64_runtime_words": ["the runtime's words are decoded as specified"],
     "arm64_order": ["words_in_turns"],
     "arm64_leaving": ["the check of finished code finds each word that isn't by the rule"],
-    "arm64_theory": ["arm64_follows"],
+    "arm64_theory": ["arm64_follows", "baseline_leaves_high", "filled_low", "relocated_low"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
     "layout": ["its functions meet their contracts"],
@@ -107,13 +107,13 @@ THEOREMS = {
     "runtime_theory": ["its proofs, without the modules in left_out.tsv"],
     "arm64_loading": ["can_be_started"],
     "arm64_witness": ["its lemmas and proofs"],
-    "arm64_theorems": ["arm64_implements", "linked_implements", "never_race_in_turns", "runs_in_turns"],
+    "arm64_theorems": ["arm64_implements", "linked_implements", "never_race_in_turns", "runs_in_turns", "by_baseline", "by_optimizers", "atomics_on_each_thread"],
     "adapters": ["its functions meet their contracts"],
     "hosted": ["its functions meet their contracts"],
     "o3_graph": ["its functions meet their contracts"],
     "codegen": ["whole programs have code that does what their MIR says"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "reaches_main", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes", "measures_strings", "copies_strings", "records_bounds", "main_begins_ending", "ends_with", "reaches_main", "raises", "near_moves", "sized_keeps", "yields_keeps", "picks_sizes", "moves_only", "moves_make_room", "gives_back", "compares_names", "finds_setting", "reads_digits", "reads_setting", "given_entered", "closed_entered", "sizes_it", "guards_it", "fails_it", "looks", "settles_it", "maps_stack", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -125,7 +125,7 @@ PARTLY = {"linux": set(), "runtime_theory": {"Lemmas.Bridge"}, "x64_linking": {"
 
 # The logic's libraries: the folders of //bazel's own lists, and then the backend's.
 LOGIC_SETS = ("compiler_logic", "stated_logic", "logic", "linux_logic")
-LOGIC = [("RattleDarwin", "logic/darwin"), ("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
+LOGIC = [("RattleDarwin", "logic/darwin"), ("RattleMacos", "logic/macos/calls"), ("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
          ("RattleFunction", B + "refinement/function"), ("RattleThreads", B + "refinement/threads"),
          ("RattleUsable", B + "abi/layout/usable"), ("RattleTables", B + "abi/tables/model"),
          ("RattleTableRuntime", B + "abi/tables/runtime"), ("RattleTableAssembly", B + "abi/tables/assembly"),
@@ -444,6 +444,16 @@ def only_contracts():
     return rest
 
 
+# The uses of a module called Follows that a theorem's file may have. `Allows` and `Chip` of the assembler's say what rights allow and what
+# a processor is, and are let through from that module only.
+FOLLOWS_USED = r"(?! use (arm64_follows|Chip|Runs, advances, arrives)$)(?!(?<=assembler\.specs\.Follows) use Allows, Chip$)"
+
+
+def names_follows(text):
+    """Whether a theorem's file asks for the proof about the processor."""
+    return bool(re.search(r"\bFollows\b" + FOLLOWS_USED, text, re.M))
+
+
 def prove(proof, only=None):
     """`only` names the crates to prove, in place of all in THEOREMS. Then it's no full check."""
     names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "order", "loading", "witness", "theorems", "darwin") for f in
@@ -452,7 +462,7 @@ def prove(proof, only=None):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
     # A theorem that asks for the proof about the processor isn't the result.
     for f in files(HERE + "/theorems", ".antt"):
-        if re.search(r"\bFollows\b(?! use (arm64_follows|Chip|Runs, advances, arrives)$)", open(f"{HERE}/theorems/{f}").read(), re.M): raise Surprise(f"theorems/{f} names Follows")
+        if names_follows(open(f"{HERE}/theorems/{f}").read()): raise Surprise(f"theorems/{f} names Follows")
     wanted = [c for c in CRATES if not only or any(c in below(d) + [d] for d in only)]
     found = parts.left_out(proof, CRATES, wanted, THEOREMS)
     if said := parts.differs(found, OUT, not only): raise Surprise(said)
@@ -726,6 +736,12 @@ WRONG_RACES = [
     ("a piece may have other bytes than the step finds", [("    pub is_found : (k a : ℕ) → first ≤ k → k < parts.first t (suc n) → does_load does_it && has k a ≡ true", "    pub is_found : (k a : ℕ) → first ≤ k → k < parts.first t (suc n) → does_load does_it ≡ true")], "Pieces"),
     ("a safe source that may mix sizes", [("(never_mixes : ¬ MayMix source)\n", "(never_mixes : source ≡ source)\n")], "Safe"),
     ("a source that nothing says is safe", [("(safe : IsSafe source)", "(safe : source ≡ source)")], "Safe"),
+    # Each atomic of MIR is an ordered word in the code that the generators write.
+    ("the barrier is said to stand two words after a CASAL", [("HasWord image (wrap (address + 4)) 0xD50339BF", "HasWord image (wrap (address + 8)) 0xD50339BF")], "InCode"),
+    ("MIR's atomic store is said to be an exchange always", [("IsOrderedAs (writes _) (richer (store_release _ _ _)) = Unit\n", "")], "InCode"),
+    ("a plain access of MIR is said to be an atomic", [("BuiltinAnswer, atomic, fence, on_world", "BuiltinAnswer, atomic, fence, on_world, plain"),
+        ("IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\n", "IsAtAtomic (at_builtin (on_world fence) _ _) = Unit\nIsAtAtomic (at_builtin (on_world (plain _)) _ _) = Unit\n")], "InCode"),
+    ("a system may add an atomic access of its own", [("    → arm64_chip.MayRun image (Processor.atomic access) cpu\n\nmod", "    → cpu ≡ cpu\n\nmod")], "InCode"),
 ]
 
 
@@ -1051,7 +1067,7 @@ WRONG_ROUTINES = [
     ("a routine too many, which isn't made of words", "runtime", MACOS, "        crate::inputs::bounds(),\n    ];",
      '        crate::inputs::bounds(),\n        crate::routine(Runtime::Copy, "_copy", crate::breakpoint()),\n    ];', "runtime/proofs/Answers/MacObject.antt"),
     ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&begin::ends(), main));",
-     "asm.append(&crate::breakpoint());", "macos_arm64-start_code-returns-goal"),
+     "asm.append(&code_of(&begin::ends(), main));\n        asm.append(&crate::breakpoint());", "runtime/proofs/Answers/OwnStart.antt"),
     # The claim is about how many words the frame has. That they keep C's registers isn't said yet: M7.6.
     ("a frame for C without q14 and q15", "runtime", START, "for pair in 0..4u32 {\n        w.put(runtime_words::stp_q(", "for pair in 0..3u32 {\n        w.put(runtime_words::stp_q(",
      "macos_arm64-start-open_c_frame-returns-goal"),
@@ -1105,6 +1121,8 @@ WRONG_STEPS = [
      "w.put(runtime_words::mov_reg(25, 26));"),
     (STEPS_BEGIN, "macos_arm64-begin-reads_setting", "w.put(runtime_words::sub_imm(9, 9, 48));",
      "w.put(runtime_words::sub_imm(9, 9, 47));"),
+    (STEPS_BEGIN, "macos_arm64-begin-keeps_a_page", "w.put(runtime_words::add_imm(SP, SP, 128));",
+     "w.put(runtime_words::add_imm(SP, SP, 112));"),
     (STEPS_BEGIN, "macos_arm64-begin-maps_stack", "w.put(runtime_words::add_reg(4, 28, 27));",
      "w.put(runtime_words::add_reg(4, 28, 28));"),
     (STEPS_BEGIN, "macos_arm64-begin-ends", "w.put(runtime_words::and_low_byte(0, 0));",
@@ -1167,8 +1185,10 @@ WRONG_STEPS = [
      "&spawn_code(reserve / 2), entry)"),
     (MACOS, "macos_arm64-system_calls", "&system_call(call.1, call.2), main)",
      "&system_call(call.1, 0), main)"),
-    (MACOS, "macos_arm64-report_if_wanted", "&calling(routines::REPORT), main)",
-     "&calling(routines::WAKE), main)"),
+    (MACOS, "macos_arm64-report_if_wanted", "&reporting(), main)",
+     "&wake(), main)"),
+    ("../runtime/src/macos_arm64/syscalls.rt", "macos_arm64-syscalls-report", "w.put(runtime_words::movz(0, 2, 0));",
+     "w.put(runtime_words::movz(0, 1, 0));"),
     (RUNTIME, "unproved_object", "        return macos_arm64::object(main, calls, fills, defaults, reserve);\n",
      "        return macos_arm64::object(main, calls, fills, defaults, reserve / 2);\n"),
     (STEPS_ROUTINES, "macos_arm64-routines-overflow", "w.put(runtime_words::brk());",
@@ -1177,6 +1197,10 @@ WRONG_STEPS = [
      "let mut w = Words::new();\n    w.put(runtime_words::brk());\n    w\n"),
     (STEPS_PUSHED, "macos_arm64-pushed-system_call", "w.put(runtime_words::movz(6, number as u32, 0));",
      "w.put(runtime_words::movz(5, number as u32, 0));"),
+    (MACOS, "macos_arm64-foreign_routines", "pushed::call_c(code), main)",
+     "pushed::call_c(code / 2), main)"),
+    (MACOS, "macos_arm64-calling_c", "code_of(&pushed::calling(name), main)",
+     "code_of(&pushed::calling(\"abort\"), main)"),
     (MACOS, "macos_arm64-code_of", "symbol_of(reference.target, main))",
      "symbol_of(reference.target, Symbol::Runtime(Runtime::Start)))"),
     (STEPS_PUSHED, "macos_arm64-pushed-remap_pages", "    w.put(runtime_words::movz(0, 0, 0));\n    put_return(&mut w);\n    w\n}",
@@ -1293,16 +1317,34 @@ WRONG_CODE = [
 
 # What is said of macOS's answers, in `arm64_darwin`. Two of the changes are in files of `arm64_theorems`, which has to accept the first.
 WRONG_MACOS = [
+    ("no barrier before `pthread_create`", "darwin/lemmas/Spawning.antt", [("0x10000282, 0xD5033BBF, 0,", "0x10000282, 0xD503201F, 0,")], "ThreadBarriers"),
+    ("no barrier at the new thread's start", "darwin/lemmas/Child.antt", [("child_words = [ 0xD5033BBF,", "child_words = [ 0xD503201F,")], "ThreadBarriers"),
     ("only a comment in `Chosen`", "darwin/lemmas/Chosen.antt", [("-- SPDX-License-Identifier: Apache-2.0\n", "-- SPDX-License-Identifier: Apache-2.0\n-- .\n")], None),
     ("an import may change X19", "theorems/lemmas/InProcess.antt", [("pub kept : (number : ℕ) → 19 ≤ number", "pub kept : (number : ℕ) → 20 ≤ number")], "Answers"),
     ("the looser kernel may give an answer of another form", "darwin/lemmas/Loosest.antt", [
         ("AtCall service before × Returns service before result after", "AtCall service before × Returns service before (negsuc 5) after"), ("from RattleIntegers.Integer use ℤ", "from RattleIntegers.Integer use negsuc, ℤ")], "Loosest"),
     ("the looser kernel may answer another call so", "darwin/lemmas/Loosest.antt", [
         ("× (s.pc ≡ address_of (symbol_of call)) ×", "× (s.pc ≡ address_of (symbol_of maps_pages)) ×")], "Loosest"),
+    ("a place of another function is a start of a thread", "darwin/lemmas/Chosen.antt", [
+        ("(cond (is_other a) call_of_others (", "(cond (is_other a) to_create ("), ("others_here : chosen a ≡ call_of_others", "others_here : chosen a ≡ to_create"),
+        ("isn't call_of_others is refl second", "isn't to_create is refl second")], "Chosen"),
     ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear 0)", "to_give (cond (eqb first to_take) to_give 0)")], "Chosen"),
-    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) 0)))\n", "(word_there a % 2 ^ 32) 0xD503201F)))\n")], "Chosen"),
+    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) 0))))\n", "(word_there a % 2 ^ 32) 0xD503201F))))\n")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
         ("      cond (is_unmap a) to_spoil", "      cond (is_unmap a) 0xD503201F"), ("unmaps_here : chosen a ≡ to_spoil", "unmaps_here : chosen a ≡ 0xD503201F")], "Chosen"),
+    ("a function that shows nothing may make an atomic access", "darwin/specs/Chip.antt", [("IsPlain (atomic _) = ⊥", "IsPlain (atomic _) = Unit")], "Silent"),
+    ("only a low barrier of the image is kept from standing for a call", "darwin/lemmas/Chosen.antt", [
+        ("  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF\n",
+         "  is_barrier a = has_code a && (eqb (word_there a) 0xD50339BF && ltb a 0x1000)\n")], "Chosen"),
+    # `Turns` meets every premise of `Safe` at once. With a premise that can't be met, or a table that isn't as `Safe` asks, it has to fail.
+    ("the table of the turns' memory has all pages as free", "darwin/lemmas/Turns.antt", [
+        ("(first.memory.ram a) 1\n", "(first.memory.ram a) 0\n")], "Turns"),
+    ("`Safe` asks that the source never mixes sizes and that it does", "theorems/lemmas/Safe.antt", [
+        ("    (never_mixes : ¬ MayMix source)\n", "    (never_mixes : (¬ MayMix source) × MayMix source)\n"),
+        ("ram as_origin answers_fit never_mixes\n", "ram as_origin answers_fit never_mixes.0\n")], "Turns"),
+    ("`Safe` asks that the first thread has its stack and has none", "theorems/lemmas/Safe.antt", [
+        ("(has_stack : is_some given ≡ true)\n", "(has_stack : (is_some given ≡ true) × (is_some given ≡ false))\n"),
+        ("(starts.has_pages a has_stack).0", "(starts.has_pages a has_stack.0).0")], "Turns"),
 ]
 
 
@@ -1321,7 +1363,9 @@ def wrong_macos(tree, proof):
             print(f"accepted: control, {name}", flush=True)
         elif not code: raise Surprise(f"accepted, but wrong: {name}")
         elif not re.search(rf"--> \S*arm64/darwin/lemmas/{module}\.antt", said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
-        else: print(f"refused in {module}: {name}", flush=True)
+        else:
+            refused.keep(OUT + "/said", name, said)
+            print(f"refused in {module}: {name}", flush=True)
     shutil.rmtree(keep)
     return sum(1 for *_, module in WRONG_MACOS if module)
 

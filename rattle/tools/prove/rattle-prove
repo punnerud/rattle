@@ -49,24 +49,27 @@ options:
   --proof CRATE/NAME=FILE   a file of the crate's proofs/, for a crate whose ROOT is a file
   --spec CRATE/NAME=FILE    a file of the crate's specs/, the same way
   --prove-only              stop after the last crate's typing, with no verdict
-  --objects LIST            aarch64-macos: also write LIST, what the link takes, one tab-separated line each:
+  --objects LIST            aarch64-macos: compile the sources again after the verdict, a crate at a time, link those
+                            objects, and write LIST, what the link takes, one tab-separated line each:
                             `crate NAME DIR` for the program and every crate below it, dependencies first
                             (DIR holds NAME.rto, the object, and NAME.interface, NAME.rtc and
                             NAME.object.words, the words its object step ran with), then `runtime DIR`
                             (DIR holds shim.o and threads.o, the runtime's C half)
   --validation-inputs FILE  with --objects, record the logic, std and linker inputs for the native MIR checker
-  --no-link                 aarch64-macos: stop after the objects, with no executable; for a caller that
+  --no-link                 aarch64-macos: the same, but stop after the objects, with no executable; for a caller that
                             links them with foreign objects itself (tools/rattle-mac/build.sh --prove)
   --verbose                 print each step's command
   -O3, --baseline, --fuel COUNT, --no-fallback, --stack-size BYTES, --table-space BYTES,
   --processor NAME, --mir   passed to the verdict (the processor to theorem too)
 
-For x86_64-linux, the verdict writes the executable: it compiles the MIR that it proved. For aarch64-macos,
-the verdict checks the same and writes that MIR to FILE.mir; the executable is then compiled from the same
-sources by the baseline arm64 generator (`object --baseline`, `link`), which is tested but not proved, and
-linked with the runtime's C half (clang, and cc unless rattle's link takes --executable). There std is proved
-and compiled with --feature std/linux-calls: it makes Linux's system calls, which the runtime's shim
+The verdict writes the executable: it compiles the MIR that it proved. For aarch64-macos the baseline generator
+does it, and the runtime's C half (clang) is linked in. No theorem covers that file, that half or the writer. There
+std is proved and compiled with --feature std/linux-calls: it makes Linux's system calls, which the runtime's shim
 (compiler/backend/runtime/darwin/shim.c) carries out with libSystem.
+
+With --objects or --no-link, the verdict writes its MIR to FILE.mir instead, and the program is compiled from the
+sources. The driver refuses if a source has another checksum before or after that than it had before the proofs. That
+the sources give the same MIR both times is trusted.
 
 A crate's folder may have a BUILD.bazel with a rattle_library or rattle_binary rule, whose attributes
 needs_type_depth, sliced, unproved, axioms, const_eval and large are used as Bazel uses them.
@@ -123,12 +126,15 @@ library_cached=${RATTLE_PROVE_LIBRARY_CACHED:-0}
 output='' work='' threads='' target='' max_type_depth='' library_override='' untracked=0
 prove_only=0 verbose=0 objects_list='' validation_inputs='' no_link=0
 verdict_options=() processor=() crates=() explicit_files=()
+# --system macos, left out of the help until macOS's names can be used outside our tests.
+# Its verdict writes no program (yet): it writes the MIR, and the link makes the program from it.
+system_words=()
 
 while [ $# -gt 0 ]; do
   case $1 in
     --help | -h) usage; exit 0 ;;
     --output | --rattle | --source | --cache | --key-cache | --key-source | --key-rattle | --work | --threads | --target | --max-type-depth | \
-      --library-crates | --proof | --spec | --fuel | --stack-size | --table-space | --processor | --objects | --validation-inputs)
+      --library-crates | --proof | --spec | --fuel | --stack-size | --table-space | --processor | --objects | --validation-inputs | --system)
       [ $# -ge 2 ] || usage_error "$1 needs a value"
       case $1 in
         --output) output=$2 ;;
@@ -147,6 +153,8 @@ while [ $# -gt 0 ]; do
         --validation-inputs) validation_inputs=$2 ;;
         --proof | --spec) explicit_files+=("${1#--} $2") ;;
         --processor) processor=(--processor "$2") ;;
+        --system)
+          case $2 in linux) ;; macos) system_words=(--system macos) ;; *) usage_error "--system is linux or macos" ;; esac ;;
         *) verdict_options+=("$1" "$2") ;;
       esac
       shift 2
@@ -201,6 +209,15 @@ if [ -n "$objects_list" ] || [ $no_link = 1 ]; then
 fi
 limit_words=()
 [ -z "$max_type_depth" ] || limit_words=(--max-type-depth "$max_type_depth")
+# Only the baseline generator has a promise about a Mac program. Say so before any proof is checked. `--fuel` and
+# `--no-fallback` are for the other two.
+if [ "$target" = aarch64-macos ] && [ $prove_only = 0 ] && ! contains --mir "${verdict_options[*]-}"; then
+  for it in ${verdict_options[@]+"${verdict_options[@]}"}; do
+    case $it in -O3 | --fuel | --no-fallback)
+      usage_error "$it isn't available with a proof for aarch64-macos yet: leave it out to get the baseline generator" ;;
+    esac
+  done
+fi
 
 # ---------------------------------------------------------------------------------------------------- steps
 
@@ -220,13 +237,38 @@ run() {
   [ $verbose = 0 ] || say "  $step of $crate: $(($(date +%s) - start)) s"
 }
 
+# ---------------------------------------------------------------------------------------------------- the record
+
+# record: writes $output.sha256 beside a finished Mac program, so that `shasum -a 256 -c` shows a later change. The
+# verdict is named by the SHA-256 of the SHA-256s of the theorems that it was given, in order.
+record() {
+  local hash verdict it
+  hash=$(sha256_of "$output") || die "can't read $output"
+  verdict=$(for it in "${theorems[@]}"; do sha256_of "$it"; done | sha256_stdin)
+  {
+    echo "# The SHA-256 of the program that rattle-prove made. It shows that the file is the one made then."
+    echo "# It says nothing of whether the linker or the C start of the runtime did right."
+    echo "# compiler $rattle_sum"
+    echo "# verdict $verdict"
+    echo "$hash  $(basename "$output")"
+  } > "$output.sha256" || die "can't write $output.sha256"
+  say "$program: SHA-256 of the program: $hash (in $output.sha256; it shows a later change, not that the linker or the C start did right)"
+}
+
 # ---------------------------------------------------------------------------------------------------- the logic
 
 # logic_sets: NAME FOLDER for each library of bazel/BUILD.bazel's logic() blocks that a verdict has
 # (compiler_logic, stated_logic, logic and linux_logic, each adding to the one before), dependencies first.
 logic_sets() {
   local set label name folder
-  for set in compiler_logic stated_logic logic linux_logic; do
+  # The macOS set comes right after those that the compiler was built with, where the compiler looks for it.
+  local sets='compiler_logic stated_logic logic linux_logic'
+  [ ${#system_words[@]} = 0 ] || sets='compiler_logic stated_logic macos logic linux_logic'
+  for set in $sets; do
+    if [ $set = macos ]; then
+      echo 'logic/macos/calls RattleMacos'
+      continue
+    fi
     awk -v set="$set" '
       $0 == "    name = \"" set "\"," { inside = 1; next }
       inside && /^\)/ { exit }
@@ -298,6 +340,8 @@ prepare_logic() {
   write_call_table "$fresh/call-table/src" || die "can't write the call table"
   : > "$fresh/logic.hashes"
   logic_sets > "$fresh/sets" || die "can't read bazel/BUILD.bazel"
+  [ ${#system_words[@]} = 0 ] || printf '%s %s\n' RattleMacosSignatures logic/macos/signatures \
+    RattleMacosHost logic/macos/host >> "$fresh/sets"
   while read -r name folder; do
     case $folder in
       @table) abs=$fresh/call-table ;;
@@ -492,12 +536,27 @@ libraries_for() {
   [ -z "$list" ] || printf -- '--library-crates\n%s\n' "${list#,}"
 }
 
+# sources_of CRATE: the checksums of the files that its steps read
+sources_of() {
+  local name=$1 folder root line
+  folder=$(get "$name" folder) root=$(get "$name" root)
+  if [ -n "$folder" ]; then
+    (cd "$folder" && find -L . -type f \( -path './src/*' -o -path './specs/*' -o -path './lemmas/*' -o -path './proofs/*' -o -name BUILD.bazel \) | sort |
+      tr '\n' '\0' | xargs -0 sh -c "$sha256_command" sum)
+  else
+    (cd "$(dirname "$root")" && find -L . -type f \( -name '*.rt' -o -name '*.rs' \) | sort | tr '\n' '\0' | xargs -0 sh -c "$sha256_command" sum)
+  fi
+  # The files beside the source that the words name (explicit --proof and --spec files).
+  for line in $(get "$name" proofs) $(get "$name" specs); do
+    case $line in *=*) sha256_files "${line#*=}" ;; esac
+  done
+}
+
 # crate_key CRATE WORDS...: what its outputs are made from: the steps' words (with @DIR@ for its own folder),
 # rattle, and the bytes of every file that the words name or that its folder has.
 crate_key() {
-  local name=$1 folder root line
+  local name=$1 line
   shift
-  folder=$(get "$name" folder) root=$(get "$name" root)
   {
     echo "rattle-prove crate 1"
     echo "rattle $key_rattle"
@@ -515,16 +574,7 @@ crate_key() {
       }
       $0 == "--threads" { getline; next }
       { print swap(swap($0, from, to), source, key_source) }'
-    if [ -n "$folder" ]; then
-      (cd "$folder" && find -L . -type f \( -path './src/*' -o -path './specs/*' -o -path './lemmas/*' -o -path './proofs/*' -o -name BUILD.bazel \) | sort |
-        tr '\n' '\0' | xargs -0 sh -c "$sha256_command" sum)
-    else
-      (cd "$(dirname "$root")" && find -L . -type f \( -name '*.rt' -o -name '*.rs' \) | sort | tr '\n' '\0' | xargs -0 sh -c "$sha256_command" sum)
-    fi
-    # The files beside the source that the words name (explicit --proof and --spec files).
-    for line in $(get "$name" proofs) $(get "$name" specs); do
-      case $line in *=*) sha256_files "${line#*=}" ;; esac
-    done
+    sources_of "$name"
     # The dependencies' outputs are named by their folders, which their keys name, or else by their keys here.
     for line in $(get "$name" deps); do echo "dependency $line $(get "$line" key)"; done
   } | sha256_stdin
@@ -602,6 +652,8 @@ $(get "$name" proofs)"
     --threads "$threads" "${logic_common[@]}" ${limit_words[@]+"${limit_words[@]}"} ${typing_contracts[@]+"${typing_contracts[@]}"}
     "$dir/$name.theorem" ${sliced[@]+"${sliced[@]}"})
 
+  # First, so that a change while the key is made is seen by `object`.
+  put "$name" sources "$(sources_of "$name")"
   key=$(crate_key "$name" interface "${interface_words[@]}" contracts "${contracts_words[@]}" theorem "${theorem_words[@]}" \
     typing "${typing_words[@]}") || die "can't hash $name"
   put "$name" key "$key"
@@ -657,22 +709,60 @@ done
 words libraries "$(libraries_for "$program" verdict)"
 axioms=()
 for it in $(get "$program" axioms); do axioms+=(--axiom "$it"); done
-# A verdict writes x86-64 Linux code. For aarch64-macos it writes the MIR that it verified, and the
-# executable is compiled from the same sources by the baseline arm64 backend, which is tested, not proved.
+# The runtime's C half for macOS (compiler/backend/runtime/darwin), compiled once. Sets c_dir.
+compile_runtime() {
+  local darwin c_key it
+  darwin=$source_dir/compiler/backend/runtime/darwin
+  # The oldest macOS that runs what is built. clang, cc, rustc and cargo all read this. The runtime calls functions that
+  # came with 13.0. A program with an older one in its header would fail at its start there.
+  case ${MACOSX_DEPLOYMENT_TARGET:=13.0} in
+    [0-9] | [0-9].* | 1[0-2] | 1[0-2].*)
+      echo "rattle-prove: MACOSX_DEPLOYMENT_TARGET is $MACOSX_DEPLOYMENT_TARGET, but Rattle needs macOS 13.0, so that is used" >&2
+      MACOSX_DEPLOYMENT_TARGET=13.0 ;;
+  esac
+  export MACOSX_DEPLOYMENT_TARGET
+  c_key=$({ echo "$MACOSX_DEPLOYMENT_TARGET"; cat "$darwin"/*.c "$darwin"/*.h; } | sha256_stdin)
+  c_dir=$cache/darwin-${c_key:0:20}
+  if [ -n "$validation_inputs" ]; then
+    # The ordinary cache only keys on source bytes. Typed checks also
+    # compare both objects against the current Clang, SDK and target.
+    c_dir=$(mktemp -d "$work/darwin.XXXXXXXX") || die "cannot stage the Darwin runtime for validation"
+  fi
+  if [ ! -f "$c_dir/threads.o" ]; then
+    command -v clang > /dev/null || die "the macOS runtime needs clang (xcode-select --install)"
+    mkdir -p "$c_dir" || die "can't create $c_dir"
+    for it in shim threads; do
+      say "runtime: clang $it.c"
+      clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$darwin/$it.c" -o "$c_dir/$it.o.$$" && mv "$c_dir/$it.o.$$" "$c_dir/$it.o" ||
+        die "clang failed on $darwin/$it.c"
+    done
+  fi
+}
+
+# The executable is compiled from the MIR that the verdict verified. For aarch64-macos that takes the runtime's C half.
+# With --objects or --no-link it only writes that MIR, and the sources are compiled after it.
 verdict_output=$output
 if [ "$target" = aarch64-macos ] && ! contains --mir "${verdict_options[*]-}"; then
-  for it in ${verdict_options[@]+"${verdict_options[@]}"}; do
-    case $it in -O3 | --fuel | --no-fallback) usage_error "aarch64-macos has only the baseline generator, so $it doesn't apply" ;; esac
-  done
-  verdict_output=$output.mir
-  verdict_options+=(--mir)
+  # A verdict's own program has the runtime that names no calls of macOS, so such a program is linked from the MIR.
+  if [ -n "$objects_list" ] || [ $no_link = 1 ] || [ ${#system_words[@]} != 0 ]; then
+    verdict_output=$output.mir
+    verdict_options+=(--mir)
+  else
+    compile_runtime
+    contains --baseline "${verdict_options[*]-}" || verdict_options+=(--baseline)
+    verdict_options+=(--executable --native-object "$c_dir/shim.o" --native-object "$c_dir/threads.o")
+  fi
 fi
-rm -rf "$verdict_output" "$verdict_output.cache"
+rm -rf "$verdict_output" "$verdict_output.cache" "$output.sha256"
 run "$program" verdict --crate-name "$program" ${libraries[@]+"${libraries[@]}"} --output "$verdict_output" \
   --threads "$threads" "${target_words[@]}" ${axioms[@]+"${axioms[@]}"} "${logic_words[@]}" --checked-logic "$logic_dir/checked" \
-  "${limit_words[@]}" ${verdict_options[@]+"${verdict_options[@]}"} ${processor[@]+"${processor[@]}"} "${theorems[@]}"
+  "${limit_words[@]}" ${verdict_options[@]+"${verdict_options[@]}"} ${processor[@]+"${processor[@]}"} \
+  ${system_words[@]+"${system_words[@]}"} "${theorems[@]}"
 if [ "$verdict_output" = "$output" ]; then
   say "$program: the verdict holds; wrote $output"
+  [ "$target" != aarch64-macos ] || [ "$output" = /dev/null ] || contains --mir "${verdict_options[*]-}" ||
+    say "$program: the baseline generator made this program"
+  [ "$target" != aarch64-macos ] || [ "$output" = /dev/null ] || contains --mir "${verdict_options[*]-}" || record
   exit 0
 fi
 say "$program: the verdict holds; wrote the MIR that it verified to $verdict_output"
@@ -680,6 +770,7 @@ say "$program: the verdict holds; wrote the MIR that it verified to $verdict_out
 # object CRATE: its baseline object for the target, beside its other outputs
 object() {
   local name=$1 dir it interfaces=() key features step_words
+  [ "$(sources_of "$name")" = "$(get "$name" sources)" ] || die "$name: a source changed after the proofs began, so run this again"
   dir=$(get "$name" dir) key=$(get "$name" key)
   if [ -f "$dir/$name.object.done" ] && [ "$(cat "$dir/$name.object.done")" = "$key" ] && [ -f "$dir/$name.object.words" ]; then
     return 0
@@ -693,37 +784,14 @@ object() {
   step_words=(--baseline --crate-name "$name" ${libraries[@]+"${libraries[@]}"} ${features[@]+"${features[@]}"} --threads "$threads"
     --output "$dir/$name.rto" "${target_words[@]}" ${limit_words[@]+"${limit_words[@]}"} ${interfaces[@]+"${interfaces[@]}"} "$(get "$name" root)")
   run "$name" object "${step_words[@]}"
+  [ "$(sources_of "$name")" = "$(get "$name" sources)" ] ||
+    { rm -f "$dir/$name.rto"; die "$name: a source changed after the proofs began, so run this again"; }
   # The words, one per line: what was compiled, with which --feature, can be read and run again.
   printf '%s\n' "${step_words[@]}" > "$dir/$name.object.words"
   printf '%s\n' "$key" > "$dir/$name.object.done"
 }
 
-# The runtime's C halves for macOS (compiler/backend/runtime/darwin), compiled once.
-darwin=$source_dir/compiler/backend/runtime/darwin
-# The oldest macOS that runs what is built. clang, cc, rustc and cargo all read this. The runtime calls functions that
-# came with 13.0. A program with an older one in its header would fail at its start there.
-case ${MACOSX_DEPLOYMENT_TARGET:=13.0} in
-  [0-9] | [0-9].* | 1[0-2] | 1[0-2].*)
-    echo "rattle-prove: MACOSX_DEPLOYMENT_TARGET is $MACOSX_DEPLOYMENT_TARGET, but Rattle needs macOS 13.0, so that is used" >&2
-    MACOSX_DEPLOYMENT_TARGET=13.0 ;;
-esac
-export MACOSX_DEPLOYMENT_TARGET
-c_key=$({ echo "$MACOSX_DEPLOYMENT_TARGET"; cat "$darwin"/*.c "$darwin"/*.h; } | sha256_stdin)
-c_dir=$cache/darwin-${c_key:0:20}
-if [ -n "$validation_inputs" ]; then
-  # The ordinary cache only keys on source bytes. Typed checks also
-  # compare both objects against the current Clang, SDK and target.
-  c_dir=$(mktemp -d "$work/darwin.XXXXXXXX") || die "cannot stage the Darwin runtime for validation"
-fi
-if [ ! -f "$c_dir/threads.o" ]; then
-  command -v clang > /dev/null || die "the macOS runtime needs clang (xcode-select --install)"
-  mkdir -p "$c_dir" || die "can't create $c_dir"
-  for it in shim threads; do
-    say "runtime: clang $it.c"
-    clang -arch arm64 -Wall -Werror -Werror=unguarded-availability-new -O2 -c "$darwin/$it.c" -o "$c_dir/$it.o.$$" && mv "$c_dir/$it.o.$$" "$c_dir/$it.o" ||
-      die "clang failed on $darwin/$it.c"
-  done
-fi
+compile_runtime
 
 take_lock "$lock" rattle-prove || die "can't take $lock"
 trap 'give_lock "$lock"' EXIT
@@ -750,6 +818,9 @@ if [ -n "$objects_list" ]; then
   { for name in $(get "$program" below) "$program"; do printf 'crate\t%s\t%s\n' "$name" "$(get "$name" dir)"; done
     printf 'runtime\t%s\n' "$c_dir"; } > "$objects_list" || die "can't write $objects_list"
 fi
+# The link checks that the verdict was proved with the system that it links.
+link_system=(${system_words[@]+"${system_words[@]}"})
+[ ${#system_words[@]} = 0 ] || link_system+=(--verdict "$verdict_output")
 if [ $no_link = 1 ]; then
   say "$program: compiled for aarch64-macos by the baseline generator from the sources that the verdict holds for; not linked (--no-link)${objects_list:+, the objects are listed in $objects_list}"
   exit 0
@@ -757,13 +828,15 @@ fi
 rm -f "$output"
 if "$rattle" --help 2> /dev/null | grep -q -- '--executable'; then
   run "$program" link --unproved --crate-name "$program" --output "$output" --threads "$threads" "${target_words[@]}" \
-    --executable --native-object "$c_dir/shim.o" --native-object "$c_dir/threads.o" ${link_options[@]+"${link_options[@]}"} "${objects[@]}"
+    --executable --native-object "$c_dir/shim.o" --native-object "$c_dir/threads.o" ${link_options[@]+"${link_options[@]}"} \
+    ${link_system[@]+"${link_system[@]}"} "${objects[@]}"
 else
   # An older rattle writes the program's Mach-O object, and Apple's linker makes the executable (P3.9).
   run "$program" link --unproved --crate-name "$program" --output "$work/$program.o" --threads "$threads" "${target_words[@]}" \
-    ${link_options[@]+"${link_options[@]}"} "${objects[@]}"
+    ${link_options[@]+"${link_options[@]}"} ${link_system[@]+"${link_system[@]}"} "${objects[@]}"
   say "$program: cc"
   cc -arch arm64 "$work/$program.o" "$c_dir/shim.o" "$c_dir/threads.o" -o "$output" && codesign -v "$output" ||
     die "cc or codesign failed on $work/$program.o"
 fi
 say "$program: wrote $output, compiled for aarch64-macos by the baseline generator from the sources that the verdict holds for"
+record

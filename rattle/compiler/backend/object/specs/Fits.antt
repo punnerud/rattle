@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What has to stand where a relocation is filled in: on arm64, an instruction of the relocation's kind, on a whole word.
+-- Filling in such a word keeps its registers. A `NearWord`, an `Abs64` and x86's fields fill in data or x86 code, and
+-- nothing is asked of them.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.base.specs.Text use Bytes
+from Rattle.object.specs.Code use width, word_at
+from Rattle.object.types use
+    AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub, MovWide, relocation-Field as Field,
+    relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from RattleLemmas.Quantifiers use All
+from native.Bool use eqb
+from std.Bool use Bool, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Path use ◌≡◌
+
+-- `B` or `BL`.
+abbrev pub is_branch_word : ℕ → Bool
+is_branch_word w = eqb (w / 2 ^ 26 % 32) 5
+
+-- `B.cond`, `CBZ` or `CBNZ`, or a literal `LDR`.
+abbrev pub is_conditional_word : ℕ → Bool
+is_conditional_word w =
+    eqb (w / 2 ^ 24 % 256) 0x54 || eqb (w / 2 ^ 25 % 64) 26 || (eqb (w / 2 ^ 27 % 8) 3 && eqb (w / 2 ^ 24 % 4) 0)
+
+-- `ADRP`.
+abbrev pub is_page_word : ℕ → Bool
+is_page_word w = eqb (w / 2 ^ 31 % 2) 1 && eqb (w / 2 ^ 24 % 32) 16
+
+-- A 64-bit `ADD` of an unshifted constant.
+abbrev pub is_add_word : ℕ → Bool
+is_add_word w = eqb (w / 2 ^ 22 % 1024) 0x244
+
+-- A load or store with an unsigned offset.
+abbrev pub is_access_word : ℕ → Bool
+is_access_word w = eqb (w / 2 ^ 27 % 8) 7 && eqb (w / 2 ^ 24 % 4) 1
+
+-- A 64-bit `MOVZ` or `MOVK`.
+abbrev pub is_move_word : ℕ → Bool
+is_move_word w = eqb (w / 2 ^ 23 % 64) 37 && eqb (w / 2 ^ 30 % 4) 3
+
+abbrev pub fits : (field : Field) (offset : ℕ) (bytes : Bytes) → Bool
+fits Branch26 offset bytes = eqb (offset % 4) 0 && is_branch_word (word_at offset bytes)
+fits (Branch26OrStub _) offset bytes = eqb (offset % 4) 0 && is_branch_word (word_at offset bytes)
+fits Cond19 offset bytes = eqb (offset % 4) 0 && is_conditional_word (word_at offset bytes)
+fits (Cond19OrStub _) offset bytes = eqb (offset % 4) 0 && is_conditional_word (word_at offset bytes)
+fits AdrpAdd offset bytes =
+    eqb (offset % 4) 0 && is_page_word (word_at offset bytes) && is_add_word (word_at (offset + 4) bytes)
+fits AdrpLdr offset bytes =
+    eqb (offset % 4) 0 && is_page_word (word_at offset bytes) && is_access_word (word_at (offset + 4) bytes)
+fits MovWide offset bytes =
+    eqb (offset % 4) 0 && is_move_word (word_at offset bytes) && is_move_word (word_at (offset + 4) bytes)
+    && is_move_word (word_at (offset + 8) bytes) && is_move_word (word_at (offset + 12) bytes)
+fits _ _ _ = true
+
+-- Each of them finds a word of its kind.
+abbrev pub AllFit : List (Relocation Symbol) → Bytes → Type 0
+AllFit relocations bytes = All (λ r. fits r.field r.offset bytes ≡ true) relocations

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""lemmas.py [all]: compiler/lemmas_test.sh, as it is, on the compiler for x86-64 and on the one for ARM64.
+"""lemmas.py [all] [arm64]: compiler/lemmas_test.sh, as it is, on the compiler for x86-64 and on the one for ARM64.
 
 That test fails if a clause or a spec names a module of a crate's lemmas/, which a reader of the specs may skip. It finds the crates by their
 build files, so it needs a tree with each crate once. For x86-64 that is the original's folders, without ours. For ARM64 it is those with the files of
 over/ in their place, and with our crates. The test passes over a crate whose build file has no name, without a word. So such a crate of ours gets the name
 that our scripts have for it, a name that differs from theirs is a fault, and so is any folder with src/ and lemmas/ that has no name in the end.
-It stops at the first thing that it refuses. With `all`, a copy of it goes on and prints the rest too. It needs bash 4.4 or newer, and GNU's sed, find and grep."""
+It stops at the first thing that it refuses. With `all`, a copy of it goes on and prints the rest too. With `arm64`, only the compiler for ARM64 is tested. It needs bash 4.4 or newer, and GNU's sed, find and grep."""
 import os, re, shutil, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
 
@@ -73,10 +73,11 @@ def check(arm64, whole=False):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["all"]): sys.exit(__doc__)
+    words = sys.argv[1:]
+    if set(words) - {"all", "arm64"}: sys.exit(__doc__)
     bad = 0
-    for arm64 in (False, True):
-        code, said = check(arm64, bool(sys.argv[1:]))
+    for arm64 in (True,) if "arm64" in words else (False, True):
+        code, said = check(arm64, "all" in words)
         print(f"== lemmas_test on {'arm64' if arm64 else 'x86-64'}: exit {code}\n{said}", end="")
         bad |= code != 0
     sys.exit(bad)

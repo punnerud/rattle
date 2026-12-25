@@ -1,0 +1,453 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The program of `Handed` with the store after the call has a race.** The first thread starts a thread and only then stores the word
+-- that the new thread loads:
+--
+--     dmb    ish             4
+--     bl     pthread_create  8, which goes to the place that stands for the call, at 16: two steps, and X0 is where the ID goes
+--     str    w20, [x19]      12, in registers that a call keeps
+--
+-- and the new thread, from 20, `dmb ish` and `ldr w2, [x0]`. In the code with the gates, the first thread's turn at the call opens the
+-- gate, its next turn writes the new thread's ID, the new thread's turn finds the gate open, and then the next accesses of the two are the store
+-- and the load of one word, both plain
+-- (`late_write_races`). So the store of `Handed` has to come before the call.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Arm64.Decode use decode, decode_more, richer
+use Arm64.Richer
+use Arm64.RicherRuns
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Feels use blank
+from Rattle.arm64_order.specs.Lemmas.Granting use gate_of, gates, granting, grants, opens, same_opens, started
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces, Races
+from Rattle.arm64_order.specs.Lemmas.Starting use
+    at_gate, awaiting, behind, is_as_before, is_gate, is_gate_self, lag, lag_first, lag_past, opened, opening, runs
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, all_below, code, has_piece, state
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Allowed, Code, History, State, and_next, at_first, begins, giving, gives_here, memory_after, or_else, run, slot_here,
+    slot_there, step, then
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.List use List, [], ◌∷◌
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub word_at : (address : ℕ) → ℕ
+word_at pc =
+    cond (eqb pc 4) 0xD5033BBF (cond (eqb pc 8) 0x94000002 (cond (eqb pc 12) 0xB9000274 (cond (eqb pc 16) 0x100000020
+      (cond (eqb pc (16 + 2 ^ 64)) 0x100000021
+      (cond (eqb pc 20) 0xD5033BBF (cond (eqb pc 24) 0xB9400002 (cond (eqb pc 28) 0x14000000 0)))))))
+
+abbrev pub start : (thread : ℕ) → Registers
+start zero = record blank { pc = 4; x = λ n. cond (eqb n 0) 80 (cond (eqb n 19) 64 (cond (eqb n 20) 0x04030201 (cond (eqb n 103) 1 0))); }
+start (suc zero) = record blank { pc = 20; x = λ n. cond (eqb n 0) 64 0; }
+start (suc (suc _)) = record blank { pc = 28 }
+
+-- The first thread has a turn for the call, empty, one for the write of the ID and one for its store. The new thread has one for its load.
+abbrev first_0 : (step : ℕ) → ℕ
+first_0 zero = 0
+first_0 (suc zero) = 0
+first_0 (suc (suc zero)) = 0
+first_0 (suc (suc (suc zero))) = 1
+first_0 (suc (suc (suc (suc zero)))) = 2
+first_0 (suc (suc (suc (suc (suc _))))) = 3
+
+abbrev first_1 : (step : ℕ) → ℕ
+first_1 zero = 0
+first_1 (suc zero) = 0
+first_1 (suc (suc _)) = 1
+
+abbrev first_of : (thread step : ℕ) → ℕ
+first_of zero n = first_0 n
+first_of (suc zero) n = first_1 n
+first_of (suc (suc _)) _ = 0
+
+abbrev number_0 : (slot : ℕ) → ℕ
+number_0 zero = 2
+number_0 (suc zero) = 3
+number_0 (suc (suc _)) = 4
+
+abbrev number_of : (thread slot : ℕ) → ℕ
+number_of zero j = number_0 j
+number_of (suc zero) _ = 1
+number_of (suc (suc _)) _ = 0
+
+abbrev offset_of : (thread slot : ℕ) → ℕ
+offset_of zero (suc (suc (suc _))) = 4
+offset_of (suc zero) (suc _) = 4
+offset_of _ _ = 0
+
+abbrev size_of : (thread slot : ℕ) → ℕ
+size_of zero (suc zero) = 8
+size_of zero (suc (suc zero)) = 4
+size_of (suc zero) zero = 4
+size_of _ _ = 0
+
+abbrev pub parts : Parts
+parts = record {
+  first = first_of;
+  number = number_of;
+  offset = offset_of;
+  size = size_of;
+  limit = 128;
+  is_first = begins;
+  numbers_rise = rise;
+  rises = first_rises;
+  is_begun = begun;
+  is_in = inside;
+  apart = one_by_one;
+}
+  where
+    begins : (t : ℕ) → first_of t 0 ≡ 0
+    begins zero = refl
+    begins (suc zero) = refl
+    begins (suc (suc _)) = refl
+
+    rise : (t j later : ℕ) → j ≤ later → number_of t j ≤ number_of t later
+    rise zero zero zero _ = omega
+    rise zero zero (suc zero) _ = omega
+    rise zero zero (suc (suc _)) _ = omega
+    rise zero (suc zero) zero low = absurd (omega only low)
+    rise zero (suc zero) (suc zero) _ = omega
+    rise zero (suc zero) (suc (suc _)) _ = omega
+    rise zero (suc (suc _)) zero low = absurd (omega only low)
+    rise zero (suc (suc _)) (suc zero) low = absurd (omega only low)
+    rise zero (suc (suc _)) (suc (suc _)) _ = omega
+    rise (suc zero) _ _ _ = omega
+    rise (suc (suc _)) _ _ _ = omega
+
+    first_rises : (t n : ℕ) → first_of t n ≤ first_of t (suc n)
+    first_rises zero zero = omega
+    first_rises zero (suc zero) = omega
+    first_rises zero (suc (suc zero)) = omega
+    first_rises zero (suc (suc (suc zero))) = omega
+    first_rises zero (suc (suc (suc (suc zero)))) = omega
+    first_rises zero (suc (suc (suc (suc (suc _))))) = omega
+    first_rises (suc zero) zero = omega
+    first_rises (suc zero) (suc zero) = omega
+    first_rises (suc zero) (suc (suc _)) = omega
+    first_rises (suc (suc _)) _ = omega
+
+    begun : (t j : ℕ) → first_of t (number_of t j) ≤ j
+    begun zero zero = omega
+    begun zero (suc zero) = omega
+    begun zero (suc (suc _)) = omega
+    begun (suc zero) _ = omega
+    begun (suc (suc _)) _ = omega
+
+    inside : (t n j : ℕ) → first_of t n ≤ j → j < first_of t (suc n) → number_of t j ≡ n
+    inside zero zero _ _ to = absurd (omega only to)
+    inside zero (suc zero) _ _ to = absurd (omega only to)
+    inside zero (suc (suc zero)) zero _ _ = refl
+    inside zero (suc (suc zero)) (suc _) _ to = absurd (omega only to)
+    inside zero (suc (suc (suc zero))) zero from _ = absurd (omega only from)
+    inside zero (suc (suc (suc zero))) (suc zero) _ _ = refl
+    inside zero (suc (suc (suc zero))) (suc (suc _)) _ to = absurd (omega only to)
+    inside zero (suc (suc (suc (suc zero)))) zero from _ = absurd (omega only from)
+    inside zero (suc (suc (suc (suc zero)))) (suc zero) from _ = absurd (omega only from)
+    inside zero (suc (suc (suc (suc zero)))) (suc (suc _)) _ _ = refl
+    inside zero (suc (suc (suc (suc (suc _))))) _ from to = absurd (omega only (from, to))
+    inside (suc zero) zero _ _ to = absurd (omega only to)
+    inside (suc zero) (suc zero) _ _ _ = refl
+    inside (suc zero) (suc (suc _)) _ from to = absurd (omega only (from, to))
+    inside (suc (suc _)) _ _ _ to = absurd (omega only to)
+
+    one_by_one : (t j later : ℕ) → j < later → number_of t j ≡ number_of t later
+        → offset_of t j + size_of t j ≤ offset_of t later
+    one_by_one zero zero zero less _ = absurd (omega only less)
+    one_by_one zero zero (suc zero) _ same = absurd (omega only same)
+    one_by_one zero zero (suc (suc _)) _ same = absurd (omega only same)
+    one_by_one zero (suc zero) zero less _ = absurd (omega only less)
+    one_by_one zero (suc zero) (suc zero) less _ = absurd (omega only less)
+    one_by_one zero (suc zero) (suc (suc _)) _ same = absurd (omega only same)
+    one_by_one zero (suc (suc _)) zero less _ = absurd (omega only less)
+    one_by_one zero (suc (suc _)) (suc zero) less same = absurd (omega only same)
+    one_by_one zero (suc (suc zero)) (suc (suc zero)) less _ = absurd (omega only less)
+    one_by_one zero (suc (suc zero)) (suc (suc (suc _))) _ _ = omega
+    one_by_one zero (suc (suc (suc _))) (suc (suc zero)) less _ = absurd (omega only less)
+    one_by_one zero (suc (suc (suc _))) (suc (suc (suc _))) _ _ = omega
+    one_by_one (suc zero) zero zero less _ = absurd (omega only less)
+    one_by_one (suc zero) zero (suc _) _ _ = omega
+    one_by_one (suc zero) (suc _) zero less _ = absurd (omega only less)
+    one_by_one (suc zero) (suc _) (suc _) _ _ = omega
+    one_by_one (suc (suc _)) _ _ _ _ = omega
+
+-- ## The code with the gates
+
+abbrev ram : (address : ℕ) → ℕ
+ram _ = 0
+
+abbrev pub late_code : Code
+late_code = started word_at start parts 2
+
+abbrev its_gates : (thread : ℕ) → Option ℕ
+its_gates = gates word_at start parts 2
+
+abbrev its_opens : (thread slot : ℕ) → History → Option ℕ
+its_opens = opens word_at start parts 2
+
+abbrev plain : Code
+plain = code (arm64 word_at) start parts
+
+abbrev past : Code
+past = opening its_opens plain (same_opens word_at start parts 2)
+
+-- What the steps of the program's own do, whatever has been given.
+mod _ (h : History) where
+  unfolding decode decode_more Richer.decode_richer state all_below Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored has_piece
+
+  calls_here : spawns_at word_at (state (arm64 word_at) start parts 0 2 h) ≡ some 1
+  calls_here = refl
+
+  no_call_tells : granting word_at start parts 2 (state (arm64 word_at) start parts 0 3 h) ≡ none
+  no_call_tells = refl
+
+  no_call : granting word_at start parts 2 (state (arm64 word_at) start parts 0 4 h) ≡ none
+  no_call = refl
+
+  -- The write of the ID is at 80, away from the gate.
+  tells_leaves_gate : plain.writes 0 1 h 133 ≡ none
+  tells_leaves_gate = refl
+
+  can_tell : plain.can 0 1 h ≡ true
+  can_tell = refl
+
+  no_call_there : granting word_at start parts 2 (state (arm64 word_at) start parts 1 1 h) ≡ none
+  no_call_there = refl
+
+  stores_word : plain.writes 0 2 h 64 ≡ some 1
+  stores_word = refl
+
+  store_is_plain : plain.is_atomic 0 2 h ≡ false
+  store_is_plain = refl
+
+  loads_word : plain.reads 1 0 h 64 ≡ true
+  loads_word = refl
+
+  can_store : plain.can 0 2 h ≡ true
+  can_store = refl
+
+  can_load : plain.can 1 0 h ≡ true
+  can_load = refl
+
+gate_below : 1 < 2
+gate_below = omega
+
+first_opens : (h : History) → its_opens 0 0 h ≡ some 133
+first_opens h =
+    let granted : granting word_at start parts 2 (state (arm64 word_at) start parts 0 2 h) ≡ some (gate_of word_at start parts 2 1) =
+      grants word_at start parts 2 (state (arm64 word_at) start parts 0 2 h) 1 (calls_here h) gate_below in
+    granted
+
+tell_opens_nothing : (h : History) → its_opens 0 1 h ≡ none
+tell_opens_nothing h = no_call_tells h
+
+store_opens_nothing : (h : History) → its_opens 0 2 h ≡ none
+store_opens_nothing h = no_call h
+
+load_opens_nothing : (h : History) → its_opens 1 0 h ≡ none
+load_opens_nothing h = no_call_there h
+
+mod _ where
+  unfolding opening
+
+  -- The turn that opens the gate stores there.
+  opens_gate : (h : History) → past.writes 0 0 h 133 ≡ some 1
+  opens_gate h =
+      ap (λ o. elim o [ | none ↦ plain.writes 0 0 h 133 | some g ↦ cond (is_gate g 133) (some 1) none ]) (first_opens h)
+      ∙ ap (λ b. cond b (some 1) none) (is_gate_self 133)
+
+  past_store : (j : ℕ) (h : History) (a : ℕ) → its_opens 0 j h ≡ none → past.writes 0 j h a ≡ plain.writes 0 j h a
+  past_store j h a is = ap (λ o. elim o [ | none ↦ plain.writes 0 j h a | some g ↦ cond (is_gate g a) (some 1) none ]) is
+
+  past_atomic : (h : History) → its_opens 0 2 h ≡ none → past.is_atomic 0 2 h ≡ plain.is_atomic 0 2 h
+  past_atomic h is = ap (λ o. elim o [ | none ↦ plain.is_atomic 0 2 h | some _ ↦ true ]) is
+
+  past_load : (h : History) (a : ℕ) → its_opens 1 0 h ≡ none → past.reads 1 0 h a ≡ plain.reads 1 0 h a
+  past_load h a is = ap (λ o. elim o [ | none ↦ plain.reads 1 0 h a | some _ ↦ false ]) is
+
+  past_can : (t j : ℕ) (h : History) → past.can t j h ≡ plain.can t j h
+  past_can _ _ _ = refl
+
+has_gate : its_gates 1 ≡ some 133
+has_gate = refl
+
+-- ### The turns of the code with the gates, by where the thread is
+
+mod _ where
+  unfolding awaiting
+
+  first_writes : (j : ℕ) (h : History) (a : ℕ) → late_code.writes 0 j h a ≡ past.writes 0 (j - 0) (behind 0 h) a
+  first_writes j h a =
+      ap (λ l. elim l [ | at_gate _ ↦ none | runs k ↦ past.writes 0 (j - k) (behind k h) a ])
+        (is_as_before its_gates plain 0 j h refl)
+
+  first_atomic : (j : ℕ) (h : History) → late_code.is_atomic 0 j h ≡ past.is_atomic 0 (j - 0) (behind 0 h)
+  first_atomic j h =
+      ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ past.is_atomic 0 (j - k) (behind k h) ])
+        (is_as_before its_gates plain 0 j h refl)
+
+  first_can : (j : ℕ) (h : History) → late_code.can 0 j h ≡ past.can 0 (j - 0) (behind 0 h)
+  first_can j h =
+      ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ past.can 0 (j - k) (behind k h) ])
+        (is_as_before its_gates plain 0 j h refl)
+
+  waits_reads : (h : History) → late_code.reads 1 0 h 133 ≡ true
+  waits_reads h =
+      ap (λ l. elim l [ | at_gate g ↦ is_gate g 133 | runs k ↦ past.reads 1 (0 - k) (behind k h) 133 ])
+        (lag_first its_gates 1 h 133 has_gate)
+      ∙ is_gate_self 133
+
+  waits_can : (h : History) → late_code.can 1 0 h ≡ true
+  waits_can h =
+      ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ past.can 1 (0 - k) (behind k h) ]) (lag_first its_gates 1 h 133 has_gate)
+
+  mod _ (h : History) (seen : ¬ (h 0 133 ≡ 0)) where
+    on_reads : (a : ℕ) → late_code.reads 1 1 h a ≡ past.reads 1 0 (behind 1 h) a
+    on_reads a =
+        ap (λ l. elim l [ | at_gate g ↦ is_gate g a | runs k ↦ past.reads 1 (1 - k) (behind k h) a ])
+          (lag_past its_gates 1 0 h 133 has_gate seen)
+
+    on_can : late_code.can 1 1 h ≡ past.can 1 0 (behind 1 h)
+    on_can =
+        ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ past.can 1 (1 - k) (behind k h) ])
+          (lag_past its_gates 1 0 h 133 has_gate seen)
+
+-- ## The three turns
+
+abbrev s0 : State
+s0 = begins late_code ram
+
+abbrev s1 : State
+s1 = step late_code ram 0 s0
+
+abbrev s2 : State
+s2 = step late_code ram 0 s1
+
+abbrev s3 : State
+s3 = step late_code ram 1 s2
+
+mod _ where
+  unfolding begins run
+
+  no_slot : (t : ℕ) → s0.slot t ≡ 0
+  no_slot _ = refl
+
+  is_run_of : run late_code ram (1 ∷ 0 ∷ 0 ∷ []) ≡ s3
+  is_run_of = refl
+
+slot_0 : s1.slot 0 ≡ 1
+slot_0 = slot_here late_code ram 0 s0 ∙ ap suc (no_slot 0)
+
+slot_1 : s1.slot 1 ≡ 0
+slot_1 = slot_there late_code ram 0 s0 1 (λ is. omega only is) ∙ no_slot 1
+
+told_0 : s2.slot 0 ≡ 2
+told_0 = slot_here late_code ram 0 s1 ∙ ap suc slot_0
+
+told_1 : s2.slot 1 ≡ 0
+told_1 = slot_there late_code ram 0 s1 1 (λ is. omega only is) ∙ slot_1
+
+later_0 : s3.slot 0 ≡ 2
+later_0 = slot_there late_code ram 1 s2 0 (λ is. omega only is) ∙ told_0
+
+later_1 : s3.slot 1 ≡ 1
+later_1 = slot_here late_code ram 1 s2 ∙ ap suc told_1
+
+-- The gate is stored by the first turn, and the second, which writes the ID, leaves it.
+gate_stored : s1.memory 133 ≡ 1
+gate_stored =
+    let wrote : late_code.writes 0 (s0.slot 0) (s1.gave 0) 133 ≡ some 1 =
+      ap (λ j. late_code.writes 0 j (s1.gave 0) 133) (no_slot 0)
+      ∙ first_writes 0 (s1.gave 0) 133 ∙ opens_gate (behind 0 (s1.gave 0)) in
+    memory_after late_code ram 0 s0 133 ∙ ap (λ o. or_else o (s0.memory 133)) wrote
+
+gate_kept : s2.memory 133 ≡ 1
+gate_kept =
+    let leaves : late_code.writes 0 (s1.slot 0) (s2.gave 0) 133 ≡ none =
+      ap (λ j. late_code.writes 0 j (s2.gave 0) 133) slot_0
+      ∙ first_writes 1 (s2.gave 0) 133
+      ∙ past_store 1 (behind 0 (s2.gave 0)) 133 (tell_opens_nothing (behind 0 (s2.gave 0)))
+      ∙ tells_leaves_gate (behind 0 (s2.gave 0)) in
+    memory_after late_code ram 0 s1 133 ∙ ap (λ o. or_else o (s1.memory 133)) leaves ∙ gate_stored
+
+gives_gate : late_code.reads 1 (s2.slot 1) (s2.gave 1) 133 ≡ true → giving late_code ram 1 s2 133 ≡ 1
+unfolding giving
+gives_gate reads = ap (λ b. cond b (s2.memory 133) 0) reads ∙ gate_kept
+
+-- And found by the third.
+gate_seen : s3.gave 1 0 133 ≡ 1
+gate_seen =
+    let reads : late_code.reads 1 (s2.slot 1) (s2.gave 1) 133 ≡ true =
+      ap (λ j. late_code.reads 1 j (s2.gave 1) 133) told_1 ∙ waits_reads (s2.gave 1) in
+    ap (λ j. s3.gave 1 j 133) (sym told_1) ∙ gives_here late_code ram 1 s2 133 ∙ gives_gate reads
+
+first_step_can : (h : History) → plain.can 0 0 h ≡ true
+unfolding decode decode_more Richer.decode_richer state all_below has_piece
+first_step_can _ = refl
+
+may : Allowed late_code ram (1 ∷ 0 ∷ 0 ∷ [])
+unfolding run
+may =
+    then (then (then at_first (ap (λ j. late_code.can 0 j (s0.gave 0)) (no_slot 0) ∙ first_can 0 (s0.gave 0)
+          ∙ past_can 0 0 (behind 0 (s0.gave 0)) ∙ first_step_can (behind 0 (s0.gave 0))))
+        (ap (λ j. late_code.can 0 j (s1.gave 0)) slot_0 ∙ first_can 1 (s1.gave 0)
+          ∙ past_can 0 1 (behind 0 (s1.gave 0)) ∙ can_tell (behind 0 (s1.gave 0))))
+      (ap (λ j. late_code.can 1 j (s2.gave 1)) told_1 ∙ waits_can (s2.gave 1))
+
+-- **The theorem.** With the store after the call, the code with the gates has a race.
+pub late_write_races : NoRaces late_code ram → ⊥
+late_write_races no_races =
+    no_races (1 ∷ 0 ∷ 0 ∷ []) may (subst (λ s. Races late_code ram s) (sym is_run_of) the_race)
+  where
+    the_race : Races late_code ram s3
+    the_race = record {
+      one = 0;
+      other = 1;
+      differ = λ is. omega only is;
+      address = 64;
+      value = 1;
+      writes = stores;
+      touches = inl loads;
+      loose = inl plain_store;
+      one_can = parent_can;
+      other_can = child_can;
+    }
+      where
+        -- The histories with the next accesses, and the first thread's is still past no gate.
+        next_0 : History
+        next_0 = and_next late_code ram 0 s3
+
+        next_1 : History
+        next_1 = and_next late_code ram 1 s3
+
+        stores : late_code.writes 0 (s3.slot 0) next_0 64 ≡ some 1
+        stores =
+            ap (λ j. late_code.writes 0 j next_0 64) later_0 ∙ first_writes 2 next_0 64
+            ∙ past_store 2 (behind 0 next_0) 64 (store_opens_nothing (behind 0 next_0)) ∙ stores_word (behind 0 next_0)
+
+        plain_store : late_code.is_atomic 0 (s3.slot 0) (s3.gave 0) ≡ false
+        plain_store =
+            ap (λ j. late_code.is_atomic 0 j (s3.gave 0)) later_0 ∙ first_atomic 2 (s3.gave 0)
+            ∙ past_atomic (behind 0 (s3.gave 0)) (store_opens_nothing (behind 0 (s3.gave 0)))
+            ∙ store_is_plain (behind 0 (s3.gave 0))
+
+        parent_can : late_code.can 0 (s3.slot 0) (s3.gave 0) ≡ true
+        parent_can =
+            ap (λ j. late_code.can 0 j (s3.gave 0)) later_0 ∙ first_can 2 (s3.gave 0)
+            ∙ past_can 0 2 (behind 0 (s3.gave 0)) ∙ can_store (behind 0 (s3.gave 0))
+
+        seen : ¬ (s3.gave 1 0 133 ≡ 0)
+        seen is = omega only (is, gate_seen)
+
+        loads : late_code.reads 1 (s3.slot 1) (s3.gave 1) 64 ≡ true
+        loads =
+            ap (λ j. late_code.reads 1 j (s3.gave 1) 64) later_1 ∙ on_reads (s3.gave 1) seen 64
+            ∙ past_load (behind 1 (s3.gave 1)) 64 (load_opens_nothing (behind 1 (s3.gave 1))) ∙ loads_word (behind 1 (s3.gave 1))
+
+        child_can : late_code.can 1 (s3.slot 1) (s3.gave 1) ≡ true
+        child_can =
+            ap (λ j. late_code.can 1 j (s3.gave 1)) later_1 ∙ on_can (s3.gave 1) seen
+            ∙ past_can 1 0 (behind 1 (s3.gave 1)) ∙ can_load (behind 1 (s3.gave 1))

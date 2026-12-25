@@ -8,7 +8,7 @@
 -- that touches a page while another unmaps it has a race.
 
 from Arm64.Decode use Instr, decode
-from Arm64.Execute use Access, Bytes, Machine, access_of, execute, set_bytes, updates, writes
+from Arm64.Execute use Access, Bytes, Machine, access_of, execute, reads, set_bytes, updates, writes
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from native.Bool use eqb, ltb
@@ -44,12 +44,36 @@ pub data Op : Type 0 where
   pages : Sizes → PageStep → Op
   chip : Instr → Op
   only_returns : Op
+  creates : Op
+  tells : Op
 
 -- One that touches none of the program's memory: `__ulock_wait2`, `__ulock_wake` and `sched_yield`. The kernel reads the word that a thread
 -- waits for, but nothing is claimed of what it found: a wait may come back at any time, for no reason, as the original's machine lets it
 -- (`skips_sleep`). So it orders nothing either.
 abbrev pub call_of_others : ℕ
 call_of_others = 0x100000001
+
+-- **A call of `pthread_create`, in two steps.** The first is the call: it takes any answer and touches no memory of the program (what it
+-- orders is `pthread_create_starts` in `Graph`). **This is the call with X1 null**, as the runtime makes it (`start_pthread` in
+-- `runtime/src/macos_arm64/pushed.rt`) and as macOS is asked to start a thread (`asks` in `logic/darwin`'s `PthreadCreate`): with a null
+-- X1 the call reads nothing of the program's memory. With another it would read the attributes there, and `FromRun.no_attributes` in
+-- `GatedRun` rules that out. The second step is one plain write by the calling thread of any 8 bytes at the address that it passed in X0,
+-- the new thread's ID. It is written also where the start is refused, and the value is anything. macOS may write it at any time during the
+-- call, so also after the new thread has begun, and the new thread may not rely on it: nothing here puts the write before anything that
+-- thread does. Nothing else that the program sees is written. The second step is at `pc + 2 ^ 64`, a place that no address of 64 bits
+-- reaches, so no word of a program can stand there.
+--
+-- Both steps have the same answer (`one_answer`): the start is granted by what the program then finds in X0.
+--
+-- `Created` and `WritesId` in `arm64/darwin/specs` are the same call as the process has it: 8 bytes of any value, after both answers. **The
+-- two accounts must agree**, and where the process is run beside the turns that is to be proved.
+--
+-- A program with no `to_create` word isn't touched by this.
+abbrev pub to_create : ℕ
+to_create = 0x100000020
+
+abbrev pub to_tell : ℕ
+to_tell = 0x100000021
 
 abbrev pub to_take : ℕ
 to_take = 0x100000002
@@ -84,11 +108,12 @@ abbrev pub op_of : (word : ℕ) → Option Op
 op_of word =
     cond (eqb word call_of_others) (some only_returns)
       (cond (is_for_pages word) (some (pages (sizes_of word) (page_step word)))
-        (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))
+        (cond (eqb word to_create) (some creates)
+          (cond (eqb word to_tell) (some tells) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))))
 
 -- Whether a number in the program's place is for a call and is no word.
 abbrev pub is_for_call : (word : ℕ) → Bool
-is_for_call word = eqb word call_of_others || is_for_pages word
+is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell
 
 -- The model has registers past X31 that no word reads or writes. Here they are what the system will answer, whatever that is: X32 to X63
 -- say what the first call leaves in X0 to X31, X64 to X95 what it leaves in the vector registers, and X96 to X99 the flags. Each call
@@ -205,18 +230,33 @@ abbrev pub accesses_of : Op → Registers → Option Access
 accesses_of (chip i) s = access_of i s
 accesses_of (pages its it) s = page_access its it s
 accesses_of only_returns _ = none
+accesses_of creates _ = none
+accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)
 
 -- Only the bytes of the access count, so it needn't say of the others that they stay.
 abbrev pub sets : Op → Registers → Bytes → (address : ℕ) → ℕ
 sets (chip i) s bytes = set_bytes i s bytes
 sets (pages its it) s bytes = page_sets its it s bytes
 sets only_returns _ bytes = bytes
+sets creates _ bytes = bytes
+sets tells s _ = λ a. answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256
 
 abbrev pub carries_out : Op → Machine → Machine
 carries_out (chip i) now = execute i now
 carries_out (pages its it) now =
     record { registers = after_pages its it now.registers now.bytes; bytes = page_sets its it now.registers now.bytes }
 carries_out only_returns now = record { registers = returned_from_others now.registers; bytes = now.bytes }
+-- The first step leaves the registers but the place: the second finds the call's arguments and answers there.
+carries_out creates now = record { registers = record now.registers { pc = now.registers.pc + 2 ^ 64 }; bytes = now.bytes }
+carries_out tells now =
+    record { registers = returned_from_others now.registers; bytes = sets tells now.registers now.bytes }
+
+-- The first step of `pthread_create` leaves the answers where they are, and the program gets in X0 what decided the start.
+pub one_answer : (s : Registers) (bytes other : Bytes)
+    → let first = (carries_out creates (record { registers = s; bytes = bytes })).registers in
+      ((place : ℕ) → answer first place ≡ answer s place)
+      × ((carries_out tells (record { registers = first; bytes = other })).registers.x 0 ≡ answer s 0)
+one_answer _ _ _ = (λ _. refl, refl)
 
 -- A call that fails frees nothing.
 pub failed_frees_nothing : (its : Sizes) (s : Registers) → eqb (answer s 0) 0 ≡ false

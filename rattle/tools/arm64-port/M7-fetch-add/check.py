@@ -23,12 +23,15 @@ def words(obj):
     end = min((a for a, _ in entries if a > start), default=len(code))
     if end - start != 32 or start % 4:
         raise ValueError("review atomic::add layout")
-    return struct.unpack("<8I", code[start:end])
+    *leaf, padding = struct.unpack("<8I", code[start:end])
+    if padding:
+        raise ValueError("review atomic::add padding")
+    return leaf
 
 
 def witness(code):
     values = " ".join(str(w) for w in code)
-    return f"\npub emitted : body {values}\nemitted = (refl, refl, refl, refl, refl, refl, refl, refl)\n"
+    return f"\npub emitted : body {values}\nemitted = (refl, refl, refl, refl, refl, refl, refl)\n"
 
 
 def main():
@@ -76,11 +79,11 @@ def main():
             return
         code = words(Path(sys.argv[1]))
         check(model + witness(code))
-        for index in range(8):
+        for index in range(7):
             bad = list(code)
             bad[index] ^= 1
             check(model + witness(bad), "emitted")
-        # The matching eight words have no PC-relative operands. Only copy
+        # The matching seven words have no PC-relative operands. Only copy
         # this exact, checked body into a separate signed executable.
         assembly = root / "leaf.s"
         assembly.write_text(".text\n.p2align 2\n.globl _fetch_increment\n_fetch_increment:\n"
