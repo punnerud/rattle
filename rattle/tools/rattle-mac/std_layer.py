@@ -10,7 +10,9 @@ It fails where
 - the std that a Mac's proofs are built on declares a C function: only a module that std/macos/unproved leaves out
   of it may (its functions would be foreign and unsafe to a proof);
 - a shared file that has moved names a system (os::linux, os::macos, specs.linux, specs.macos) or gives a constant of
-  a system's (a flag, an error or signal number) a value of its own.
+  a system's (a flag, an error or signal number) a value of its own;
+- std/macos defines allowances by the names of calls of its own: the prelude's `call_named`, `calls_named` and
+  `call_on` check a name against the target's table.
 `--list` writes the list from what is there."""
 import os
 import re
@@ -26,6 +28,7 @@ NAMES = re.compile(r"\bos::(linux|macos)\b|\bspecs\.(linux|macos)\.")
 NUMBERS = re.compile(r"^\s*(pub(\([a-z]+\))? )?const (E(PERM|NOENT|INTR|IO|BADF|AGAIN|NOMEM|ACCES|BUSY|EXIST|XDEV|NOTDIR|ISDIR|INVAL|NOSPC|PIPE|NOSYS|"
                      r"NOTSUP|OPNOTSUPP|OVERFLOW|LOOP|NAMETOOLONG|INPROGRESS|ISCONN|AFNOSUPPORT|ADDRNOTAVAIL)|O_\w+|F_\w+|SIG\w+|SO_\w+|SOL_\w+|AF_\w+|AT_\w+|MSG_\w+|"
                      r"WOULD_BLOCK)\s*:[^=]*=\s*-?(0[xob])?[0-9]")
+ALLOWANCES = re.compile(r"^(abbrev )?(pub )?(call_named|calls_named|call_on|IsKnownCall\w*)\b", re.M)
 
 
 def under(folder):
@@ -56,6 +59,10 @@ def main():
             code = line.split("//")[0]
             if NAMES.search(code) or NUMBERS.search(code):
                 faults.append(f"std/{f}:{number}: a shared file names a system's: {line.strip()[:80]}")
+    for f in under(OVER):
+        if f.endswith(".antt") and ALLOWANCES.search(open(os.path.join(OVER, f)).read()):
+            faults.append(f"std/macos/{f} defines the prelude's allowances by name again: a Mac's build mounts "
+                          "logic/macos/system, and the prelude's check macOS's names")
     with tempfile.TemporaryDirectory() as laid:
         lay_std.lay(os.path.join(laid, "std"), os.path.dirname(STD), proved=True)
         for at, _, names in os.walk(os.path.join(laid, "std/std/src")):
