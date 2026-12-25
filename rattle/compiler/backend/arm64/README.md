@@ -9,6 +9,8 @@ options (`--quick-arm64`, `--m6-...` or `--compact`) have it, and it goes away w
   ([`runtime_words/`](runtime_words)). The start calls no C of ours: the runtime writes it
   ([`begin.rt`](../runtime/src/macos_arm64/begin.rt)) and it calls libSystem itself. The exception is a compiler with the
   older encoder (`--compact`, `--quick-arm64` and the `--m6-...` options), whose programs start in `threads.c`,
+  `RATTLE_STACK_BYTES` sets the main stack's size, as a number of bytes in decimal digits up to 2^40; anything else
+  ends the program with a message.
 - what the adapters for calls to and from C do, and the runtime's C code: `shim.c` and `threads.c`,
 - Apple's linker and the stubs that it adds,
 - `codegen`'s two functions that add the runtime to a Mac program, `with_macos_runtime` and `with_hosted_macos_runtime`. The rest of
