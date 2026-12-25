@@ -142,6 +142,9 @@ an assumption about macOS too.
   that the events have an order (`ordered`), but it takes that no thread is started.
 - A thread that isn't made by a call of the run, such as one that C code makes and that calls back into Rattle: `all_started` rules it out.
 - A thread's end.
+- A program that starts a thread, from the source: `threads_in_turns` covers it on the side of the machine code, and the theorem about a
+  process in [`InProcess.antt`](../theorems/lemmas/InProcess.antt) takes that no place stands for a step of `pthread_create` (`no_starts` of
+  `HasPageCalls`).
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access

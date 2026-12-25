@@ -348,6 +348,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       each new thread has no race (`threads_in_turns` in [`Spawned.antt`](../compiler/backend/arm64/order/lemmas/Spawned.antt)). A small
       run meets all that it takes ([`Handed.antt`](../compiler/backend/arm64/order/lemmas/Handed.antt)), and with its store after the call
       there is a race ([`Late.antt`](../compiler/backend/arm64/order/lemmas/Late.antt)). Accepted with stored results only, so far.
+      A program that starts a thread is so covered on the side of the machine code, not yet from the source: the theorem about a process
+      takes that no place stands for a step of `pthread_create` (`no_starts` of `HasPageCalls` in [`InProcess`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)).
       Still open: `NoRaces` from a safe source, and the words of the call that starts a thread. The theorem from a safe source still takes
       one point of the run where all threads exist already. Runs without an end and threads that C code makes aren't covered.
     - [ ] System calls other than these. The theorem follows each thread only up to its next call of libSystem.
