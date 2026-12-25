@@ -1082,6 +1082,19 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         with self.assertRaises(ValueError): own_checks.as_c(text.replace("LARGE: Option<i32> = None", "LARGE: Option<i32> = Some(1)"), "darwin")
         with self.assertRaises(ValueError): own_checks.numbers_of(text.replace("pub const LARGE", "pub const HUGE"), "darwin")
 
+    def test_the_tables_mounts_are_in_git_or_made_by_the_job(self):
+        import own_checks
+        prove = ci_proofs.load()
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            os.mkdir(at + "/git")
+            its = subprocess.run(["git", "-C", ci_proofs.REPO, "archive", "HEAD", "rattle/logic", "rattle/antt", "antt", "rattle/third_party", "x86-model"], capture_output=True, check=True).stdout
+            subprocess.run(["tar", "-x", "-C", at + "/git"], input=its, check=True)
+            old, prove.REPO = prove.REPO, at + "/git"
+            try: root = own_checks.lay_out_mac_tables(prove, at + "/made")
+            finally: prove.REPO = old
+            for folder in own_checks.MAC_TABLES: self.assertEqual(own_checks.missing_mounts(root, folder), [], folder)
+
     def test_the_originals_own_checks(self):
         import own_checks
         self.assertEqual(own_checks.counted("test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured\nx\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0"), ([5, 1, 1], 2))

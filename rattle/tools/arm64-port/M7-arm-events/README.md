@@ -11,16 +11,17 @@ its words, `rattle_copy`, the worker's frame and the layouts. Most of
 this folder is that. Keep running it on a new `quick.o`, since it reads
 what the compiler really wrote.
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 80
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 93
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 69
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 78
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
 `ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
 Add `--linked /path/to/quick` for the matching arm64 executable and
-twenty-two additional negative checks (171 total). This mode reads the two
-Mach-O files without executing them.
+twenty-three additional negative checks (194 total). This mode reads the two
+Mach-O files without executing them. `M5-quick/compare-std.py --atomic
+--prove-atomics`, and so `regression.sh`, runs it.
 
 The checker runs all mutations in one AnTT invocation. Each mutation
 has its own theorem and private copies of changed dependencies. A
@@ -47,8 +48,8 @@ negative run must reject exactly the named theorems.
   of 64 plus 16 bytes. Both successful returns from `try_start` have the
   same epilogue. The object checks include both calls to `_spawn`, the
   first attempt and the retry after releasing retained memory.
-* The writer loads 42 at offset 24 of the publishing closure. The
-  reader enters the loop at offset 120 of `std::thread::join_task`.
+* The writer loads 42 at offset 20 of the publishing closure. The
+  reader enters the loop at offset 108 of `std::thread::join_task`.
   `producer` tracks the MOVZ and MOV operands through both stores.
   `frame_fields` checks the slot offsets and the successful start branch.
   `ready` and `frame` project the register and slot updates, allowing
@@ -309,8 +310,8 @@ instruction inside the runtime helpers.
 
 ## Copying the job and closure
 
-The checker follows each BL to `rattle_copy` and checks all 161 words
-through the helper's final return. The AnTT theorem `memmove_ok` covers
+The checker follows each BL to `rattle_copy` and checks all 148 words
+through the helper's final branch. The AnTT theorem `full_trace` covers
 arbitrary byte counts with source and destination in the same memory.
 Both one-past pointers must fit in 64 bits. The destination may be lower,
 higher, identical or partially overlapping. `Moved` requires the original
@@ -321,11 +322,19 @@ else.
   permits overlap between the first and last spans. Zero length has no
   effect.
 * For longer copies, `safe_front` and `safe_back` use the unsigned
-  difference of the pointers to justify the chosen order. `ascending`
-  and `descending` induct over load/store pairs. Each pair loads from
-  the memory left by the preceding store. The 128-byte loop uses four
-  32-byte pairs. `coverage` proves that the loops and scalar tail together
-  transfer the requested length exactly.
+  difference of the pointers to justify the chosen order. `step_up` and
+  `step_down` add one load/store pair to what is already moved. Each pair
+  loads from the memory left by the preceding store. The 128-byte loop
+  uses four 32-byte pairs.
+* The last bytes of a forward copy are one pair that ends at the last
+  byte, or below 32 bytes two pairs of words, one at each end. They load
+  source bytes again, so none of these may have been stored to.
+  `far_apart` derives that from the second test of the pointers'
+  difference, and `unread` applies it to the last 32 bytes.
+* If the destination starts fewer than 32 bytes before the source, and in
+  every backward copy, up to 31 bytes are left. `half_up` and `half_down`
+  move 16 of them if they can and return to the entry, where at most 16
+  bytes take the short path. `glue_up` and `glue_down` join the two runs.
 * `slot_refinement` relates eight-byte little-endian loads to the slot
   model. `worker_bytes` composes the four concrete worker operations.
   The heap job can be reclaimed after the first three copies. Across
@@ -334,35 +343,29 @@ else.
 [copy_trace.py](copy_trace.py) executes the retained instructions in a
 restricted Python interpreter. It compares every load and store address,
 width and order against the schedule, checks access bounds and compares
-the entire final memory against a snapshot copy. The 6,293 cases cover
+the entire final memory against a snapshot copy. The 7,925 cases cover
 lengths 0 through 272 plus 511, 512, 513 and 1025 with multiple shifts.
 
 ### From instruction words to the schedule
 
-Object mode also invokes the AnTT decoder `read_block` on all 161
+Object mode also invokes the AnTT decoder `read_block` on all 148
 instruction words, independently of the Python interpreter. The checked
 block shapes specify the compare operands, conditions, PC-relative
 targets, register routing, signed memory offsets, strides and returns.
 The decoder is restricted to the encodings used by this helper.
 
-The `Drains` relation describes the compare, exit, transfer and back edge
-of each decoded loop. `drain_bulk` and `drain_loop` prove by induction
-that the indicated number of iterations takes the remaining count to
-the next remainder. `pipeline` composes these transitions, including the
-bypass below 32 bytes. In the generated `trace_false` and `trace_true`
-theorems the concrete loop operands are AnTT decodings of the measured
-words, in forward and backward order respectively. `decoded_run` uses
-the traces to construct a run for every length. `decoded_copy` applies
-`runs_safe` to this run. `forward_address` and `backward_address` bound
-the corresponding lane addresses for either buffer.
+`bulk_up`, `loop_up`, `bulk_down` and `loop_down` prove by induction over
+the iteration count that a loop takes the remaining length to the next
+remainder with its bytes moved, given a run for what follows the loop.
+`forward_address` and `backward_address` bound the corresponding lane
+addresses for either buffer.
 
 ### From single instructions to the byte effects
 
 `copy_step` executes one decoded instruction on a projected CPU. `walk`
 takes consecutive steps until the first taken branch, return or end of
-the supplied block. Each `Drains` constructor now requires an execution
-proof from `walk` for that loop iteration or exit. The proof checks
-the next PC, both pointers, remaining length and the entire memory.
+the supplied block. Each loop iteration and exit has an execution
+proof from `walk`. The proof checks the next PC, both pointers, remaining length and the entire memory.
 `reenter` shows that the successor can use the actual resulting CPU as
 its starting state. In particular, `bulk_forward` and `bulk_reverse`
 derive four successive load/store effects using `four_snapshots`.
@@ -373,9 +376,11 @@ end-pointer setup, loop bypasses, short copies, returns and preservation
 of the link register for each block. The short path stores two values
 loaded from the original snapshot. `zero_return` covers length zero.
 
-The abstract CPU tracks the carry flag and live registers. Loaded data
+The abstract CPU tracks the carry and zero flags and live registers. Loaded data
 is represented by byte lanes until consumed by a store. The scalar X6
-used by the direction test precedes all loads into the X6 data lane.
+used by the direction test and by the test for a close destination
+precedes all loads into the X6 data lane. `walk_gap` carries its value
+through the loops between the two and refuses a block that writes X6.
 Q30 and Q31 have a single 32-byte lane bank. Ordinary pointer updates
 use naturals on the bounded paths. Flag-setting arithmetic uses 64-bit
 wrapping. The proofs rely on these instruction semantics, accessible
@@ -387,19 +392,17 @@ Object mode generates one immutable `code_image` from the little-endian
 words of `rattle_copy`. Addresses in that image are byte offsets relative
 to its first instruction during the local proof. `retained_program`
 checks every expected block
-at its actual offset using the same image, including both loop families,
-all short-copy exits and the return instructions.
+at its actual offset using the same image, including both directions,
+all short-copy exits, the return instructions and the branches back to
+the entry.
 
 The generated theorem `fetched_move` starts with an arbitrary projected
 CPU, sets PC to zero and supplies destination, source and length in X0,
-X1 and X2. Under the same no-wrap bounds as `memmove_ok`, it constructs a
+X1 and X2. If both one-past pointers fit in 64 bits, it constructs a
 finite `PathCPU` ending at the original X30 with the `Moved` postcondition.
 Every step uses the predecessor's PC to fetch and decode a word.
 `fetch_block` proves sequential fallthrough and stops the block on a taken
-branch. `follow` joins paths at the complete intermediate CPU. Induction
-over the iteration counts connects these paths to the two schedules,
-including the bypass below 32 bytes. The final memory equality transfers
-the result of `decoded_copy` to the fetched path.
+branch. `follow` and `onward` join paths at the complete intermediate CPU.
 
 This is reachability in the projected instruction model. It assumes the
 measured words remain immutable and executable, that code and writable

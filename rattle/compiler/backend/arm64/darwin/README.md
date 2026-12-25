@@ -249,7 +249,7 @@ isn't one of the two functions that find a failure's number (`AreApart`). `askin
   compiler links it. The compiler that ships by default has another call sequence, and nothing here is about that.
 - **Not claimed**: that `_call_c` clears its note, the word that says that C is running. `IsBack` leaves that place out.
   It belongs to callbacks, where the note is read.
-- **Its wrong variants**: `tests/wrong.py` has 18, all refused, and 18 of those refusals count: each comes at the contract
+- **Its wrong variants**: `tests/wrong.py` has 19, all refused, and 19 of those refusals count: each comes at the contract
   that was changed, at a claim about what the code does, or at what a word means. A lemma that spells the old word,
   a missing name, or types that no longer fit show nothing.
 
@@ -339,6 +339,13 @@ up to the call of the row's function. The runtime doesn't emit it. What it takes
   own code in Apple's published kernel say. `__openat` is libSystem's name for the call itself: exported, listed in the
   SDK's `libsystem_kernel.tbd` and documented nowhere, as `__ulock_wait` and `write$NOCANCEL` are. `openat` takes the
   mode on the stack, where no routine may write. `runtime/darwin/tests/test_named.c` tries all three.
+- **A success is below 2^31 for an `int` function and below 2^63 for a `long` one**, and -1 is the only other answer
+  (`Answered` in `specs/ByName.antt`). That is assumed of macOS. The C types are `int`, `ssize_t` and `off_t`, which are
+  signed, and the manual's RETURN VALUES say a success is a count, a descriptor, an offset or 0, and a failure -1.
+  `lseek` is the row where this may be false: on a device that can't seek, the manual calls the offset undefined, so
+  another negative number isn't ruled out there. `sysconf` answers -1 without setting `errno` for what has no limit; the
+  table lets a program ask only for the number of processors. A function that never fails (`getuid`) answers below 2^32.
+  The upper half of X0 after an `int` is the function's to choose (AAPCS64): no row says anything of it.
 - A failure is -1 in W0, and `__error` points to macOS's number for it. No row renumbers it, so what reads Linux's
   numbers of errors would have to change.
 - That the other registers and memory come back as the calling convention and the row say (`RowReturns`).

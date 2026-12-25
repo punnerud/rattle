@@ -53,7 +53,7 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
         unchanged(pc, n)
     unchanged(worker, 64)
     unchanged(worker+72, 0x230)
-    unchanged(symbol("rattle_copy"), 644)
+    unchanged(symbol("rattle_copy"), 592)
     if min(const_size, sections[1][3]) < 192 or (
             exe[c_off:c_off+192] != raw[sections[1][4]:sections[1][4]+192]):
         raise ValueError("inconsistent builtin tables")
@@ -73,12 +73,12 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     assign = symbol("_table_7")
     fill = symbol("_table_22")
     reader = symbol("_table_6")
-    pair("loaded_starter", start+0x70, 0, text+recipe)
+    pair("loaded_starter", start+0x60, 0, text+recipe)
     pair("loaded_runner", worker+64, 0, text+run)
-    for i, delta in enumerate((0x48, 0x128, 0x178)):
+    for i, delta in enumerate((0x44, 0x110, 0x15c)):
         pair(f"loaded_cache_{i}", start+delta, 1 if not i else 3, cache)
     pair("loaded_builtin", reader+0x174, 3, const)
-    for name, pc in (("starter", start+0x78), ("runner", worker+72)):
+    for name, pc in (("starter", start+0x68), ("runner", worker+72)):
         emit("loaded_bl_" + name, f"Calls {text+pc} {code(pc, 1)[0]} {text+entry}",
              "(refl, omega, refl)")
 
@@ -116,7 +116,7 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
         emit(name, f"Calls {text+pc} {word} {target}", "(refl, omega, refl)")
 
     spawn = symbol("_spawn")
-    for name, pc in (("direct", start+0x13c), ("retry", start+0x18c)):
+    for name, pc in (("direct", start+0x124), ("retry", start+0x170)):
         emit("launch_" + name, f"Calls {text+pc} {code(pc, 1)[0]} {text+spawn}",
              "(refl, omega, refl)")
     for name, delta in (("create", 0x100), ("self", 0x1b4), ("detach", 0x1c0),
@@ -126,7 +126,7 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
                           ((0x24, 2), (0xe0, 8), (0x18c, 10), (0x2b0, 4)))
     emit("linked_bootstrap", f"Bootstrap {text+spawn+0xf4} {text+spawn+0x18c} "
          f"{keep} {req} {cb} {inv}", "(refl, refl, refl, refl, refl)")
-    block("linked_job_stores", start+0xfc, """F94007E8 F9000268 F9400BE8 F9000668
+    block("linked_job_stores", start+0xe4, """F94007E8 F9000268 F9400BE8 F9000668
           F9400FE8 F9000A68 F94013E8 F9000E68 F9001274 D2800030 F9001670""")
     block("linked_ready", worker+36, "AA0703E6 D10040D1 C8DFFE21 F100003F 540000C1 D503201F AA0603E1")
     # SUB X17, X6, #16; LDAR X1, [X17]; CMP; B.NE.
@@ -139,7 +139,7 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     # The third allocation reloads Job via FP-8, not via the ready value.
     save, = code(worker+76, 1)
     reload, job_read = code(worker+0xb0, 2)
-    cas, = code(assign+0x110, 1)
+    cas, = code(assign+0x114, 1)
     emit("reuse_code", f"ReuseCode {cas} {save} {reload} {job_read}",
          "(" + ", ".join(["refl"] * 11) + ")")
     block("runtime_barrier", reader+0x48, "F9400063 D5033BBF")
@@ -180,8 +180,8 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     block("ready_operand", top+0x140, "D2800081 D2800031 9B117C21 B1000421")
     branch("publish_ready", top+0x174, assign)
     branch("publish_field", top+0x29c, assign)
-    block("nonplain_target", assign+0xe8, """F85D83A3 F85E03A1 D2800111 9B117C21 EB010063
-          D2800001 F85E83A0 AA0103E6 D1002071 AA0603F0 C8F0FE20""")
+    block("nonplain_target", assign+0xec, """F85D83A3 F85E03A1 D2800111 9B117C21 EB010063
+          D2800001 F85E83A0 AA0103E6 D1002071 AA0603F0 C8F0FE20 D50339BF""")
     block("size_source", symbol("_table_95"), "F85F83A3 D2800001 AA0803E0 F9400400 D5033BBF")
     block("field_base", symbol("_table_88")+0xf8, "B1001421")
     branch("size_fill", symbol("_table_95")+0x34, fill)

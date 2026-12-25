@@ -23,18 +23,24 @@ def function(name):
     require(instructions[0].startswith("sub x6, sp, #"), name + " used fallback")
     total = int(instructions[0].split("#")[1], 0)
     require(total >= 16 and total % 16 == 0, name + " misaligned")
-    require(instructions[1] == "cmp x6, x27" and instructions[2].startswith("b.ge ")
-            and instructions[3] == "b _overflow", name + " missing limit check")
-    require(instructions[4:6] == ["stp x29, x30, [sp, #-0x10]!", "mov x29, sp"],
+    limit = re.fullmatch(r"b\.lt (0x[0-9a-f]+)", instructions[2])
+    require(instructions[1] == "cmp x6, x27" and limit, name + " missing limit check")
+    lines = {int(line.split()[0], 16): i for i, line in enumerate(body.splitlines())}
+    end = lines.get(int(limit[1], 16))
+    require(end and instructions[end] == "b _overflow" and instructions[end-1] != "b _overflow",
+            name + " checks its limit elsewhere")
+    # Compact Quick code has no word after the B.cond, and the wide form a NOP.
+    first = 4 if instructions[3] == "nop" else 3
+    require(instructions[first:first+2] == ["stp x29, x30, [sp, #-0x10]!", "mov x29, sp"],
             name + " missing frame record")
-    require(not any(re.match(r"\w+ [wx]29,", op) for op in instructions[6:]
+    require(not any(re.match(r"\w+ [wx]29,", op) for op in instructions[first+2:]
                     if not op.startswith("ldp ")), name + " reused x29")
     returns = [i for i, op in enumerate(instructions) if op == "ret"]
     require(returns, name + " missing return")
     for i in returns:
         require(instructions[i-1] == "ldp x29, x30, [sp], #0x10", name + " missing restore")
         if total > 16:
-            require(instructions[6] == f"sub sp, sp, #{total-16:#x}" and
+            require(instructions[first+2] == f"sub sp, sp, #{total-16:#x}" and
                     instructions[i-2] == f"add sp, sp, #{total-16:#x}", name + " mismatched frame")
     return instructions
 

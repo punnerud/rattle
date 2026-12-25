@@ -191,9 +191,8 @@ into the program. If Homebrew's `cargo` does not start, `build.sh` finds rustup'
 ## 4. Proving a program
 
 `--prove` runs the proof driver, `tools/prove/rattle-prove`, over the program's Rattle crates: for each crate
-it checks the contracts and proofs, and then a verdict over the whole program. The driver then compiles the
-crates itself, from the sources that the verdict holds for, and links them; that executable is what `build.sh`
-gives you. A crate's folder holds `src/`, and `specs/`, `lemmas/` and `proofs/` beside it. The example is
+it checks the contracts and proofs, and then a verdict over the whole program. The verdict compiles the MIR that it
+checked into the executable that `build.sh` gives you. A crate's folder holds `src/`, and `specs/`, `lemmas/` and `proofs/` beside it. The example is
 `tools/arm64-port/M4.3/crates`: a library with a contract, and a program that calls it within it, both on
 `std`. Its proofs are in `mylib/proofs/Lib.antt`.
 
@@ -231,8 +230,8 @@ next exit 42
 ```
 
 After that, a proved build only proves the program's own crates. `next` is the driver's executable, byte for
-byte; beside it in `next.build/prove/` are the MIR that the verdict checked (`next.mir`) and the list of the
-objects it was linked from (`objects.tsv`):
+byte. (This run is from an older version, which compiled the sources after the verdict, and left `next.mir` and
+`objects.tsv`. They are gone now.)
 
 ```text
 $ cd proved && time nice -n 10 /Volumes/StorSSD/rattle/scratch/rel2/wt/rattle/tools/rattle-mac/build.sh app.cra…
