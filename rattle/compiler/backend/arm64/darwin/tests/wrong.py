@@ -352,9 +352,9 @@ wrong |= {
     "a call answered by another row": ("lemmas/NamedMoves.antt",
         "values start \"read\" operands\n          (meaning reading)",
         "values start \"read\" operands\n          (meaning writing)", "does_named_read"),
-    # The number of a failure isn't negated, so it reads as a success.
+    # A failure's number is said to reach MIR as it stands, a positive result, as if nothing had failed.
     "a failure's number given as it stands": ("lemmas/Named.antt",
-        "0xCB0003E0  -- `NEG X0, X0`", "0xAA0003E0  -- `NEG X0, X0`", "answers"),
+        "× Result parameters (negsuc less) last)", "× Result parameters (pos number) last)", "gives_error"),
     # The process ends, but with another status than MIR's call gives.
     "an exit with no status": ("lemmas/NamedExit.antt",
         "(ends_process (exited (Exit.code_of (start.registers.x 7 % 2 ^ 64))))",
