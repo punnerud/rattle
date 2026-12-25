@@ -73,7 +73,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
 | `lemmas/Copying.antt` | `copying_is_not_covered`: the check that no word writes SP refuses a `_call_c` that copies arguments to the stack | proved |
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
-| `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
+| `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
@@ -154,8 +154,13 @@ Such a program needs one premise more, `HasThreads`: what macOS promises of the 
   a proof**, `getpid()` in the example `AskingWhole.antt`, so no other program that calls C is covered.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call in it, and one with a mapping, a thread, a wait or a wake unless the program is
-  linked with the six routines for those. A program has all six or none. A panic with a message calls `write`,
-  so it passes only with that routine. A bare `abort` always passes, since the backend has a trap for it.
+  linked with the six routines for those. A program has all six or none. A bare `abort` always passes, since the
+  backend has a trap for it.
+- **Panics with a message** are of two kinds. `std`'s `panic!` prints with an ordinary `write`, on Linux too, so it
+  passes with that routine. **The theorem says nothing yet about a program that can reach one of `core`'s panics with a
+  message**: they make MIR's system call `report`, which the check never lets through. The original covers those
+  through its own event, `report`, which it allows only where the claim says `may_panic`. The runtime for macOS sends a
+  report as a plain `write` to descriptor 2 (`runtime/darwin/threads.c`), so covering it needs more than a line here.
 - **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used, and
   `__error` and `OSAtomicAdd32` if either is. With threads, `thread_names` follow from the seventh on. `pread` comes
   after those, with `read`. A C function's address is among the first 32.
@@ -247,7 +252,7 @@ isn't one of the two functions that find a failure's number (`AreApart`). `askin
   that was changed, at a claim about what the code does, or at what a word means. A lemma that spells the old word,
   a missing name, or types that no longer fit show nothing.
 
-`Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
+`Checked.antt` shows what stays outside. A function that checks something, writes a message with `write` and aborts is refused
 (`panics_is_refused`), and a program with it can't have `Suits` without a routine for `write`, because of the field
 `keeps` alone (`panics_is_outside`). With one it passes the check (`panics_is_taken`). The same function without the
 message is accepted either way (`stops_is_taken`).

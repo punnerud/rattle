@@ -574,6 +574,18 @@ def changed(tree, file, pairs):
 # Some variants bring a proof for what the wrong code really does, so that only the claim that it makes false is left to fail. The proof in the repository
 # would be refused too, but only since it names what the right code does. This one is accepted with the right code.
 PROOFS = {
+    "a routine that isn't made of words": ("../runtime/proofs/Answers/MacObject.antt", [
+        ("let wake = with_words known.vec!wake.ensures.value.1 known.vec!routine-7.ensures.value in",
+         """let wake_is = known.vec!routine-7.ensures.is_code in
+    let wake : IsOfWords Wake (code_in parts.wakes main) known.vec!routine-7.result =
+      record { has_symbol = wake_is.0; is_code = wake_is.1 ∙ ap Kinds.Code known.vec!breakpoint.ensures.value; are_words = known.vec!routine-6.ensures.value.are_words } in"""),
+        ("    SystemCall, contents-Contents as Kinds,", "    SystemCall, Wake, contents-Contents as Kinds,"),
+        ("use Rattle.runtime.crate.needs {𝓁} as goal\n", "use Rattle.runtime.crate.needs {𝓁} as goal\nuse Rattle.runtime.specs.Darwin as parts\n"),
+    ]),
+    "a routine too many, which isn't made of words": ("../runtime/proofs/Answers/MacObject.antt", [
+        ("known.vec!bounds.ensures.value.1, tt)", """known.vec!bounds.ensures.value.1,
+                  (words known.vec!routine-11.result (λ code is. grind_qf only (known.vec!routine-11.ensures.is_code, known.vec!breakpoint.ensures.value, is)), tt))"""),
+    ]),
     "a body with its thunk's symbol": ("../codegen/proofs/Answers/Output.antt", [
         ("""output-define_body-returns known = elim known.match-thunk.branch [
   | inl way ↦ grind usual
@@ -1047,8 +1059,11 @@ WRONG_ROUTINES = [
     ("only a comment in the words", "runtime_words", WORDS, "/// `br xn`.", "/// `br xn`, to an address.", None),
     ("a Word that is of no form", "runtime_words", WORDS, "/// `br xn`.",
      "/// No form's.\npub fn odd() -> Word {\n    Word { bits: 1 }\n}\n\n/// `br xn`.", "IsWord 1"),
-    ("a routine that isn't made of words", "runtime", MACOS, 'definitions.push(routine(Runtime::Wake, "_wake", &wake(), entry));',
-     'definitions.push(crate::routine(Runtime::Wake, "_wake", crate::breakpoint()));', "macos_arm64-object-loop-call-init-goal"),
+    ("a routine that isn't made of words", "runtime", MACOS, 'routine(Runtime::Wake, "_wake", &wake(), entry),',
+     'crate::routine(Runtime::Wake, "_wake", crate::breakpoint()),', "runtime/proofs/Answers/MacObject.antt"),
+    # Every routine that there should be is there, so only `IsMade` can refuse it.
+    ("a routine too many, which isn't made of words", "runtime", MACOS, "        crate::inputs::bounds(),\n    ];",
+     '        crate::inputs::bounds(),\n        crate::routine(Runtime::Copy, "_copy", crate::breakpoint()),\n    ];', "runtime/proofs/Answers/MacObject.antt"),
     ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&pushed::tail(), main));",
      "asm.append(&crate::breakpoint());", "macos_arm64-start_code-returns-goal"),
     # The claim is about how many words the frame has. That they keep C's registers isn't said yet: M7.6.
@@ -1083,11 +1098,9 @@ def wrong_routines(tree, proof):
     return sum(1 for *_, why in WRONG_ROUTINES if why)
 
 
+STEPS_ROUTINES = "../runtime/src/macos_arm64/routines.rt"
 STEPS_PUSHED, STEPS_WORDS, RUNTIME = "../runtime/src/macos_arm64/pushed.rt", "../runtime/src/macos_arm64/words.rt", "../runtime/src/lib.rt"
 STEPS_PROOFS = "../runtime/proofs/Answers/Darwin.antt"
-# Four functions of `macos_arm64.rt` aren't here, since a wrong step in them was accepted: `code_reserve` only promises a
-# bound from above, `spawn_code` and `object` that the code is made of words, and `start_code` nothing about its sizes. So
-# no contract says yet that the start and the spawn routine get the right reserve, stack and tables.
 # One wrong step in each of these functions of `runtime`: another register, number, order or call. Every function promises the exact words that it adds. So all
 # of them are changed at once, and each one's own contract has to be refused.
 WRONG_STEPS = [
@@ -1138,7 +1151,33 @@ WRONG_STEPS = [
     (MACOS, "macos_arm64-symbol_of", "Target::PointersStart => Symbol::Marker(Marker::PointersStart)",
      "Target::PointersStart => Symbol::Marker(Marker::PointersEnd)"),
     (RUNTIME, "table_bytes", "asked.max(4096).min(pages::ADDRESS_SPACE_BYTES)",
-     "asked.max(1024).min(pages::ADDRESS_SPACE_BYTES)"),
+     "asked.max(8192).min(pages::ADDRESS_SPACE_BYTES)"),
+    (MACOS, "macos_arm64-code_reserve", "    most + 16\n",
+     "    most\n"),
+    (MACOS, "macos_arm64-start_code", "pushed::head(stack, tables, reserve, slots)",
+     "pushed::head(tables, stack, reserve, slots)"),
+    (MACOS, "macos_arm64-spawn_code", "pushed::spawn_itself(code_reserve(reserve))",
+     "pushed::spawn_itself(code_reserve(reserve) / 2)"),
+    (MACOS, "macos_arm64-object", "&spawn_code(reserve), entry)",
+     "&spawn_code(reserve / 2), entry)"),
+    (MACOS, "macos_arm64-system_calls", "&system_call(call.1, call.2), main)",
+     "&system_call(call.1, 0), main)"),
+    (MACOS, "macos_arm64-report_if_wanted", "&reporting(), main)",
+     "&wake(), main)"),
+    ("../runtime/src/macos_arm64/syscalls.rt", "macos_arm64-syscalls-report", "w.put(runtime_words::movz(0, 2, 0));",
+     "w.put(runtime_words::movz(0, 1, 0));"),
+    (RUNTIME, "unproved_object", "        return macos_arm64::object(main, calls, fills, defaults, reserve);\n",
+     "        return macos_arm64::object(main, calls, fills, defaults, reserve / 2);\n"),
+    (STEPS_ROUTINES, "macos_arm64-routines-overflow", "w.put(runtime_words::brk());",
+     "w.put(runtime_words::udf());"),
+    (STEPS_ROUTINES, "macos_arm64-routines-panic", "let mut w = Words::new();\n    w.put(runtime_words::udf());\n    w\n",
+     "let mut w = Words::new();\n    w.put(runtime_words::brk());\n    w\n"),
+    (STEPS_PUSHED, "macos_arm64-pushed-system_call", "w.put(runtime_words::movz(6, number as u32, 0));",
+     "w.put(runtime_words::movz(5, number as u32, 0));"),
+    (MACOS, "macos_arm64-foreign_routines", "pushed::call_c(code), main)",
+     "pushed::call_c(code / 2), main)"),
+    (MACOS, "macos_arm64-calling_c", "code_of(&pushed::calling(name), main)",
+     "code_of(&pushed::calling(\"abort\"), main)"),
     (MACOS, "macos_arm64-code_of", "symbol_of(reference.target, main))",
      "symbol_of(reference.target, Symbol::Runtime(Runtime::Start)))"),
     (STEPS_PUSHED, "macos_arm64-pushed-remap_pages", "    w.put(runtime_words::movz(0, 0, 0));\n    put_return(&mut w);\n    w\n}",
@@ -1243,6 +1282,13 @@ WRONG_CODE = [
     ("pieces that use one copy are said to use none", "../codegen/src/copies/used.rt", "if used.len() > 0 {", "if used.len() > 1 {", "check_none", "codegen/proofs/Answers/Copies/Used.antt"),
     ("a program that starts at main's thunk", "../codegen/src/linked.rt", "Ok(declared.with_symbol(Symbol::Function(main)))",
      "Ok(declared.with_symbol(Symbol::Thunk(main)))", "entry_point", "`linked-entry_point` has goals"),
+    ("a Mac program without the byte routines", "../codegen/src/program.rt", "        tables::object(limits),\n        byte_routines(),\n    ])",
+     "        tables::object(limits),\n    ])", "macos_runtime_objects", "`program-macos_runtime_objects` has goals"),
+    ("a Mac program whose last object is another", "../codegen/src/program.rt", "&calls, &fills, limits, config)?;\n    objects.append(&mut runtime);\n",
+     "&calls, &fills, limits, config)?;\n    if objects.pop().is_some() {\n        objects.push(byte_routines());\n    }\n    objects.append(&mut runtime);\n",
+     "with_macos_runtime", "`program-with_macos_runtime` has goals"),
+    ("a start that calls the crate's `start`", "../codegen/src/program.rt", 'ItemId::root(main_crate).child("main"));',
+     'ItemId::root(main_crate).child("start"));', "declare_main", "`program-declare_main` has goals"),
 ]
 
 
@@ -1312,22 +1358,18 @@ def wrong_programs(tree, proof):
         elif not code: raise Surprise(f"accepted, but wrong: {name}")
         elif not re.search(rf"--> \S*codegen/lemmas/{module}\.antt", said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
         else: print(f"refused in {module}: {name}\n    {said.strip().splitlines()[0][:300]}", flush=True)
-    wrong = fresh()
-    ats = [(changed(tree, file, [(old, new)]), file) for _, file, old, new, *_ in WRONG_CODE]
-    proofs = [with_proof(tree, name) for name, *_ in WRONG_CODE]
-    code, said = wrong.contracts("codegen")
-    if code: raise Surprise(f"the wrong code was refused too early:\n{said[:3000]}")
-    try: wrong.theorem("codegen")
-    except Surprise as e: said = str(e)
-    else: raise Surprise("accepted, but wrong: " + ", ".join(name for name, *_ in WRONG_CODE))
-    refused.keep(OUT + "/said", "wrong code of codegen", said)
-    for error in re.split(r"^.*?error: ", said, flags=re.M)[1:]:
-        if not refused.shows(error): raise Surprise(f"an error in the wrong code of codegen shows nothing:\n{error[:3000]}")
-    for at, file in ats: back(at, file)
-    for own in proofs: own()
-    if said.count("\nerror: ") != len(WRONG_CODE): raise Surprise(f"the wrong code has another number of errors:\n{said[:6000]}")
-    for name, *_, function, claim in WRONG_CODE:
-        if claim not in said: raise Surprise(f"{name}: not refused in {claim}:\n{said[:6000]}")
+    # Each by itself. With several at once, Rattle has left out the error about one of them.
+    for name, file, old, new, function, claim in WRONG_CODE:
+        wrong = fresh()
+        at, own = changed(tree, file, [(old, new)]), with_proof(tree, name)
+        code, said = wrong.contracts("codegen")
+        if code: raise Surprise(f"{name}: refused before the functions were read:\n{said[:3000]}")
+        try: wrong.theorem("codegen")
+        except Surprise as e: said = str(e)
+        else: raise Surprise(f"accepted, but wrong: {name}")
+        counts(tree, name, said)
+        back(at, file); own()
+        if said.count("\nerror: ") != 1 or claim not in said: raise Surprise(f"{name}: not refused in {claim} alone:\n{said[:6000]}")
         print(f"refused in the contract of {function}: {name}", flush=True)
     shutil.rmtree(keep)
     return sum(1 for *_, module in WRONG_PROGRAMS if module) + len(WRONG_CODE)

@@ -4,19 +4,21 @@
 -- What the macOS runtime's routines write, word by word, as steps on a routine's `View`. The parts that routines share come
 -- first, then each routine.
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌^◌
 from Rattle.runtime.types use
     Adr, B, BCond, Cbnz, Cbz, FirstLocal, Foreign, Hosted, InputBounds, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, Main, Overflow,
     Panic, PointersEnd, PointersStart, Settings, macos_arm64-words-Target as Target
 from Rattle.runtime.specs.Named use
-    add_imm, add_reg, and_align16, and_low_byte, blr, cmp_reg, constant, dmb_ish, ldr_post, ldr_x, ldur_x, mov_reg, mov_sp,
-    mov_w, movk, movz, mul, ret, ret_x16, stlr_x, str_pre, str_x, sub_imm, sub_reg, udiv
+    add_imm, add_reg, and_align16, and_low_byte, blr, brk, cmp_reg, constant, dmb_ish, ldr_post, ldr_x, ldur_x, mov_reg, mov_sp,
+    mov_w, movk, movz, mul, ret, ret_x16, stlr_x, str_pre, str_x, sub_imm, sub_reg, udf, udiv
 from Rattle.runtime.specs.Words use
     View, address, bind, branch, call, finish, fresh, jump, last_label, make_label, put, puts, up_to
 from Rattle.runtime_words.specs.Pairs use ldp, ldp_post, ldp_q, stp, stp_pre, stp_q
 from RattleIntegers.Integer use negsuc, pos
 from RattleLemmas.Text use codes
-from std.List use List, [], ◌∷◌
+from native.Bool use eqb, ltb
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
 -- A C function, by the name that `ld` knows without its `_`.
@@ -148,6 +150,30 @@ close_pushed it = return_pushed (puts [
 
 abbrev pub calling_pushed : Target → View
 calling_pushed target = finish (close_pushed (call target (open_pushed fresh)))
+
+-- The arguments whose upper half is cleared: bit i of `narrow` is for argument i.
+abbrev pub narrows : (count narrow : ℕ) → List ℕ
+narrows zero _ = []
+narrows (suc count) narrow =
+    narrows count narrow ++ cond (eqb (bit_and (narrow / 2 ^ count) 1) 1) [ mov_w count count ] []
+
+-- A system call, by the C function that answers as Linux would.
+abbrev pub system_call : (number narrow : ℕ) → View
+system_call number narrow =
+    finish (close_pushed (call (c_function (codes "rattle_linux_call")) (
+      put (movz 6 number 0) (puts (narrows 6 narrow) (open_pushed fresh)))))
+
+-- The room below each stack's limit, for the reserve that the program asks for: whole units of 16 bytes, at least what a routine
+-- saves, and the note's 16 bytes.
+abbrev pub reserved : (reserve : ℕ) → ℕ
+reserved reserve = let whole = (reserve + 15) / 16 * 16 in cond (ltb whole 240) 240 whole + 16
+
+-- An overflow ends the process with SIGTRAP, and a panic with SIGILL.
+abbrev pub overflow : View
+overflow = puts [ brk, udf ] fresh
+
+abbrev pub panic : View
+panic = put udf fresh
 
 abbrev pub pushed_head : (begins : Target) (default_stack tables reserve tables_offset : ℕ) → View
 pushed_head begins default_stack tables reserve tables_offset =
@@ -361,6 +387,18 @@ spawns_itself to beside lowest =
     let returned = put_back (bind 3 (put (movz 0 0 0) (bind 2 gave_back))) in
     let detached = detach_itself to.knows_self to.detaches (bind 0 returned) in
     finish (end_thread to.unmaps to.exits (begin_thread lowest detached))
+
+abbrev pub maps_pages : View
+maps_pages = map_pages (c_function (codes "task_self_trap")) (c_function (codes "_kernelrpc_mach_vm_map_trap"))
+
+abbrev pub unmaps_pages : View
+unmaps_pages = unmap_pages (c_function (codes "munmap"))
+
+abbrev pub waits : View
+waits = wait (c_function (codes "__ulock_wait2")) (c_function (codes "sched_yield"))
+
+abbrev pub wakes : View
+wakes = wake (c_function (codes "__ulock_wake"))
 
 -- Besides the stack and the locals: the reserve, the 24 bytes of its words, and 16 for the entry.
 abbrev pub spawn_itself : (reserve : ℕ) → View
