@@ -48,8 +48,7 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 No theorem about a whole program covers the calls of macOS's table yet. Proved, for the routines that call by name:
 `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
 as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
-as `Behaves` says, there is room for its function, and what the row finds reads the six argument words alone. That last
-premise holds of every row but isn't proved for all of them at once. The theorem of the Darwin wrappers
+as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
 (`program_follows`) is about a start and routines that the compiler doesn't build.
 
 Left out too:
