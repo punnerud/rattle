@@ -203,6 +203,7 @@ class Runner:
                 folder = self.laid / "library" / name
             build = folder / "BUILD.bazel"
             exec(compile(build.read_text(), str(build), "exec"), Names(build.parent, f"library/{name}", targets))
+        self.check_std(linux_calls)
         if linux_calls:
             self.targets["library/std:std"]["crate_features"] = ["linux-calls"]
             return
@@ -212,6 +213,15 @@ class Runner:
             subprocess.run(["clang", "-arch", "arm64", "-O2", "-c", source, "-o", o], check=True)
             self.runtime.append(o)
         self.runtime.pop()
+
+    def check_std(self, linux_calls):
+        """Says which std these programs are built with, and stops if it is the other system's."""
+        root = self.root(self.targets["library/std:std"]).parent
+        macos, linux = (root / "os/macos.rt").exists(), (root / "os/linux.rt").exists()
+        print(f"suite: std for {'interpret' if linux_calls else 'native programs'}: {root} "
+              f"(os::macos {'yes' if macos else 'no'}, os::linux {'yes' if linux else 'no'})", flush=True)
+        if (macos, linux) != ((False, True) if linux_calls else (True, False)):
+            sys.exit(f"suite: {root} is not {'Linux' if linux_calls else 'the Mac'}'s std")
 
     def step(self, log, step, *words, cwd=None):
         command = [str(w) for w in (self.rattle, step, *words)]
