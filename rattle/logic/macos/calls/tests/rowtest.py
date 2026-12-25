@@ -35,7 +35,7 @@ F='int f=mk("f.tmp","hello world");'
 def S(names,setup,*args):
     for n in names.split(): R[n]=(setup,list(args))
 S("read",F,"f",None,"11"); S("write",F,"f",'memcpy(p,"abcdefg",7)',"7"); S("pread",F,"f",None,"5","3"); S("pwrite",F,"f",'memcpy(p,"abcdefg",7)',"7","3")
-S("openat","", "AT_FDCWD",'"n.tmp"',"O_RDWR|O_CREAT|O_NOCTTY|O_CLOEXEC","0644"); S("close",F,"f"); S("lseek",F,"f","3","0")
+S("openat","", "AT_FDCWD",'"n.tmp"',"O_RDWR|O_CREAT|O_NOCTTY|O_CLOEXEC","0644"); S("close",F,"f"); S("dup2",F,"f","9"); S("lseek",F,"f","3","0")
 S("fstat",F,"f",None); S("fstatat",F,"AT_FDCWD",'"f.tmp"',None,"0"); S("fsync fcntl_fullfsync",F,"f"); R["fcntl_fullfsync"]=(F,["f","F_FULLFSYNC"])
 S("ftruncate",F,"f","4"); S("flock",F,"f","LOCK_EX"); S("fchmod",F,"f","0600"); S("fchmodat",F,"AT_FDCWD",'"f.tmp"',"0600","0")
 S("fchown",F,"f","getuid()","getgid()"); S("fchownat",F,"AT_FDCWD",'"f.tmp"',"getuid()","getgid()","0")
