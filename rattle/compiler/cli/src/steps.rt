@@ -239,13 +239,16 @@ pub fn link_inputs(
         // On x86-64 Linux a program whose C code only calls it still comes with an image, and the
         // image's stubs define its exports. A Mach-O object has no image to say that C is there, so
         // an export alone makes it hosted: only `hosted::mach_exports` defines `_NAME` for `ld`.
-        if is_mach_object
-            && (adapters::needs_image(&crossings).is_some()
-                || !adapters::exports(&crossings).is_empty())
-        {
-            return link_hosted_mach_object(arguments, stored::load_whole(inputs, pool)?, pool);
+        if is_mach_object {
+            // On a Mac a declaration of foreign code that nothing refers to asks for nothing.
+            if !adapters::exports(&crossings).is_empty()
+                || (adapters::needs_image(&crossings).is_some() && calls_foreign(arguments, &inputs, &crossings, pool)?)
+            {
+                return link_hosted_mach_object(arguments, stored::load_whole(inputs, pool)?, pool);
+            }
+        } else {
+            check_needs_no_image(&crossings)?;
         }
-        check_needs_no_image(&crossings)?;
     }
     if arguments.panic_function.is_some() {
         return Err("error: `--panic-function` is for aarch64-macos, and a program that C calls or that calls C".to_string());
@@ -266,6 +269,19 @@ pub fn link_inputs(
     let outcome = disk::write_executable(arguments.output, &program);
     parallel::leave(pool, program.into_runs());
     outcome
+}
+
+/// Whether what `main` reaches calls foreign code.
+#[unconfined]
+fn calls_foreign(
+    arguments: &Arguments<'_>,
+    inputs: &[Input],
+    crossings: &[Object],
+    pool: &Pool,
+) -> Result<bool, String> {
+    let main = ItemId::root(arguments.crate_name).child("main");
+    let reached = stored::load_reached(inputs, main, pool)?;
+    Ok(adapters::calls_foreign(&reached, crossings))
 }
 
 /// A program proved with one system's calls isn't linked with the other's.
