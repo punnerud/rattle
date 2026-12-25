@@ -504,7 +504,10 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         with tempfile.TemporaryDirectory() as at:
             read = lambda job: {"job": job, "kept": {"one contracts": {"reads": {"hashes-whole": "5"}}}}
             its = ci_proofs.lists_read([read("arm64-ground"), read("x86-theorems-1"), {"job": "recheck"}])
-            self.assertEqual({side: set(l) for side, l in its.items()}, {side: {f"hashes-{l}" for l in ("base", "front", "backend", "whole")} for side in ("arm64", "x86")})
+            self.assertEqual({side: {n for n in l if n.startswith("hashes-")} for side, l in its.items()}, {side: {f"hashes-{l}" for l in ("base", "front", "backend", "whole")} for side in ("arm64", "x86")})
+            # A module of a crate with modules left out is a changed copy, which the verdict writes too. Where none is left out, none is.
+            self.assertIn("linux.Lib.antt", its["arm64"])
+            self.assertNotIn("linux.Lib.antt", its["x86"])
             self.assertNotEqual(its["arm64"]["hashes-whole"], its["x86"]["hashes-whole"])  # only one has the ARM64 model
             self.assertEqual(its["arm64"]["hashes-base"], its["x86"]["hashes-base"])
             self.assertEqual(ci_proofs.lists_read([{"job": "arm64-ground", "kept": {"one contracts": {"reads": {"one.interface": "5"}}}}]), {})
@@ -649,7 +652,8 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertIn("pin.json says", ci_proofs.broken([low, top], sums | {"rattle": "0"})[0])
             put(at + "/r.json", json.dumps(again | {"commands": [["one theorem (reused)", 0, 0, 0, 0], ["two theorem", 0, 1, 1, 1]]})); put(at + "/needs", "{}"); os.makedirs(at + "/results"); os.replace(at + "/r.json", at + "/results/r.json")
             heard = io.StringIO()
-            with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: []), contextlib.redirect_stdout(heard), self.assertRaises(SystemExit) as end:
+            # A pin at a run that didn't note how it ran its steps, as the first one's. A later pin has no `seed_step`, and says nothing of that.
+            with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: named), unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: []), contextlib.redirect_stdout(heard), self.assertRaises(SystemExit) as end:
                 ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
             self.assertEqual(end.exception.code, 0)
             self.assertIn("its steps saw the runner's whole environment", heard.getvalue())
