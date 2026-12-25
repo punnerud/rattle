@@ -89,7 +89,7 @@ THEOREMS = {
     "arm64_runtime_words": ["the runtime's words are decoded as specified"],
     "arm64_order": ["words_in_turns"],
     "arm64_leaving": ["the check of finished code finds each word that isn't by the rule"],
-    "arm64_theory": ["arm64_follows", "baseline_leaves_high"],
+    "arm64_theory": ["arm64_follows", "baseline_leaves_high", "filled_low"],
     "assembler": ["the assembler writes the specified bytes"],
     "runtime": ["the runtime's functions write the specified routines"],
     "layout": ["its functions meet their contracts"],
