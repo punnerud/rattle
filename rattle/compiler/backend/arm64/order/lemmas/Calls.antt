@@ -46,12 +46,29 @@ pub data Op : Type 0 where
   only_returns : Op
   creates : Op
   tells : Op
+  silently : (gave : ℕ) → Op
 
 -- One that touches none of the program's memory: `__ulock_wait2`, `__ulock_wake` and `sched_yield`. The kernel reads the word that a thread
 -- waits for, but nothing is claimed of what it found: a wait may come back at any time, for no reason, as the original's machine lets it
 -- (`skips_sleep`). So it orders nothing either.
 abbrev pub call_of_others : ℕ
 call_of_others = 0x100000001
+
+-- **A call of a function that shows nothing**, such as `pthread_self`, `pthread_detach` or `__error`: one step, which touches no memory and
+-- orders nothing, and after it the thread goes on at its caller, keeping what `returned_with` keeps. The layer above says at which address
+-- such a function is and which of these words stands for it (`Chosen.antt` in `arm64/darwin`), and it must show that the thread of the
+-- process can take the same step (`HasPageCalls.silent` in `arm64/theorems`): nothing here knows one function from another.
+--
+-- The word is `silent_word gave`, and `gave` says what X0 then holds: any number (0), what the chip keeps for the thread in register
+-- `gave` (32 to 127), or in its low half what the low half of such a register `gave - 128` holds, with any high half.
+abbrev pub silent_base : ℕ
+silent_base = 0x100000100
+
+abbrev pub silent_word : (gave : ℕ) → ℕ
+silent_word gave = silent_base + gave
+
+abbrev pub is_silent : (word : ℕ) → Bool
+is_silent word = ltb (silent_base - 1) word && ltb word (silent_base + 256)
 
 -- **A call of `pthread_create`, in two steps.** The first is the call: it takes any answer and touches no memory of the program (what it
 -- orders is `pthread_create_starts` in `Graph`). **This is the call with X1 null**, as the runtime makes it (`start_pthread` in
@@ -109,11 +126,12 @@ op_of word =
     cond (eqb word call_of_others) (some only_returns)
       (cond (is_for_pages word) (some (pages (sizes_of word) (page_step word)))
         (cond (eqb word to_create) (some creates)
-          (cond (eqb word to_tell) (some tells) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))))
+          (cond (eqb word to_tell) (some tells)
+            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))))
 
 -- Whether a number in the program's place is for a call and is no word.
 abbrev pub is_for_call : (word : ℕ) → Bool
-is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell
+is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || is_silent word
 
 -- The model has registers past X31 that no word reads or writes. X32 to X127 are left to what the chip keeps there (`Chip.antt`: the thread's
 -- error and its ID), and a call keeps them. From X128 on they are what the system will answer, whatever that is: X128 to X159 say what the
@@ -146,6 +164,14 @@ returned s = returned_with (result s) s
 -- The others may leave any number in X0.
 abbrev pub returned_from_others : Registers → Registers
 returned_from_others s = returned_with (answer s 0) s
+
+abbrev pub given : (gave : ℕ) → Registers → ℕ
+given gave s =
+    cond (eqb gave 0) (answer s 0)
+      (cond (ltb gave 128) (s.x gave) (s.x (gave - 128) % 2 ^ 32 + 2 ^ 32 * (answer s 0 % 2 ^ 32)))
+
+abbrev pub returned_silently : (gave : ℕ) → Registers → Registers
+returned_silently gave s = returned_with (given gave s) s
 
 -- ## The table of pages
 
@@ -233,6 +259,7 @@ accesses_of (pages its it) s = page_access its it s
 accesses_of only_returns _ = none
 accesses_of creates _ = none
 accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)
+accesses_of (silently _) _ = none
 
 -- Only the bytes of the access count, so it needn't say of the others that they stay.
 abbrev pub sets : Op → Registers → Bytes → (address : ℕ) → ℕ
@@ -241,6 +268,7 @@ sets (pages its it) s bytes = page_sets its it s bytes
 sets only_returns _ bytes = bytes
 sets creates _ bytes = bytes
 sets tells s _ = λ a. answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256
+sets (silently _) _ bytes = bytes
 
 abbrev pub carries_out : Op → Machine → Machine
 carries_out (chip i) now = execute i now
@@ -251,6 +279,7 @@ carries_out only_returns now = record { registers = returned_from_others now.reg
 carries_out creates now = record { registers = record now.registers { pc = now.registers.pc + 2 ^ 64 }; bytes = now.bytes }
 carries_out tells now =
     record { registers = returned_from_others now.registers; bytes = sets tells now.registers now.bytes }
+carries_out (silently gave) now = record { registers = returned_silently gave now.registers; bytes = now.bytes }
 
 -- The first step of `pthread_create` leaves the answers where they are, and the program gets in X0 what decided the start.
 pub one_answer : (s : Registers) (bytes other : Bytes)

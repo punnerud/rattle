@@ -12,7 +12,7 @@ from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Calls use
     Op, answer, call_of_others, chip, clears, gives as gives_pages, granted, has_entry, is_for_call, is_for_pages, is_granted, macos, next_in_call, no_pages, op_of, page_access,
-    page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell
+    page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell, is_silent, returned_silently, silent_base, silently
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_casal, is_fenced_at, is_known, isn't_exchange
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces, Races
@@ -53,7 +53,7 @@ from RattleMemory.Memory use ThreadId
 use RattleFunction.Processor
 from RattleFunction.Processor use Image, Processor, Rights, atomic, plain
 from RattleThreads.Buffers use
-    Action, Buffered, Holds, IsPlain, Log, after_action, lets_read, lets_write, loads, patched, read_by, replayed, seen_by, stores, through, written_by
+    Action, Buffered, Holds, IsPlain, Log, Permits, after_action, lets_read, lets_write, loads, patched, read_by, replayed, seen_by, stores, through, written_by
 from RattleThreads.Machine use
     Host, Label, Process, ProcessStep, Task, advancing, answered, by_user, executing, in_kernel, ready, retires, with_action, with_task
 from RattleThreads.Kernel use Service, maps, starts_thread, unmaps, whole_pages
@@ -235,6 +235,50 @@ patched_low action ram low puts a = go (written_by action a) refl
     go : (put : Option ℕ) → written_by action a ≡ put → elim put [ some n ↦ n | none ↦ ram a ] < 256
     go none _ = low a
     go (some n) it = puts a n it
+
+-- ## Calls that only come back
+
+-- A call that asks the system and touches nothing, or a function that shows nothing.
+abbrev pub is_returning : (word : ℕ) → Bool
+is_returning word = eqb word call_of_others || is_silent word
+
+returns_how : (word : ℕ) → is_returning word ≡ true → (word ≡ call_of_others) ⊎ (is_silent word ≡ true)
+returns_how word it = by (eqb word call_of_others) refl
+  where
+    by : (b : Bool) → eqb word call_of_others ≡ b → (word ≡ call_of_others) ⊎ (is_silent word ≡ true)
+    by true is = inl (grind_qf only is)
+    by false isnt = inr (sym (ap (λ b. b || is_silent word) isnt) ∙ it)
+
+neither_returns : (word : ℕ) → is_returning word ≡ false → (eqb word call_of_others ≡ false) × (is_silent word ≡ false)
+neither_returns word it = by (eqb word call_of_others) refl
+  where
+    by : (b : Bool) → eqb word call_of_others ≡ b → (eqb word call_of_others ≡ false) × (is_silent word ≡ false)
+    by true is = absurd (false≢true (sym it ∙ ap (λ b. b || is_silent word) is))
+    by false isnt = (isnt, sym (ap (λ b. b || is_silent word) isnt) ∙ it)
+
+silent_is_no_other : (word : ℕ) → is_silent word ≡ true
+    → (eqb word call_of_others ≡ false) × (is_for_pages word ≡ false) × (eqb word to_create ≡ false) × (eqb word to_tell ≡ false)
+silent_is_no_other word is = (grind_qf only is, grind_qf only is, grind_qf only is, grind_qf only is)
+
+silent_op : (word : ℕ) → is_silent word ≡ true → op_of word ≡ some (silently (word - silent_base))
+silent_op word is =
+    let (one, two, three, four) = silent_is_no_other word is in
+    rw (one, two, three, four, is) refl
+
+returning_is_quiet : (word : ℕ) (s : Registers) → is_returning word ≡ true → does (op_of word) s ≡ quiet
+returning_is_quiet word s it = elim (returns_how word it) [
+  | inl is ↦ ap (λ w. does (op_of w) s) is
+  | inr is ↦ ap (λ op. does op s) (silent_op word is)
+]
+
+returning_isn't_casal : (word : ℕ) → is_returning word ≡ true → is_casal (op_of word) ≡ false
+returning_isn't_casal word it = elim (returns_how word it) [
+  | inl is ↦ ap (λ w. is_casal (op_of w)) is
+  | inr is ↦ ap is_casal (silent_op word is)
+]
+
+returning_isn't_create : (word : ℕ) → is_returning word ≡ true → word ≡ to_create → ⊥
+returning_isn't_create word it is = false≢true (sym (ap is_returning is) ∙ it)
 
 -- ## Two accesses
 
@@ -540,6 +584,15 @@ pub record HasPageCalls (more : More) (abi : Abi (wider more)) (host : Host (pro
   pub asks_nothing : (s : Registers) → IsSecond (word_at s.pc) → host.kernel.service_at s ≡ none
   pub isn't_run : (rights : Rights) (cpu : Processor.Cpu Registers) → more.MayRun host.image rights cpu → IsSecond (word_at cpu.registers.pc) → ⊥
   pub creating : (a : ℕ) → word_at a ≡ to_create → word_at (a + 2 ^ 64) ≡ to_tell
+  -- **At a function that shows nothing**, the thread of the process can take the step that the words take: nothing of the image is there, the
+  -- kernel serves nothing there, and where the processor lets the thread go on at all, its rights are plain and it may step to what
+  -- `returned_silently` says, with no byte changed. `Calls` alone says so.
+  pub silent : (s : Registers) → is_silent (word_at s.pc) ≡ true
+      → (host.image.bytes s.pc ≡ none) × (host.kernel.service_at s ≡ none)
+        × ((rights : Rights) (bytes : ℕ → ℕ) → more.MayRun host.image rights (record { registers = s; bytes = bytes })
+          → IsPlain rights
+            × more.Step host.image rights (record { registers = s; bytes = bytes })
+                (record { registers = returned_silently (word_at s.pc - silent_base) s; bytes = bytes }))
 
 mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
     -- The words are the image's, but for the places that stand for a call, as `Calls` has it. A thread asks the system only there.
@@ -589,8 +642,9 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   abbrev IsTake : Registers → Type 0
   IsTake s = word_at s.pc ≡ to_take
 
+  -- A call that touches nothing of the program's and ends by coming back: one that asks the system, or one that asks nothing.
   abbrev IsOther : Registers → Type 0
-  IsOther s = word_at s.pc ≡ call_of_others
+  IsOther s = is_returning (word_at s.pc) ≡ true
 
   abbrev IsCreate : Registers → Type 0
   IsCreate s = word_at s.pc ≡ to_create
@@ -610,10 +664,11 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
       go : (word : ℕ) → is_for_call word ≡ false → decode word ≡ some i → op_of word ≡ some (chip i)
       go word isnt is =
-          let last = neither (eqb word call_of_others || is_for_pages word || eqb word to_create) (eqb word to_tell) isnt in
+          let silently = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell) (is_silent word) isnt in
+          let last = neither (eqb word call_of_others || is_for_pages word || eqb word to_create) (eqb word to_tell) silently.0 in
           let third = neither (eqb word call_of_others || is_for_pages word) (eqb word to_create) last.0 in
           let first = neither (eqb word call_of_others) (is_for_pages word) third.0 in
-          rw (first.0, first.1, third.1, last.1, is) refl
+          rw (first.0, first.1, third.1, last.1, silently.1, is) refl
 
   does_is : (s : Registers) (i : Instr) → Here s i → (arm64 word_at).does s ≡ in_kind (chip i) (access_of i s)
   does_is s i here = ap (λ op. does op s) (op_is s i here)
@@ -622,10 +677,10 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   has_instr : (s : Registers) → (arm64 word_at).knows s ≡ true
       → ((i : Instr) × Here s i) ⊎ (IsSpoil s ⊎ (IsTake s ⊎ (IsOther s ⊎ (IsCreate s ⊎ IsSecond (word_at s.pc)))))
   has_instr s =
-      go (is_for_pages (word_at s.pc)) refl (eqb (word_at s.pc) call_of_others) refl (eqb (word_at s.pc) to_create) refl
+      go (is_for_pages (word_at s.pc)) refl (is_returning (word_at s.pc)) refl (eqb (word_at s.pc) to_create) refl
         (eqb (word_at s.pc) to_tell) refl (decode (word_at s.pc)) refl
     where
-      go : (of_page : Bool) → is_for_pages (word_at s.pc) ≡ of_page → (is_other : Bool) → eqb (word_at s.pc) call_of_others ≡ is_other
+      go : (of_page : Bool) → is_for_pages (word_at s.pc) ≡ of_page → (is_other : Bool) → is_returning (word_at s.pc) ≡ is_other
           → (create : Bool) → eqb (word_at s.pc) to_create ≡ create → (tell : Bool) → eqb (word_at s.pc) to_tell ≡ tell
           → (found_it : Option Instr) → decode (word_at s.pc) ≡ found_it
           → (arm64 word_at).knows s ≡ true
@@ -635,12 +690,15 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         | inr (inl take) ↦ inr (inr (inl take))
         | inr (inr second) ↦ inr (inr (inr (inr (inr second))))
       ]
-      go false _ true is _ _ _ _ _ _ _ = inr (inr (inr (inl (grind_qf only is))))
+      go false _ true is _ _ _ _ _ _ _ = inr (inr (inr (inl is)))
       go false _ false _ true is _ _ _ _ _ = inr (inr (inr (inr (inl (grind_qf only is)))))
       go false _ false _ false _ true is _ _ _ = inr (inr (inr (inr (inr (inr (inr (grind_qf only is)))))))
-      go false isnt false isn't false no_create false no_tell (some i) is _ = inl (i, (rw (isnt, isn't, no_create, no_tell) refl, is))
+      go false isnt false isn't false no_create false no_tell (some i) is _ =
+          let (no_other, not_silent) = neither_returns (word_at s.pc) isn't in
+          inl (i, (rw (isnt, no_other, no_create, no_tell, not_silent) refl, is))
       go false isnt false isn't false no_create false no_tell none is it =
-          absurd (never (rw (isnt, isn't, no_create, no_tell, is) at it))
+          let (no_other, not_silent) = neither_returns (word_at s.pc) isn't in
+          absurd (never (rw (isnt, no_other, no_create, no_tell, not_silent, is) at it))
         where
           never : false ≡ true → ⊥
           never wrong = grind only wrong
@@ -648,8 +706,12 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   goes_by : (s : Registers) (given : ℕ → ℕ) (word : ℕ) → word_at s.pc ≡ word → (arm64 word_at).next s given ≡ (after (op_of word) s given).registers
   goes_by s given word is = ap (λ word. (after (op_of word) s given).registers) is
 
-  other_goes_on : (s : Registers) (given : ℕ → ℕ) → IsOther s → (arm64 word_at).next s given ≡ returned_from_others s
+  other_goes_on : (s : Registers) (given : ℕ → ℕ) → word_at s.pc ≡ call_of_others → (arm64 word_at).next s given ≡ returned_from_others s
   other_goes_on s given is = ap (λ word. (after (op_of word) s given).registers) is
+
+  silent_goes_on : (s : Registers) (given : ℕ → ℕ) → is_silent (word_at s.pc) ≡ true
+      → (arm64 word_at).next s given ≡ returned_silently (word_at s.pc - silent_base) s
+  silent_goes_on s given is = ap (λ op. (after op s given).registers) (silent_op (word_at s.pc) is)
 
   is_no_call : (address : ℕ) → is_for_call (word_at address) ≡ false → is_for_call (word_at address) ≡ true → ⊥
   is_no_call _ isnt is = grind only (isnt, is)
@@ -750,6 +812,42 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
   by_moved : {now next : The} {t : ThreadId} {task : Task (processor_of (wider more) abi)} → HasMoved host now t task next → Moved now t task next
   by_moved it = record { goes = it.goes; is_landed = it.is_landed; here = it.here; there = it.there; ram = it.ram; gone = it.gone }
+
+  mod _ (now : The) (from_origin : Goes host origin now) (landed : IsLanded host now) (t : ThreadId) where
+    -- A function that shows nothing: the thread takes the step that the words take.
+    silently_goes : {s : Registers} → now.tasks t ≡ ready s → is_silent (word_at s.pc) ≡ true
+        → (next : The) × Moved now t (ready (returned_silently (word_at s.pc - silent_base) s)) next
+    silently_goes {s} is_at is =
+        let after = returned_silently (word_at s.pc - silent_base) s in
+        let (outside, no_service, steps) = calls.silent s is in
+        let (mid, begins_it) = begin host now landed t s is_at no_service in
+        let (next, acted) =
+          retire_and_land host mid begins_it.is_landed t begins_it.here (loads (λ _. none))
+            (λ a n wrong. absurd (none-ne-some n wrong)) (λ a n wrong. absurd (none-ne-some n wrong)) after
+            (λ rights bytes alone. elim alone.may_run [
+              | inl word ↦ absurd (no_word rights bytes word)
+              | inr its ↦
+                  let (is_plain, step) = steps rights bytes its in
+                  (permits rights is_plain, λ _. inr step)
+            ]) in
+        (next, record {
+          goes = goes_twice host begins_it.goes acted.goes;
+          is_landed = acted.is_landed;
+          here = acted.here;
+          there = λ u differs. acted.there u differs ∙ begins_it.there u differs;
+          ram = λ a. acted.ram a ∙ begins_it.ram a;
+          gone = λ a it. acted.gone a (begins_it.gone a it);
+        })
+      where
+        no_word : (rights : Rights) (bytes : ℕ → ℕ)
+            → arm64_chip.MayRun host.image rights (record { registers = s; bytes = bytes }) → ⊥
+        no_word rights bytes (_, _, (next, _, _)) =
+            absurd (none-ne-some _
+              (sym (calls.silent s is).0 ∙ ap host.image.bytes (the (s.pc ≡ s.pc + 0) omega) ∙ next.has_word.byte 0 omega))
+
+        permits : (rights : Rights) → IsPlain rights → Permits rights (loads (λ _. none))
+        permits (plain _ _) _ = ((λ _ wrong. absurd (false≢true wrong)), (λ _ wrong. absurd (false≢true wrong)))
+        permits (atomic _) never = absurd never
 
   stays_there : {now : The} {t : ThreadId} {task : Task (processor_of (wider more) abi)} → IsLanded host now → now.tasks t ≡ task
       → Moved now t task now
@@ -1360,13 +1458,20 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         → (next : The) × Moved now t (ready (at t (suc n) h)) next
     passes n now from_origin landed answers_fit is_other is_at =
         let s = at t n h in
-        let there = (to_system now from_origin landed t s is_at).2 is_other in
-        let (last, back) =
-          comes_back host there.next there.moved.is_landed t there.moved.here there.asks_it there.only_returns (pos 0)
-            (answers_fit.2 is_other there.asker there.service there.asks_it there.only_returns there.is_there there.keeps_callers) in
-        (last, moved_twice (by_moved there.moved)
-          (subst (λ task. Moved there.next t (ready task) last)
-            (sym (state_next (arm64 word_at) start parts t n h ∙ other_goes_on s (found_by t n h) is_other)) (by_moved back)))
+        elim (returns_how (word_at s.pc) is_other) [
+          | inl asks ↦
+              let there = (to_system now from_origin landed t s is_at).2 asks in
+              let (last, back) =
+                comes_back host there.next there.moved.is_landed t there.moved.here there.asks_it there.only_returns (pos 0)
+                  (answers_fit.2 asks there.asker there.service there.asks_it there.only_returns there.is_there there.keeps_callers) in
+              (last, moved_twice (by_moved there.moved)
+                (subst (λ task. Moved there.next t (ready task) last)
+                  (sym (state_next (arm64 word_at) start parts t n h ∙ other_goes_on s (found_by t n h) asks)) (by_moved back)))
+          | inr shows_nothing ↦
+              let (next, moved) = silently_goes now from_origin landed t is_at shows_nothing in
+              (next, subst (λ task. Moved now t (ready task) next)
+                (sym (state_next (arm64 word_at) start parts t n h ∙ silent_goes_on s (found_by t n h) shows_nothing)) moved)
+        ]
 
     knows_fits : (n : ℕ) → Knows n → fits_step parts t n ((arm64 word_at).does (at t n h)) ≡ true
     unfolding Knows
@@ -2349,14 +2454,16 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       act_waits is_other is_at owes_nothing = by_last (dec_lt (suc j) (parts.first t (suc n)))
         where
           same : at t n given ≡ at t n before
-          same = same_here t j n before from to call_of_others is_other given below
+          same = same_here t j n before from to (word_at (at t n before).pc) refl given below
 
           nothing : (a : ℕ) → turns_code.writes t j given a ≡ none
-          nothing = none_put t j n before from to call_of_others is_other given below (λ _. refl)
+          nothing = none_put t j n before from to (word_at (at t n before).pc) refl given below
+              (λ a. ap (λ d. touches parts.limit d (parts.offset t j) (parts.size t j) a)
+                (returning_is_quiet (word_at (at t n before).pc) (at t n before) is_other))
 
           born : (next : The) (k : ℕ) → Grants t j given k → Born now next k
-          born _ k g = absurd (no_grant t j given n from to call_of_others (ap (λ (r : Registers). word_at r.pc) same ∙ is_other)
-              (λ is. grind only is) k g)
+          born _ k g = absurd (no_grant t j given n from to (word_at (at t n before).pc) (ap (λ (r : Registers). word_at r.pc) same)
+              (returning_isn't_create (word_at (at t n before).pc) is_other) k g)
 
           by_last : Dec (suc j < parts.first t (suc n)) → Acted memory owed now t j given
           by_last (yes more) = from_same nothing (within (resting (record {
@@ -2980,7 +3087,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
             ∙ table_has t j it.n h it.from it.to word is h (λ _ _ _. refl) is_table (fits_it t j it.n h it.from it.to word is can) b)
 
       by_rest : Rests task t j it.n (at t it.n h) owed → SystemTouches task owed t j h a
-      by_rest (waits is_other _ _) = absurd (nothing refl (here_by call_of_others is_other))
+      by_rest (waits is_other _ _) =
+          absurd (nothing (returning_is_quiet (word_at (at t it.n h).pc) (at t it.n h) is_other) (here_by (word_at (at t it.n h).pc) refl))
       by_rest (asks_for is_call _ _) = elim (does_take (at t it.n h)) [
         | inl (is_quiet, _) ↦ absurd (nothing is_quiet (here_by to_take is_call))
         | inr is_table ↦ by_table to_take is_call is_table
@@ -3262,7 +3370,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
         at_rest : (n : ℕ) {task : Task (processor_of (wider more) abi)} {owed : Owed} → Rests task t (s.slot t) n (at t n (s.gave t)) owed
             → is_fenced_at word_at (at t n (s.gave t)).pc ≡ true
-        at_rest n (waits is _ _) = no_exchange n call_of_others is refl
+        at_rest n (waits is _ _) =
+            no_exchange n (word_at (at t n (s.gave t)).pc) refl (returning_isn't_casal (word_at (at t n (s.gave t)).pc) is)
         at_rest n (asks_for is _ _) = no_exchange n to_take is refl
         at_rest n (marks_free it) = no_exchange n to_give (gives_word it) refl
         at_rest n (stores_zeros it _) = no_exchange n to_clear (clears_word it) refl
