@@ -90,14 +90,14 @@ def dispatch(raw, start, thunk, body, linked=None):
             raise ValueError("unexpected builtin table base")
     starter = start
     shortcut = "std::thread::try_start.shortcut"
-    table = page_pair(start + 0x48, shortcut, 5, 1)
-    for offset in (0x128, 0x178):
+    table = page_pair(start + 0x44, shortcut, 5, 1)
+    for offset in (0x110, 0x15c):
         if page_pair(start + offset, shortcut, 5, 3) != table:
             raise ValueError("different shortcut on spawn path")
-    recipe = page_pair(start + 0x70, "std::thread::try_start", 1, 0)
-    _, cold = body("std::thread::try_start", 0x50, 8, at=start)
-    exact("cold_check", cold, "0xCA0600C6, 0xEA0600DF, 0xD3407CC6, 0xC8DFFC26, 0xAA0603E3, 0xEA03007F, 0x540000A1, 0xD503201F")
-    pc, call = body("std::thread::try_start", 0x78, 1, at=start)
+    recipe = page_pair(start + 0x60, "std::thread::try_start", 1, 0)
+    _, cold = body("std::thread::try_start", 0x4c, 5, at=start)
+    exact("cold_check", cold, "0x52800006, 0xC8DFFC26, 0xAA0603E3, 0xEA03007F, 0x54000081")
+    pc, call = body("std::thread::try_start", 0x68, 1, at=start)
     init, = (a for label, sec, a in defined if label == "_table_0" and sec == 1)
     emit("cold_init", f"Calls {pc} {call[0]} {init}", "(refl, omega, refl)")
     units("starter_header", recipe, "1 0 1 0 0 0 0 8 65 2")

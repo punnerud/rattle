@@ -47,15 +47,55 @@ impl Assembler {
 
 impl Assembler {
     pub fn quick_compare(&mut self, left: Register, right: Option<Register>, value: u64, width: u8) {
-        let size = if width == 8 { Size::X } else { Size::W };
-        let rm = match right {
-            Some(reg) => encode::number(reg),
-            None => {
-                encode::materialize(&mut self.bytes, encode::TEMP, value);
-                encode::TEMP
+        let left = encode::number(left);
+        match right {
+            Some(reg) => {
+                let size = if width == 8 { Size::X } else { Size::W };
+                self.quick_cmp_regs(size, left, encode::number(reg), width);
             }
+            None => self.quick_cmp_value(left, value, width),
+        }
+    }
+
+    // SUBS of a constant n and ADDS of -n leave the same NZCV, unless n is 0,
+    // where C differs, or the least number, which has no negative (V differs).
+    // left may be x16, so only x17 is free before left is read.
+    fn quick_cmp_value(&mut self, left: u32, value: u64, width: u8) {
+        let zero = arm64_encode::ZR;
+        if width == 1 || width == 2 {
+            // The field and the constant at the top of 32 bits, as in quick_cmp_regs.
+            let shift = 32 - 8 * width as u32;
+            let top = value << shift & 0xFFFF_FFFF;
+            if top == 0 || top == 0x8000_0000 {
+                let rm = if top == 0 {
+                    zero
+                } else {
+                    encode::materialize(&mut self.bytes, encode::OPERAND, top);
+                    encode::OPERAND
+                };
+                self.put(data::lsl_imm(Size::W, encode::TEMP, left, shift));
+                self.put(data::arith_reg(Size::W, Arith::Subs, zero, encode::TEMP, rm, Shift::Lsl, 0));
+            } else {
+                // One MOVZ, since the low half is 0.
+                encode::materialize(&mut self.bytes, encode::OPERAND, 0x1_0000_0000 - top);
+                self.put(data::arith_reg(Size::W, Arith::Adds, zero, encode::OPERAND, left, Shift::Lsl, shift));
+            }
+            self.flags = Flags::SubLike;
+            return;
+        }
+        let (size, n) = if width == 8 {
+            (Size::X, value.cast_signed())
+        } else {
+            (Size::W, ((value & 0xFFFF_FFFF) as u32).cast_signed() as i64)
         };
-        self.quick_cmp_regs(size, encode::number(left), rm, width);
+        if let Some(field) = imm::arith(n.unsigned_abs()) {
+            let op = if n < 0 { Arith::Adds } else { Arith::Subs };
+            self.put(data::arith_imm(size, op, zero, left, field));
+        } else {
+            encode::materialize(&mut self.bytes, encode::OPERAND, value);
+            self.put(data::arith_reg(size, Arith::Subs, zero, left, encode::OPERAND, Shift::Lsl, 0));
+        }
+        self.flags = Flags::SubLike;
     }
 
     pub fn quick_cmp_slot(&mut self, left: Option<Register>, address: crate::instruction::Address,
@@ -66,8 +106,7 @@ impl Assembler {
         if let Some(reg) = left {
             self.quick_cmp_regs(size, encode::number(reg), encode::TEMP, width);
         } else {
-            encode::materialize(&mut self.bytes, encode::OPERAND, value);
-            self.quick_cmp_regs(size, encode::TEMP, encode::OPERAND, width);
+            self.quick_cmp_value(encode::TEMP, value, width);
         }
     }
 
@@ -275,6 +314,37 @@ impl Assembler {
 }
 
 impl Assembler {
+    // ORR and EOR without the TST that gives them x86's flags. arithmetic()
+    // forgets the comparison, so Quick never reads those.
+    pub fn quick_logic(&mut self, exclusive: bool, dst: Register, src: crate::instruction::Source) {
+        let r = encode::number(dst);
+        let op = if exclusive { data::Logic::Eor } else { data::Logic::Orr };
+        self.flags = Flags::Unknown;
+        let m = match src {
+            crate::instruction::Source::Reg(reg) => encode::number(reg),
+            crate::instruction::Source::Mem(at) => {
+                encode::access(&mut self.bytes, Access::Load, encode::bytes_of(Width::Bits64), encode::OPERAND, at);
+                encode::OPERAND
+            }
+            crate::instruction::Source::Imm(n) => {
+                let word = (n as i64).cast_unsigned();
+                if let Some(mask) = imm::bitmask(word, Size::X) {
+                    self.put(data::logic_imm(Size::X, op, r, r, mask));
+                    return;
+                }
+                if exclusive && n == -1 {
+                    self.put(data::logic_reg(Size::X, data::Logic::Orr, true, r, arm64_encode::ZR, r, Shift::Lsl, 0));
+                    return;
+                }
+                encode::materialize(&mut self.bytes, encode::OPERAND, word);
+                encode::OPERAND
+            }
+        };
+        self.put(data::logic_reg(Size::X, op, false, r, r, m, Shift::Lsl, 0));
+    }
+}
+
+impl Assembler {
     pub fn quick_table(&mut self) {
         // ADR, ADD and BR are followed by one unconditional B per entry.
         let base = encode::number(Register::R11);
@@ -298,14 +368,7 @@ impl Assembler {
         let r = encode::number(dst);
         let m = encode::TEMP;
         encode::access(&mut self.bytes, Access::Load, encode::bytes_of(Width::Bits32), m, at);
-        if op == 0 || op == 5 {
-            let kind = if op == 0 { Arith::Add } else { Arith::Sub };
-            self.put(data::arith_reg(Size::W, kind, r, r, m, Shift::Lsl, 0));
-        } else {
-            let kind = match op { 1 => data::Logic::Orr, 4 => data::Logic::And, _ => data::Logic::Eor };
-            self.put(data::logic_reg(Size::W, kind, false, r, r, m, Shift::Lsl, 0));
-        }
-        self.flags = Flags::Unknown;
+        self.quick_words32(op, r, m);
     }
 
     pub fn quick_shuffle(&mut self, dst: Xmm, src: Xmm, order: u8) {
@@ -454,6 +517,75 @@ impl Assembler {
         self.put(data::two_source(Size::W, op, encode::TEMP, dividend, divisor));
         self.put(data::three_source(Size::W, data::ThreeSource::Msub, rem, encode::TEMP, divisor, dividend));
         self.put(data::mov_reg(Size::W, dividend, encode::TEMP));
+        self.flags = Flags::Unknown;
+    }
+}
+
+// A write to a W register clears the high half, so a 32-bit operation needs no
+// extension after it. Its low half doesn't depend on the high halves it reads.
+// None of these leaves flags that Quick reads: arithmetic() forgets the comparison.
+impl Assembler {
+    pub fn quick_extend(&mut self, dst: Register, src: Register, width: Width, signed: bool) {
+        let d = encode::number(dst);
+        let n = encode::number(src);
+        let word = match width {
+            Width::Bits8 if signed => data::sbfx(Size::X, d, n, 0, 8),
+            Width::Bits16 if signed => data::sbfx(Size::X, d, n, 0, 16),
+            Width::Bits32 if signed => data::sbfx(Size::X, d, n, 0, 32),
+            Width::Bits8 => data::ubfx(Size::W, d, n, 0, 8),
+            Width::Bits16 => data::ubfx(Size::W, d, n, 0, 16),
+            Width::Bits32 => data::mov_reg(Size::W, d, n),
+            Width::Bits64 => data::mov_reg(Size::X, d, n),
+        };
+        self.put(word);
+    }
+
+    pub fn quick_arithmetic32(&mut self, op: u8, dst: Register, src: Register) {
+        self.quick_words32(op, encode::number(dst), encode::number(src));
+    }
+
+    pub fn quick_constant32(&mut self, op: u8, dst: Register, n: i32) {
+        let r = encode::number(dst);
+        let word = n.cast_unsigned() as u64;
+        if op == 0 || op == 5 {
+            if let Some(field) = imm::arith(n.unsigned_abs() as u64) {
+                let kind = if (op == 0) == (n >= 0) { Arith::Add } else { Arith::Sub };
+                self.put(data::arith_imm(Size::W, kind, r, r, field));
+                self.flags = Flags::Unknown;
+                return;
+            }
+        } else if word == 0xFFFF_FFFF && op != 1 {
+            // All ones aren't a bitmask immediate, but AND keeps the word and EOR inverts it.
+            self.put(data::logic_reg(Size::W, data::Logic::Orr, op == 6, r, arm64_encode::ZR, r, Shift::Lsl, 0));
+            self.flags = Flags::Unknown;
+            return;
+        } else if let Some(mask) = imm::bitmask(word, Size::W) {
+            let kind = match op { 1 => data::Logic::Orr, 4 => data::Logic::And, _ => data::Logic::Eor };
+            self.put(data::logic_imm(Size::W, kind, r, r, mask));
+            self.flags = Flags::Unknown;
+            return;
+        }
+        encode::materialize(&mut self.bytes, encode::OPERAND, word);
+        self.quick_words32(op, r, encode::OPERAND);
+    }
+
+    fn quick_words32(&mut self, op: u8, r: u32, m: u32) {
+        if op == 6 && r == m {
+            // How x86 clears a register. MOVZ doesn't wait for its old value.
+            self.put(data::move_wide(Size::W, data::Wide::Movz, r, 0, 0));
+        } else if op == 0 || op == 5 {
+            let kind = if op == 0 { Arith::Add } else { Arith::Sub };
+            self.put(data::arith_reg(Size::W, kind, r, r, m, Shift::Lsl, 0));
+        } else {
+            let kind = match op { 1 => data::Logic::Orr, 4 => data::Logic::And, _ => data::Logic::Eor };
+            self.put(data::logic_reg(Size::W, kind, false, r, r, m, Shift::Lsl, 0));
+        }
+        self.flags = Flags::Unknown;
+    }
+
+    pub fn quick_multiply32(&mut self, dst: Register, src: Register) {
+        let r = encode::number(dst);
+        self.put(data::mul(Size::W, r, r, encode::number(src)));
         self.flags = Flags::Unknown;
     }
 }

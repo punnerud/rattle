@@ -13,13 +13,13 @@ what the compiler really wrote.
 
 Run `ANTT=/path/to/antt python3 -B check.py` for the model and 80
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 69
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 70
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
 `ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
 Add `--linked /path/to/quick` for the matching arm64 executable and
-twenty-two additional negative checks (171 total). This mode reads the two
+twenty-two additional negative checks (172 total). This mode reads the two
 Mach-O files without executing them.
 
 The checker runs all mutations in one AnTT invocation. Each mutation
@@ -47,8 +47,8 @@ negative run must reject exactly the named theorems.
   of 64 plus 16 bytes. Both successful returns from `try_start` have the
   same epilogue. The object checks include both calls to `_spawn`, the
   first attempt and the retry after releasing retained memory.
-* The writer loads 42 at offset 24 of the publishing closure. The
-  reader enters the loop at offset 120 of `std::thread::join_task`.
+* The writer loads 42 at offset 20 of the publishing closure. The
+  reader enters the loop at offset 108 of `std::thread::join_task`.
   `producer` tracks the MOVZ and MOV operands through both stores.
   `frame_fields` checks the slot offsets and the successful start branch.
   `ready` and `frame` project the register and slot updates, allowing

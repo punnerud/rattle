@@ -73,12 +73,12 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     assign = symbol("_table_7")
     fill = symbol("_table_22")
     reader = symbol("_table_6")
-    pair("loaded_starter", start+0x70, 0, text+recipe)
+    pair("loaded_starter", start+0x60, 0, text+recipe)
     pair("loaded_runner", worker+64, 0, text+run)
-    for i, delta in enumerate((0x48, 0x128, 0x178)):
+    for i, delta in enumerate((0x44, 0x110, 0x15c)):
         pair(f"loaded_cache_{i}", start+delta, 1 if not i else 3, cache)
     pair("loaded_builtin", reader+0x174, 3, const)
-    for name, pc in (("starter", start+0x78), ("runner", worker+72)):
+    for name, pc in (("starter", start+0x68), ("runner", worker+72)):
         emit("loaded_bl_" + name, f"Calls {text+pc} {code(pc, 1)[0]} {text+entry}",
              "(refl, omega, refl)")
 
@@ -116,7 +116,7 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
         emit(name, f"Calls {text+pc} {word} {target}", "(refl, omega, refl)")
 
     spawn = symbol("_spawn")
-    for name, pc in (("direct", start+0x13c), ("retry", start+0x18c)):
+    for name, pc in (("direct", start+0x124), ("retry", start+0x170)):
         emit("launch_" + name, f"Calls {text+pc} {code(pc, 1)[0]} {text+spawn}",
              "(refl, omega, refl)")
     for name, delta in (("create", 0x100), ("self", 0x1b4), ("detach", 0x1c0),
@@ -126,7 +126,7 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
                           ((0x24, 2), (0xe0, 8), (0x18c, 10), (0x2b0, 4)))
     emit("linked_bootstrap", f"Bootstrap {text+spawn+0xf4} {text+spawn+0x18c} "
          f"{keep} {req} {cb} {inv}", "(refl, refl, refl, refl, refl)")
-    block("linked_job_stores", start+0xfc, """F94007E8 F9000268 F9400BE8 F9000668
+    block("linked_job_stores", start+0xe4, """F94007E8 F9000268 F9400BE8 F9000668
           F9400FE8 F9000A68 F94013E8 F9000E68 F9001274 D2800030 F9001670""")
     block("linked_ready", worker+36, "AA0703E6 D10040D1 C8DFFE21 F100003F 540000C1 D503201F AA0603E1")
     # SUB X17, X6, #16; LDAR X1, [X17]; CMP; B.NE.
