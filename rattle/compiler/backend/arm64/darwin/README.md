@@ -358,7 +358,8 @@ for a program that has them. What that takes for granted:
   thread must begin because of the call, by something that it gets from memory which the call wrote, such as its argument.
   That happens in libSystem and the kernel, so it is assumed. POSIX says it outright: `pthread_create` is on the list of
   functions that synchronize memory (XBD 4.12). A program that C starts its threads for, by `../../runtime/darwin/threads.c`,
-  has no barrier of ours and rests on that promise alone. In `order`, `starts` is this assumption.
+  has no barrier of ours and rests on that promise alone. In `order`, `pthread_create_publishes` is this assumption, and it
+  says no more than 22 below.
   The three words that the spawning thread leaves are stored by `STLR`. With the barrier, `STR` would do as well, but the
   original's thread model asks for each as an atomic write, and on ARM64 the proof takes only an ordered access for that (`Orders`).
 - **These premises don't contradict each other**: `ThreadExample.antt` has one kernel that is as `IsDarwin` and `HasThreads`
@@ -468,6 +469,11 @@ following.
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
 21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16.
+22. **What a thread stored before it called `pthread_create`, the new thread sees from its first step on.** POSIX lists the
+    function among those that synchronize memory (XBD 4.12 in POSIX.1-2017). The rule of a graph is
+    `pthread_create_publishes` in [`Graph`](../order/specs/Graph.antt). No such rule is taken for a thread's end: who waits
+    for it learns of it from a word in memory, and only the barriers order that. No theorem uses the rule for a whole
+    program yet.
 
 **For code that C calls** (`HasRun` in `CalledFromC.antt`, a premise of `enter_gives_back`)
 

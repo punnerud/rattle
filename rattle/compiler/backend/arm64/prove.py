@@ -1232,7 +1232,6 @@ WRONG_MACOS = [
         ("  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF\n",
          "  is_barrier a = has_code a && (eqb (word_there a) 0xD50339BF && ltb a 0x1000)\n")], "Chosen"),
     # `Turns` meets every premise of `Safe` at once. With a premise that can't be met, or a table that isn't as `Safe` asks, it has to fail.
-    # A row after one of `theorems/` has been seen to get that row's `arm64_theorems`, so rows of `darwin/` come first.
     ("the table of the turns' memory has all pages as free", "darwin/lemmas/Turns.antt", [
         ("(first.memory.ram a) 1\n", "(first.memory.ram a) 0\n")], "Turns"),
     ("`Safe` asks that the source never mixes sizes and that it does", "theorems/lemmas/Safe.antt", [
