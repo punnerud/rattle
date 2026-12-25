@@ -2391,7 +2391,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub stands : (t : ThreadId) → Stands (now.tasks t) t (s.slot t) (s.gave t) (owed t) ⊎ (NeverComes t ⊎ Waits s t)
     pub tabled : IsTabled host s.memory owed now
 
-  at_of : {s : State} {now : The} → IsSame s now → IsAt s now
+  abbrev at_of : {s : State} {now : The} → IsSame s now → IsAt s now
   at_of same = record {
     owed = same.owed; from_origin = same.from_origin; landed = same.landed; ram = same.ram; bytes = same.bytes; tabled = same.tabled;
     stands = λ t. elim (same.stands t) [ | inl stands_there ↦ inl stands_there | inr never ↦ inr (inl never) ];
@@ -2416,37 +2416,44 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub there : (u : ThreadId) → ¬ (u ≡ t) → next.tasks u ≡ now.tasks u
     pub owed_there : (u : ThreadId) → ¬ (u ≡ t) → same_then.owed u ≡ same.owed u
 
-  come : {s : State} {now : The} (t : ThreadId) (same : IsAt s now) → (Waits s t → ⊥) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+  -- It is asked of the thread that takes the turn alone: others may wait to be started.
+  come : {s : State} {now : The} (t : ThreadId) (same : IsAt s now)
+      → Stands (now.tasks t) t (s.slot t) (s.gave t) (same.owed t)
+      → turns_code.can t (s.slot t) (s.gave t) ≡ true
       → ((n : ℕ) → n ≤ parts.number t (s.slot t) → Fits (at t n (s.gave t)))
       → Arrived s now same t
-  come {s} {now} t same started can answers_fit = elim (same.stands t) [
-    | inr (inl never) ↦ absurd (never (s.slot t) (s.gave t) can)
-    | inr (inr waiting) ↦ absurd (started waiting)
-    | inl stands_there ↦
-        let came = come_inside now same.from_origin same.landed same.bytes same.tabled t (s.slot t) (s.gave t) can answers_fit stands_there in
-        record {
-          next = came.next;
-          is_within = came.is_within;
-          there = came.moved.there;
-          owed_there = came.owed_there;
-          same_then = record {
-            owed = came.owed_then;
-            from_origin = goes_twice host same.from_origin came.moved.goes;
-            landed = came.moved.is_landed;
-            ram = λ a. elim (same.ram a) [
-              | inl is ↦ inl (came.moved.ram a ∙ is)
-              | inr (inl is_gone) ↦ inr (inl (came.moved.gone a is_gone))
-              | inr (inr high) ↦ inr (inr high)
-            ];
-            bytes = λ a. subst (λ b. b < 256) (sym (came.moved.ram a)) (same.bytes a);
-            stands = λ u. elim (ℕ_discrete u t) [
-              | yes is_t ↦ inl (subst (λ u. Stands (came.next.tasks u) u (s.slot u) (s.gave u) (came.owed_then u)) (sym is_t) (within came.is_within))
-              | no differs ↦ rw (came.moved.there u differs, came.owed_there u differs) (same.stands u)
-            ];
-            tabled = came.is_tabled;
-          };
-        }
-  ]
+  come {s} {now} t same stands_there can answers_fit =
+      let came = come_inside now same.from_origin same.landed same.bytes same.tabled t (s.slot t) (s.gave t) can answers_fit stands_there in
+      record {
+        next = came.next;
+        is_within = came.is_within;
+        there = came.moved.there;
+        owed_there = came.owed_there;
+        same_then = record {
+          owed = came.owed_then;
+          from_origin = goes_twice host same.from_origin came.moved.goes;
+          landed = came.moved.is_landed;
+          ram = λ a. elim (same.ram a) [
+            | inl is ↦ inl (came.moved.ram a ∙ is)
+            | inr (inl is_gone) ↦ inr (inl (came.moved.gone a is_gone))
+            | inr (inr high) ↦ inr (inr high)
+          ];
+          bytes = λ a. subst (λ b. b < 256) (sym (came.moved.ram a)) (same.bytes a);
+          stands = λ u. elim (ℕ_discrete u t) [
+            | yes is_t ↦ inl (subst (λ u. Stands (came.next.tasks u) u (s.slot u) (s.gave u) (came.owed_then u)) (sym is_t) (within came.is_within))
+            | no differs ↦ rw (came.moved.there u differs, came.owed_there u differs) (same.stands u)
+          ];
+          tabled = came.is_tabled;
+        };
+      }
+
+  -- What a turn of a thread leaves: it stands before its next access, and the others are where they were.
+  pub record Turned (s : State) (now : The) (owed : ThreadId → Owed) (t : ThreadId) (after_it : State) : Type 0 where
+    pub next : The
+    pub at_next : IsAt after_it next
+    pub stands : Stands (next.tasks t) t (after_it.slot t) (after_it.gave t) (at_next.owed t)
+    pub there : (u : ThreadId) → ¬ (u ≡ t) → next.tasks u ≡ now.tasks u
+    pub owed_there : (u : ThreadId) → ¬ (u ≡ t) → at_next.owed u ≡ owed u
 
   mod _ (ram_first : (a : ℕ) → ℕ) where
     mod _ (s : State) (t : ThreadId) where
@@ -2477,16 +2484,20 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       gave_there : (u : ThreadId) → ¬ (u ≡ t) → (step turns_code ram_first t s).gave u ≡ s.gave u
       gave_there u differs = put_other s.gave t (and_next turns_code ram_first t s) u differs
 
-    turn : {s : State} {now : The} (t : ThreadId) → IsAt s now → (Waits s t → ⊥) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+    turn : {s : State} {now : The} (t : ThreadId) (same : IsAt s now)
+        → Stands (now.tasks t) t (s.slot t) (s.gave t) (same.owed t) → turns_code.can t (s.slot t) (s.gave t) ≡ true
         → ((n : ℕ) → n ≤ parts.number t (s.slot t) → Fits (at t n (s.gave t)))
-        → (next : The) × IsAt (step turns_code ram_first t s) next
-    turn {s} {now} t same started can answers_fit =
-        let came = come t same started can answers_fit in
+        → Turned s now same.owed t (step turns_code ram_first t s)
+    turn {s} {now} t same stands_there can answers_fit =
+        let came = come t same stands_there can answers_fit in
         let there = came.same_then in
         let acted = by_within came in
         let is_memory : (λ a. or_else (turns_code.writes t (s.slot t) (after_it.gave t) a) (s.memory a)) ≡ after_it.memory =
           fun_ext (λ a. sym (memory_after turns_code ram_first t s a)) in
-        (acted.next, record {
+        let stands_next : Stands (acted.next.tasks t) t (after_it.slot t) (after_it.gave t) (put there.owed t acted.mine_then t) =
+          subst⁻¹ (λ owed. Stands (acted.next.tasks t) t (after_it.slot t) (after_it.gave t) owed) (put_same there.owed t acted.mine_then)
+            (subst⁻¹ (λ j. Stands (acted.next.tasks t) t j (after_it.gave t) acted.mine_then) (slot_here turns_code ram_first t s) acted.stands) in
+        let at_next : IsAt after_it acted.next = record {
           owed = put there.owed t acted.mine_then;
           from_origin = goes_twice host there.from_origin acted.goes;
           landed = acted.is_landed;
@@ -2498,14 +2509,19 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           tabled = subst (λ memory. IsTabled host memory (put there.owed t acted.mine_then) acted.next) is_memory acted.is_tabled;
           stands = λ u. elim (ℕ_discrete u t) [
             | yes is_t ↦ inl (
-                subst (λ u. Stands (acted.next.tasks u) u (after_it.slot u) (after_it.gave u) (put there.owed t acted.mine_then u)) (sym is_t)
-                  (subst⁻¹ (λ owed. Stands (acted.next.tasks t) t (after_it.slot t) (after_it.gave t) owed) (put_same there.owed t acted.mine_then)
-                    (subst⁻¹ (λ j. Stands (acted.next.tasks t) t j (after_it.gave t) acted.mine_then) (slot_here turns_code ram_first t s) acted.stands)))
+                subst (λ u. Stands (acted.next.tasks u) u (after_it.slot u) (after_it.gave u) (put there.owed t acted.mine_then u)) (sym is_t) stands_next)
             | no differs ↦
                 rw (acted.there u differs, slot_there turns_code ram_first t s u differs, gave_there s t u differs, put_other there.owed t acted.mine_then u differs)
                   (there.stands u)
           ];
-        })
+        } in
+        record {
+          next = acted.next;
+          at_next = at_next;
+          stands = stands_next;
+          there = λ u differs. acted.there u differs ∙ came.there u differs;
+          owed_there = λ u differs. put_other there.owed t acted.mine_then u differs ∙ came.owed_there u differs;
+        }
       where
         after_it : State
         after_it = step turns_code ram_first t s
@@ -2530,17 +2546,21 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   (gives_too s t) answers_fit rest
 
     mod _ (at_origin : IsSame (begins turns_code ram_first) origin) (answers_fit : AnswersFit more abi host word_at Asks start parts ram_first) where
+      -- A thread that takes a turn is one of the program's.
+      stands_of : {s : State} {now : The} (same : IsSame s now) (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+          → Stands (now.tasks t) t (s.slot t) (s.gave t) (same.owed t)
+      stands_of {s} {now} same t can = elim (same.stands t) [
+        | inl stands_there ↦ stands_there
+        | inr never ↦ absurd (never (s.slot t) (s.gave t) can)
+      ]
+
       pub same_run : (turns : List ℕ) → Allowed turns_code ram_first turns → (now : The) × IsSame (run turns_code ram_first turns) now
       unfolding run
       same_run _ at_first = (origin, at_origin)
       same_run _ (then {turns = turns} {thread = t} allowed can) =
           let (now, same) = same_run turns allowed in
-          let there = at_of same in
-          let (next, after_it) = turn t there (no_wait there) can (λ n. answers_fit turns allowed t n can) in
-          (next, same_of after_it)
-        where
-          no_wait : {s : State} {now : The} → IsAt s now → Waits s t → ⊥
-          no_wait _ (_, (a, is)) = calls.no_starts a (inl is)
+          let turned = turn t (at_of same) (stands_of same t can) can (λ n. answers_fit turns allowed t n can) in
+          (turned.next, same_of turned.at_next)
 
       -- ### The barriers
 
@@ -2549,7 +2569,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       pub keeps_barriers : KeepsBarriers turns_code ram_first
       keeps_barriers turns allowed t can =
           let (now, same) = same_run turns allowed in
-          let came = come t (at_of same) not_waiting can (λ n. answers_fit turns allowed t n can) in
+          let came = come t (at_of same) (stands_of same t can) can (λ n. answers_fit turns allowed t n can) in
           go came.next came.same_then came.is_within
         where
           s : State
@@ -2569,9 +2589,6 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           at_rest n (asks_for is _ _) = no_exchange n to_take is refl
           at_rest n (marks_free it) = no_exchange n to_give (gives_word it) refl
           at_rest n (stores_zeros it _) = no_exchange n to_clear (clears_word it) refl
-
-          not_waiting : Waits s t → ⊥
-          not_waiting (_, (a, is)) = calls.no_starts a (inl is)
 
           go : (next : The) (there : IsAt s next) → IsWithin (next.tasks t) t (s.slot t) (s.gave t) (there.owed t)
               → turns_code.is_fenced t (s.slot t) (s.gave t) ≡ true
@@ -2832,10 +2849,15 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         no_races turns allowed race =
             let (now, same) = same_run turns allowed in
             let s = run turns_code ram_first turns in
-            let not_waiting : (t : ThreadId) → Waits s t → ⊥ = λ _ (_, (a, is)). calls.no_starts a (inl is) in
-            let first_in = come race.one (at_of same) (not_waiting race.one) race.one_can (λ n. answers_fit turns allowed race.one n race.one_can) in
+            let first_in = come race.one (at_of same) (stands_of same race.one race.one_can) race.one_can (λ n. answers_fit turns allowed race.one n race.one_can) in
+            let other_stands : Stands (first_in.next.tasks race.other) race.other (s.slot race.other) (s.gave race.other) (first_in.same_then.owed race.other) =
+              let differs : ¬ (race.other ≡ race.one) = λ is. race.differ (sym is) in
+              subst⁻¹ (λ task. Stands task race.other (s.slot race.other) (s.gave race.other) (first_in.same_then.owed race.other))
+                (first_in.there race.other differs)
+                (subst⁻¹ (λ owed. Stands (now.tasks race.other) race.other (s.slot race.other) (s.gave race.other) owed)
+                  (first_in.owed_there race.other differs) (stands_of same race.other race.other_can)) in
             let second_in =
-              come race.other first_in.same_then (not_waiting race.other) race.other_can (λ n. answers_fit turns allowed race.other n race.other_can) in
+              come race.other first_in.same_then other_stands race.other_can (λ n. answers_fit turns allowed race.other n race.other_can) in
             clash_too second_in.same_then race.one race.other race.differ race.one_can race.other_can
               (subst⁻¹ (λ task. IsWithin task race.one (s.slot race.one) (s.gave race.one) (second_in.same_then.owed race.one))
                 (second_in.there race.one race.differ)
