@@ -345,6 +345,21 @@ wrong |= {
          "                (address_of (Assumed.symbol_of_row other)) quiet.finds_error quiet.adds)\n        → Requests"),
         "runs_row"),
 }
+
+# The calls by name: what a whole call says of MIR's.
+wrong |= {
+    # MIR's `read` is said to be answered as its `write`.
+    "a call answered by another row": ("lemmas/NamedMoves.antt",
+        "values start \"read\" operands\n          (meaning reading)",
+        "values start \"read\" operands\n          (meaning writing)", "does_named_read"),
+    # The number of a failure isn't negated, so it reads as a success.
+    "a failure's number given as it stands": ("lemmas/Named.antt",
+        "0xCB0003E0  -- `NEG X0, X0`", "0xAA0003E0  -- `NEG X0, X0`", "answers"),
+    # The process ends, but with another status than MIR's call gives.
+    "an exit with no status": ("lemmas/NamedExit.antt",
+        "(ends_process (exited (Exit.code_of (start.registers.x 7 % 2 ^ 64))))",
+        "(ends_process (exited (Exit.code_of 0)))", "ends_by_name"),
+}
 W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"
 wrong |= {
     # `ADD SP, SP, #0` for the first barrier. SP has the same value after it, but the instruction writes it.
