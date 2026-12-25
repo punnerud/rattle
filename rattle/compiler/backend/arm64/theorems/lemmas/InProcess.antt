@@ -53,7 +53,7 @@ from RattleThreads.Buffers use
     Action, Buffered, Holds, IsPlain, Log, after_action, lets_read, lets_write, loads, patched, read_by, seen_by, stores, through, written_by
 from RattleThreads.Machine use
     Host, Label, Process, ProcessStep, Task, advancing, answered, by_user, executing, in_kernel, ready, retires, with_action, with_task
-from RattleThreads.Kernel use Service, maps, unmaps, whole_pages
+from RattleThreads.Kernel use Service, maps, starts_thread, unmaps, whole_pages
 from RattleThreads.Mixing use MayMix
 from RattleThreads.Races use HasNoRace, NeverRaces, place_of
 use RattleThreads.Runs
@@ -453,6 +453,50 @@ pub record ReachesOthers (more : More) (abi : Abi (wider more)) (host : Host (pr
   pub only_returns : OnlyReturns service
   pub is_there : Asks service asker
   pub keeps_callers : KeepsCallers s asker
+
+-- ### A start
+--
+-- What a call of `pthread_create` asks, beside the premises on pages. `darwin/lemmas/TwoSteps.antt` shows that macOS's account of the call
+-- meets it.
+
+-- The kernel's number for the new thread is the process's own, so it may be any. It is a number exactly where the `int` in X0 is 0.
+abbrev pub IsStartAnswer : (result : ℤ) (word : ℕ) → Type 0
+IsStartAnswer (pos _) word = word % 2 ^ 32 ≡ 0
+IsStartAnswer (negsuc _) word = ¬ (word % 2 ^ 32 ≡ 0)
+
+-- The import's words leave the arguments of `pthread_create` where the program put them.
+pub record PassesArguments (s asker : Registers) : Type 0 where
+  pub passes : (number : ℕ) → number < 4 → asker.x number ≡ s.x number
+
+-- The thread comes to `pthread_create` itself, and no byte changes.
+pub record ReachesStart (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (Asks : Service → Registers → Type 0) (now : Process (processor_of (wider more) abi))
+    (t : ThreadId) (s : Registers) : Type 0 where
+  pub reached : ReachesSystem more abi host Asks now t s starts_thread
+  pub passes : PassesArguments s reached.asker
+
+-- **The new thread's ID is written by one plain write of the calling thread.** `writer` is where the process has that thread once the kernel
+-- has answered. A thread that may run there has plain rights to the 8 bytes at the address that the program passed in X0, and it may go in one
+-- step to where the second step in turns leaves it, with those bytes written and no other.
+pub record WritesID (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (s writer : Registers) : Type 0 where
+  pub asks_nothing : host.kernel.service_at writer ≡ none
+  pub may : (rights : Rights) (bytes : ℕ → ℕ)
+      → (wider more).MayRun host.image rights (record { registers = writer; bytes = bytes })
+      → IsPlain rights × ((a : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ true → lets_write rights a ≡ true)
+  pub steps : (rights : Rights) (bytes other : ℕ → ℕ)
+      → (wider more).MayRun host.image rights (record { registers = writer; bytes = bytes })
+      → ((a : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ false → other a ≡ bytes a)
+      → ((a : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ true → other a ≡ answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256)
+      → (wider more).Step host.image rights (record { registers = writer; bytes = bytes })
+          (record { registers = returned_from_others s; bytes = other })
+
+-- **What the system may do at this call.** One answer decides both: the thread is started exactly when the `int` in the answer is 0, with the
+-- registers that `start` has for the number in the answer, and the caller goes on with a result of the same kind.
+pub record MayStart (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (start : (thread : ℕ) → Registers)
+    (s asker : Registers) : Type 0 where
+  pub writer : Registers
+  pub forks : answer s 0 % 2 ^ 32 ≡ 0 → host.kernel.Forks asker (start (answer s 71))
+  pub resumes : (result : ℤ) → IsStartAnswer result (answer s 0) → host.kernel.Resumes asker result writer
+  pub writes : WritesID more abi host s writer
 
 abbrev pub CallsReach : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
     (Asks : Service → Registers → Type 0)
