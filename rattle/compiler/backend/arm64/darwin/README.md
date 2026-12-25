@@ -545,13 +545,19 @@ calls a "read". `lemmas/Behaving.antt` proves that one row at most allows a call
 function, and `lemmas/Behaved.antt` that one kernel is as `IsDarwin` says and as this says of all the rows, so that the
 two don't contradict each other. That kernel shows nothing about macOS.
 
-**Whole calls by name** (no theorem about a whole program yet). `lemmas/NamedRows.antt` proves that MIR's call of a
+**Whole calls by name.** `lemmas/NamedRows.antt` proves that MIR's call of a
 row that `Behaves` covers does what MIR says of it, by the routine that calls by name, where there is room for the
 row's function. `lemmas/NamedMoves.antt` and `NamedExit.antt` prove the same of `read`, `write` and `exit`, where
 libSystem is as `IsDarwin` says. `read` and `write` take two assumptions more, `read_answers` and `write_answers` of
 `specs/Assumed.antt`: each answers with a `long`, the count or -1 with the number in `errno`. The same record has
 `IsReporting`, for `report`, which nothing uses yet. A program that calls `pread` isn't covered. Neither is one with
 threads, a vectored call, a message or `report`.
+
+`lemmas/NamedProgram.antt` proves the theorem about a whole program that makes these calls
+(`named_program_follows`): the process does what the MIR says. It has the premises in a table at its head, and no
+theorem about a built program meets all of them yet. `core`, which every program links whole, calls `report` in its
+panics, so that no run reaches one is a premise of its own, shown program by program. `tests/witness` is the program
+that is to meet them all; `tests/witness/run.sh` builds it with no verdict and runs it.
 
 ## Checking
 

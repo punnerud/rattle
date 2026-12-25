@@ -433,8 +433,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     A [model of macOS](../compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
     assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
     Each call of macOS's table by name does what its MIR says, but for `pread`, `report`, the vectored calls and
-    the messages; no theorem about a whole program uses this yet. Assumed beyond the model: that libSystem's `read` and
-    `write` answer with the count or -1 and `errno` (`Assumed.antt`).
+    the messages. Assumed beyond the model: that libSystem's `read` and `write` answer with the count or -1 and `errno`
+    (`Assumed.antt`).
+    **The theorem about a whole program that calls by name** (`named_program_follows`) is proved, under
+    [premises that no theorem about a built program meets yet](../compiler/backend/arm64/darwin/lemmas/NamedProgram.antt):
+    one thread, and no panic with a message of `core`'s, so no std.
     **What is proved of a whole program there:** by `program_follows`, the process of a linked program does only what its source allows,
     from the file's entry point on, if the source itself allows no fault. The program is one that our baseline generator compiled, and it may end, call `read` and `write`,
     whose errors are told with Linux's numbers, map and unmap pages, and start threads, wait and wake. Any other system call, arguments, the
