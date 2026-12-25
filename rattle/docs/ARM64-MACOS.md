@@ -23,7 +23,8 @@ Mac into a native arm64 compiler, and that compiler reproduces itself exactly.**
 ## Current scope (2026-12-22)
 
 The [native CLI](../tools/release/GETTING-STARTED.md) builds and runs on Apple Silicon.
-The baseline generator emits ARM64. The prover checks MIR, including core and std.
+The baseline generator emits ARM64; a verdict with `-O3` takes each function from O3, from Quick, or from the
+baseline. The prover checks MIR, including core and std.
 A proved build relies on the ARM64 backend, linker and Darwin shim. The
 [experimental validator](../tools/arm64-port/M7-validate/) additionally
 compares supported functions in the signed executable with MIR. It can
