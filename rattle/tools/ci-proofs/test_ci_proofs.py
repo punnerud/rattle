@@ -596,7 +596,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 said = io.StringIO()
                 with unittest.mock.patch.object(hardware, "take", take), unittest.mock.patch.multiple(ci_proofs, TOGETHER=together, broken=lambda *_: []), contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as end:
                     ci_proofs.verdict(["hardware"], at + "/results", at + "/needs")
-                self.assertEqual(end.exception.code, code or 10, said.getvalue()[:900])
+                self.assertEqual(end.exception.code, code, said.getvalue()[:900])
                 self.assertEqual(f"is from run {its['run']}, as nothing that it rests on has changed" in said.getvalue().splitlines()[0], not code)
 
     def test_what_makes_a_step_run_again(self):
