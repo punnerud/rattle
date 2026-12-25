@@ -106,6 +106,12 @@ starts it stores 1 there, atomically ([`Granting.antt`](lemmas/Granting.antt)); 
 stores at one. [`Published.antt`](lemmas/Published.antt) shows that where a thread is past its gate, its parent's turns up to the call
 were done before.
 
+**The gates can be left out again** ([`Dropped.antt`](lemmas/Dropped.antt)). From turns of the code with the gates, leaving out the
+turns that a thread takes at its gate gives turns of the code without gates. There each thread but the first has its turns after a turn
+of a call that started it, a thread that has run finds what it found, and every byte of the program's is the same (`without_gates`). So
+the code with the gates has no race if the code without them has none, in such turns, between two threads that are started
+(`no_races_gated`). It takes that the gates are 0 at first.
+
 **A call of `pthread_create` is two steps** ([`Calls.antt`](lemmas/Calls.antt)). The first is the call, which starts the thread where
 the system answers 0; it touches no memory of the program. The second is one plain write of any 8 bytes, the new thread's ID, at the
 address that the caller passed in X0, also where the start is refused. The system may write the ID at any time during the call, so the

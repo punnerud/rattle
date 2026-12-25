@@ -310,6 +310,10 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the store after the call goes where the call left nothing", LATE, "(cond (eqb pc 12) 0xB9000274", "(cond (eqb pc 12) 0xB9000001", "stores_word"),
     ("the call of the example passes attributes", HANDED, "(cond (eqb n 103) 1 0)", "(cond (eqb n 103) 1 (cond (eqb n 1) 8 0))", "no_attributes_here"),
     ("the system writes a thread's ID in four bytes", "Calls", "accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)", "accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 4)", "p4"),
+    ("the gate of the first started thread counts as a byte of the program's", "Dropped",
+     "pub bytes : (a : ℕ) → a < parts.limit →", "pub bytes : (a : ℕ) → a < parts.limit + 10 →", "gives_same"),
+    ("a thread past its gate has had one turn more than it was at it", "Dropped",
+     "→ (run gated ram turns).slot t ≡ k + (run plain ram kept).slot t", "→ (run gated ram turns).slot t ≡ suc k + (run plain ram kept).slot t", "further"),
 ]
 
 
