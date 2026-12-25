@@ -6,11 +6,13 @@
 -- write. So whoever starts the thread opens the gate with an atomic store. This says nothing of who does that, nor of a thread's end.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.arm64_order.specs.Lemmas.Threads use Code, History, SameBelow
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Code, History, SameBelow, begins, gave_below, gives_here, giving, memory_after, or_else, run, slot_here, slot_there, step
 from native.Decide use ℕ_discrete
-from std.Bool use Bool, false, true
+from std.Bool use Bool, cond, false, true
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
+from std.List use List, [], ◌∷◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- The turn that found the gate open, among those before `limit`.
@@ -275,3 +277,65 @@ mod _ (gates : (thread : ℕ) → Option ℕ) (code : Code) where
   pub is_as_before : (t j : ℕ) (h : History) → gates t ≡ none → lag gates t j h ≡ runs 0
   unfolding lag
   is_as_before t j h none_is = rw none_is refl
+
+-- ## A gate stays shut until it is opened
+
+-- A byte that is 0 after a step was 0 before it, if the step doesn't put a 0 there.
+pub was_zero : (put : Option ℕ) (old : ℕ) → or_else put old ≡ 0 → ((n : ℕ) → put ≡ some n → n ≡ 0 → ⊥) → old ≡ 0
+unfolding or_else
+was_zero none _ is _ = is
+was_zero (some n) _ is never = absurd (never n refl is)
+
+pub nothing_seen : (reads : Bool) (byte : ℕ) → byte ≡ 0 → cond reads byte 0 ≡ 0
+nothing_seen false _ _ = refl
+nothing_seen true _ is = is
+
+-- One more turn that finds 0 at the gate doesn't open it.
+pub shut_on : (gate : ℕ) (h : History) (k : ℕ) → opened gate h k ≡ none → h k gate ≡ 0 → opened gate h (suc k) ≡ none
+unfolding opened
+shut_on gate h k before zero_there = go (ℕ_discrete (h k gate) 0) refl
+  where
+    go : (d : Dec (h k gate ≡ 0)) → ℕ_discrete (h k gate) 0 ≡ d → opened gate h (suc k) ≡ none
+    go (yes _) is = rw (before, is) refl
+    go (no wrong) _ = absurd (wrong zero_there)
+
+mod _ (gates : (thread : ℕ) → Option ℕ) (code : Code) (first : (address : ℕ) → ℕ)
+    -- No access puts a 0 in a gate, so an open one stays open.
+    (stays_open : (t gate : ℕ) → gates t ≡ some gate → (u j n : ℕ) (h : History)
+        → writes gates code u j h gate ≡ some n → n ≡ 0 → ⊥) where
+  -- While the byte is 0, after any turns, the thread has seen nothing else there: it is still at its gate.
+  pub is_shut : (turns : List ℕ) (t gate : ℕ) → gates t ≡ some gate
+      → (run (awaiting gates code) first turns).memory gate ≡ 0
+      → opened gate ((run (awaiting gates code) first turns).gave t) ((run (awaiting gates code) first turns).slot t) ≡ none
+  unfolding run begins opened giving awaiting
+  is_shut [] _ _ _ _ = refl
+  is_shut (u ∷ turns) t gate has zero_after = go (is_shut turns t gate has) (ℕ_discrete t u)
+    where
+      go : ((run (awaiting gates code) first turns).memory gate ≡ 0
+            → opened gate ((run (awaiting gates code) first turns).gave t) ((run (awaiting gates code) first turns).slot t) ≡ none)
+          → Dec (t ≡ u)
+          → opened gate ((step (awaiting gates code) first u (run (awaiting gates code) first turns)).gave t)
+              ((step (awaiting gates code) first u (run (awaiting gates code) first turns)).slot t) ≡ none
+      go earlier it =
+          let s = run (awaiting gates code) first turns in
+          let after = step (awaiting gates code) first u s in
+          let zero_before : s.memory gate ≡ 0 = was_zero ((awaiting gates code).writes u (s.slot u) (after.gave u) gate) (s.memory gate)
+              (sym (memory_after (awaiting gates code) first u s gate) ∙ zero_after)
+              (λ n is nothing. stays_open t gate has u (s.slot u) n (after.gave u) is nothing) in
+          let before : opened gate (s.gave t) (s.slot t) ≡ none = earlier zero_before in
+          let still : opened gate (after.gave t) (s.slot t) ≡ none =
+            opened_same gate (after.gave t) (s.gave t) (s.slot t)
+              (gave_below (awaiting gates code) first u s t (s.slot t) (omega)) ∙ before in
+          elim it [
+            | no differs ↦
+                let same_slot : after.slot t ≡ s.slot t = slot_there (awaiting gates code) first u s t differs in
+                rw same_slot still
+            | yes same ↦
+                let next : after.slot t ≡ suc (s.slot t) = subst (λ t. after.slot t ≡ suc (s.slot t)) (sym same)
+                    (slot_here (awaiting gates code) first u s) in
+                let saw_zero : after.gave t (s.slot t) gate ≡ 0 =
+                  subst (λ t. after.gave t (s.slot t) gate ≡ 0) (sym same)
+                    (gives_here (awaiting gates code) first u s gate
+                      ∙ nothing_seen ((awaiting gates code).reads u (s.slot u) (s.gave u) gate) (s.memory gate) zero_before) in
+                rw next (shut_on gate (after.gave t) (s.slot t) still saw_zero)
+          ]
