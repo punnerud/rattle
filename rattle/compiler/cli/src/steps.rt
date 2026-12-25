@@ -267,6 +267,22 @@ pub fn link_inputs(
     outcome
 }
 
+/// A program proved with one system's calls isn't linked with the other's.
+#[unconfined]
+fn check_system_of_verdict(arguments: &Arguments<'_>) -> Result<(), String> {
+    let Some(path) = arguments.verdict_mir else {
+        return Ok(());
+    };
+    let is_macos = disk::read(path)?.starts_with(crate::mir_file::MACOS_MARK);
+    if is_macos == arguments.names_macos_calls {
+        return Ok(());
+    }
+    let (proved, linked) = if is_macos { ("macos", "linux") } else { ("linux", "macos") };
+    Err(format!(
+        "error: {path} was proved with --system {proved}, and this link is --system {linked}"
+    ))
+}
+
 /// Writes the whole Mach-O object, on each link: a patch would break the executable's signature.
 #[unconfined]
 fn link_mach_object(
@@ -274,9 +290,14 @@ fn link_mach_object(
     needed: Vec<Object>,
     pool: &Pool,
 ) -> Result<(), String> {
+    check_system_of_verdict(arguments)?;
     let (limits, config) = (arguments.limits, arguments.runtime());
-    let objects = codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
-        .map_err(|error| link_error(arguments, &error))?;
+    let objects = if arguments.names_macos_calls {
+        codegen::with_named_macos_runtime(needed, arguments.crate_name, limits, config, pool)
+    } else {
+        codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
+    }
+    .map_err(|error| link_error(arguments, &error))?;
     let file = mach_object(arguments, objects, pool)?;
     if arguments.writes_executable {
         return write_mach_executable(arguments, file, pool);
@@ -371,6 +392,9 @@ fn link_hosted_mach_object(
     objects: Vec<Object>,
     pool: &Pool,
 ) -> Result<(), String> {
+    if arguments.names_macos_calls {
+        return Err(String::from("error: `--system macos` doesn't link a program with C code yet"));
+    }
     let boundary = boundary_of(arguments, &objects)?;
     if boundary.is_library() {
         return Err(format!(

@@ -95,7 +95,9 @@ generate_sources() {
     cat compiler/backend/abi/tables/listings/line.rt
     antt nf --whole --no-cache compiler/backend/abi/tables/assembly/src/Print.antt text | tr -d '"'
   } > build/compiler/backend/abi/tables/listings/src/lib.rt
-  hash_logic | compiler/proving/logic-hashes/quote.sh > build/compiler/proving/logic-hashes/src/lib.rt
+  { hash_logic | compiler/proving/logic-hashes/quote.sh
+    hash_macos_logic | compiler/proving/logic-hashes/quote.sh MACOS_HASHES
+  } > build/compiler/proving/logic-hashes/src/lib.rt
   hash_compiler | compiler/cli/source-hash/quote.sh > build/compiler/cli/source-hash/src/lib.rt
 }
 
@@ -154,6 +156,12 @@ hash_logic() {
       files=$(find -L "$folder/src" -name '*.antt' -printf '%P\n' | sort)
       bash bazel/hash_library.sh "$library" "$folder/src" $files
     done
+}
+
+# Lists the libraries of the macOS set, which follow stated_logic's in a verdict of the macOS system.
+hash_macos_logic() {
+  files=$(find -L logic/macos/calls/src -name '*.antt' -printf '%P\n' | sort)
+  bash bazel/hash_library.sh RattleMacos logic/macos/calls/src $files
 }
 
 # The KiB of memory that a new process could take: Linux's MemAvailable, or on macOS the pages that are
