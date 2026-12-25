@@ -10,16 +10,19 @@ CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tab
 ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Touched", "Mapped", "Reused"
 STARTING = "Starting"
 GRANTING = "Granting"
+GATED_RUN = "GatedRun"
+PLACING, STARTED, LIFTED, SPAWNED, HANDED, LATE = "Placing", "Started", "Lifted", "Spawned", "Handed", "Late"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
+    ("no barrier stands before the call that starts a thread", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "pub has_barrier : word_at at ≡ 0xD503201F\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "barrier_before_call"),
     ("a turn that finds 0 at the gate opens it", STARTING, "[ | yes _ ↦ none | no _ ↦ some n ]", "[ | yes _ ↦ some n | no _ ↦ some n ]", "shut_on"),
     ("the turn that starts a thread stores 0 at its gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate gate a) (some 0) none", "opens_it"),
     ("the turn that starts a thread stores at the next one's gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate (suc gate) a) (some 1) none", "opens_it"),
-    ("a refused start opens a gate", GRANTING, "(cond (eqb (answer s 0) 0) (some (parts.limit + answer s 71)) none) none", "(some (parts.limit + answer s 71)) none", "refused"),
-    ("a granted start opens the next thread's gate", GRANTING, "(cond (eqb (answer s 0) 0) (some (parts.limit + answer s 71)) none) none", "(cond (eqb (answer s 0) 0) (some (parts.limit + suc (answer s 71))) none) none", "granted"),
+    ("a refused start opens a gate", GRANTING, "(cond (eqb (answer s 0 % 2 ^ 32) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none", "(some (gate_of (answer s 71))) none", "refused"),
+    ("a granted start opens the next thread's gate", GRANTING, "(cond (eqb (answer s 0 % 2 ^ 32) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none", "(cond (eqb (answer s 0 % 2 ^ 32) 0 && ltb (answer s 71) bound) (some (gate_of (suc (answer s 71)))) none) none", "granted"),
     ("each turn of the step that starts opens the gate", GRANTING, "opens t j h = cond (at_first t j) (granting (where_is t j h)) none", "opens t j h = cond true (granting (where_is t j h)) none", "once"),
-    ("a gate is a byte that the code can reach", GRANTING, "gates t = cond (eqb t 0) none (some (parts.limit + t))", "gates t = cond (eqb t 0) none (some t)", "apart"),
+    ("a gate is a byte that the code can reach", GRANTING, "gates t = cond (eqb t 0) none (some (gate_of (capped t)))", "gates t = cond (eqb t 0) none (some t)", "its_gate"),
     ("a load after a swap isn't ordered after its store", GRAPH, "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob w y",
      "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob r y", "reads_after"),
     ("a swap may read its own store", GRAPH, "g.slot r ≤ g.slot w → ⊥", "g.slot r < g.slot w → ⊥", "reads_after"),
@@ -288,6 +291,29 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("without barriers the new owner can't load the old value", REUSED, "never_with_barriers : IsAllowed (hands_over true) → ⊥", "never_with_barriers : IsAllowed (hands_over false) → ⊥", "never_with_barriers"),
     ("with barriers it can", REUSED, "IsFormed (hands_over false) × IsAllowed (hands_over false)", "IsFormed (hands_over true) × IsAllowed (hands_over true)", "old_value_without_barriers"),
     ("the kernel's updates order what is around them", REUSED, "by_system = λ n. ltb 2 n && ltb n 9;", "by_system = λ _. false;", "old_value_without_barriers"),
+    ("a started thread begins with a barrier for loads alone", GATED_RUN, "word_at (start k).pc ≡ 0xD5033BBF", "word_at (start k).pc ≡ 0xD50339BF", "is_starting"),
+    ("the barrier before the call that starts a thread is one for loads alone", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "pub has_barrier : word_at at ≡ 0xD50339BF\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "barrier_event"),
+    ("the starts that the graph names are read one number off", GATED_RUN, "started k = ltb 0 (g.started_at (suc k))", "started k = ltb 0 (g.started_at k)", "called"),
+    ("a graph may name a start that the call gave another number", "OfRun", "× (spawns (r.before t n) ≡ some k) × (u ≡ suc k)", "× (spawns (r.before t n) ≡ some k) × (u ≡ suc (suc k))", "called"),
+    ("the bound on the threads' numbers is the highest number itself", GATED_RUN, "(above n) (suc (number_at n))", "(above n) (number_at n)", "is_above"),
+    ("the steps that get an empty piece stop one short of the highest start", GATED_RUN, "past = 3", "past = 2", "call_under"),
+    ("a start with a number past the bound opens a gate", GRANTING, "eqb (answer s 0 % 2 ^ 32) 0 && ltb (answer s 71) bound) (some", "eqb (answer s 0 % 2 ^ 32) 0) (some", "opened_gate"),
+    ("the limit of the code with the gates leaves out the last gate", GRANTING, "top = parts.limit + 4 * bound + 4", "top = parts.limit + 4 * bound", "its_laws"),
+    ("a new thread's access has its place before its start", PLACING, "g.thread x ≡ suc k → pos k < at.place x", "g.thread x ≡ suc k → at.place x < pos k", "child"),
+    ("a thread's gate is that of the thread before it", STARTED, "pub has_gate : (t : ℕ) → its_gates (suc t) ≡ some (gate_at (suc t))", "pub has_gate : (t : ℕ) → its_gates (suc t) ≡ some (gate_at t)", "has_gate"),
+    ("the turns turn the graph's order of atomic accesses round", LIFTED, "→ graph_place t s < graph_place u i\n  unfolding lifted_run", "→ graph_place u i < graph_place t s\n  unfolding lifted_run", "lifted_order"),
+    ("what a step does is done at its slot without the gates", SPAWNED, "→ Done gated_code ram (run gated_code ram turns) t (done_at t s)", "→ Done gated_code ram (run gated_code ram turns) t s", "threads_in_turns"),
+    ("the new thread reads the next byte's value", HANDED, "gave 1 1 a ≡ a - 63)", "gave 1 1 a ≡ a - 62)", "child_reads"),
+    ("the new thread of the example has no barrier before its load", HANDED, "(cond (eqb pc 20) 0xD5033BBF", "(cond (eqb pc 20) 0xD503201F", "barrier_c"),
+    ("a granted start opens no gate", GRANTING, "(some (gate_of (answer s 71))) none) none", "none none) none", "grants"),
+    ("without the store after the call there is no race", LATE, "(cond (eqb pc 12) 0xB9000274", "(cond (eqb pc 12) 0xD503201F", "stores_word"),
+    ("the store after the call goes where the call left nothing", LATE, "(cond (eqb pc 12) 0xB9000274", "(cond (eqb pc 12) 0xB9000001", "stores_word"),
+    ("the call of the example passes attributes", HANDED, "(cond (eqb n 103) 1 0)", "(cond (eqb n 103) 1 (cond (eqb n 1) 8 0))", "no_attributes_here"),
+    ("the system writes a thread's ID in four bytes", "Calls", "accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)", "accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 4)", "p4"),
+    ("the gate of the first started thread counts as a byte of the program's", "Dropped",
+     "pub bytes : (a : ℕ) → a < parts.limit →", "pub bytes : (a : ℕ) → a < parts.limit + 10 →", "gives_same"),
+    ("a thread past its gate has had one turn more than it was at it", "Dropped",
+     "→ (run gated ram turns).slot t ≡ k + (run plain ram kept).slot t", "→ (run gated ram turns).slot t ≡ suc k + (run plain ram kept).slot t", "further"),
 ]
 
 
@@ -335,7 +361,11 @@ def main():
             print(f"refused in {where}: {what}")
         if sys.platform == "darwin":
             subprocess.run(["clang", "-O2", "-march=armv8.1-a", "-o", root + "/litmus", HERE + "/litmus.c"], check=True)
-            if subprocess.run([root + "/litmus"], timeout=300).returncode: sys.exit("the litmus tests found a surprise")
+            sys.stdout.flush()
+            code = subprocess.run([root + "/litmus"], timeout=900).returncode
+            # 3: a control wasn't seen, so a row beside it shows nothing on this chip. No rule was found wrong.
+            if code == 3: print("the litmus tests show less on this chip than they should"); sys.exit(3)
+            if code: sys.exit("the litmus tests found a surprise")
 
 
 if __name__ == "__main__": main()

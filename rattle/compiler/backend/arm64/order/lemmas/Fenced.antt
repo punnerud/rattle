@@ -13,7 +13,7 @@ from Arm64.Execute use Bytes, wrap
 use Arm64.Richer
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Graph use Graph, Kind, fence
-from Rattle.arm64_order.specs.Lemmas.Calls use answer, call_of_others, chip, is_for_pages, macos, no_pages, op_of, tiny, tiny_words, to_spoil, to_take, Sizes, is_granted, granted
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, call_of_others, chip, is_for_pages, macos, no_pages, op_of, tiny, tiny_words, to_spoil, to_take, to_create, to_tell, Sizes, is_granted, granted
 from Rattle.arm64_order.specs.Lemmas.OfRun use IsRun, Kept, Run, got, in_all, table_and_page
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, barrier_of, does, is_memory_call
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, not_both, quiet
@@ -60,6 +60,13 @@ mod _ where
   full_fence_is_quiet _ = refl
 
 
+-- `DMB ISH; BL`, as the runtime calls `pthread_create` (`ThreadBarriers` in `arm64/darwin` has the barrier there).
+pub record IsBarredCall (word_at : (address : ℕ) → ℕ) (at : ℕ) : Type 0 where
+  pub has_barrier : word_at at ≡ 0xD5033BBF
+  pub is_word : word_at (at + 4) < 2 ^ 32
+  pub offset : ℕ
+  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))
+
 -- ## In a run
 
 isn't_other : (word : ℕ) → word < 2 ^ 32 → eqb word call_of_others ≡ false
@@ -68,8 +75,14 @@ isn't_other word small = grind_qf only small
 isn't_pages : (word : ℕ) → word < 2 ^ 32 → is_for_pages word ≡ false
 isn't_pages word small = grind_qf only small
 
+isn't_create : (word : ℕ) → word < 2 ^ 32 → eqb word to_create ≡ false
+isn't_create word small = grind_qf only small
+
+isn't_tell : (word : ℕ) → word < 2 ^ 32 → eqb word to_tell ≡ false
+isn't_tell word small = grind_qf only small
+
 pub is_op : (word : ℕ) (i : Instr) → word < 2 ^ 32 → decode word ≡ some i → op_of word ≡ some (chip i)
-is_op word i small it = rw (isn't_other word small, isn't_pages word small, it) refl
+is_op word i small it = rw (isn't_other word small, isn't_pages word small, isn't_create word small, isn't_tell word small, it) refl
 
 -- ## The two steps of a call
 
@@ -173,6 +186,32 @@ mod _ {word_at : (address : ℕ) → ℕ} {start : (thread : ℕ) → Registers}
         × (barrier_of (word_at (at_step t n).pc) ≡ some kind)
   is_barrier t n word kind is orders nothing =
       (subst⁻¹ (λ w. does (op_of w) (at_step t n) ≡ quiet) is nothing, subst⁻¹ (λ w. barrier_of w ≡ some kind) is orders)
+
+  -- **Each access of a thread before it comes to such a call has a barrier between it and the call.** Asked for, as for the other calls:
+  -- that control comes to the place from the `BL` alone, and to the `BL` from the `DMB ISH` alone.
+  pub barrier_before_call : (place at t n : ℕ) → r.ran t n → (at_step t n).pc ≡ place → IsBarredCall word_at at
+      → ComesFrom place (at + 4) → ComesFrom (at + 4) at
+      → (i a : ℕ) → i < n → touched t i a ≡ true
+      → (m : ℕ) × (i < m) × (m < n) × (barrier_of (word_at (at_step t m).pc) ≡ some fence)
+  barrier_before_call place at t n ran there form to_call to_link i a low touches =
+      let (k, is_k, at_link) = to_call t n ran there in
+      let ran_k = is_run.from_the_start t n k ran (omega only is_k) in
+      let (m, is_m, at_barrier) = to_link t k ran_k at_link in
+      let link = subst⁻¹ (λ op. does op (at_step t k) ≡ quiet)
+        (ap (λ p. op_of (word_at p)) at_link ∙ is_op _ _ form.is_word form.is_call) refl in
+      let first = is_barrier t m 0xD5033BBF fence (ap word_at at_barrier ∙ form.has_barrier) refl (full_fence_is_quiet _) in
+      let not_k = differs_from t i k a link touches in
+      let not_m = differs_from t i m a first.0 touches in
+      (m, omega only (low, is_k, is_m, not_k, not_m), omega only (is_k, is_m), first.1)
+
+  -- **A thread that begins at a `DMB ISH`** has that barrier before each of its accesses.
+  pub barrier_at_start : (t n a : ℕ) → word_at (start t).pc ≡ 0xD5033BBF → touched t n a ≡ true
+      → (0 < n) × (barrier_of (word_at (at_step t 0).pc) ≡ some fence)
+  barrier_at_start t n a begins touches =
+      let there : word_at (at_step t 0).pc ≡ 0xD5033BBF = ap (λ (s : Registers). word_at s.pc) (is_run.begins t) ∙ begins in
+      let first = is_barrier t 0 0xD5033BBF fence there refl (full_fence_is_quiet _) in
+      let not_first = differs_from t n 0 a first.0 touches in
+      (omega only not_first, first.1)
 
   mod _ (compiled : IsCompiled) where
     abbrev OfCall : (t call : ℕ) → Type 0

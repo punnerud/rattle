@@ -208,7 +208,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       `build -O3`) in a compiler built with `--proved-quick`. In `build.sh --o3` LLVM writes the code, and no proof here covers it.
       An instruction without proved words refuses its whole function, which then gets Quick's code, or the baseline's if Quick refuses it too.
       - **How much gets O3's code.** Of 599 to 654 functions in each of the programs below, one or two are Quick's and none the baseline's. Before, at
-        `5f1f21c37`, the baseline had 57 % of the code of `compress`, which took nearly all of its time.
+        `5f1f21c37`, the baseline had 57 % of the code of `compress`, which took nearly all of its time. **Larger code has more left over.** The
+        compiler itself, built at `53b6d1b05` with `-O3`, has 53,909 functions. O3 left 2,721 of them to Quick and 982 to the baseline. Measured by
+        their size in a Quick object of the same build, those found in it are 7.1 % and 3.0 % of the code. In `resolve` and its 25 crates that build
+        said 580 times that a function was left over. With words for `BLSR` and `BLSI` and for a shift of memory where flags are read, at
+        `64ac71da4`, it says so 86 times. What is left is mostly instructions that have no words at all, vector operations, `MOVSX` and `CDQ` first.
       - **Speed: O3's programs are now as fast as the released Quick's, or faster, in these five.** The released Quick isn't proved, and it
         optimizes less. We have no released O3 for native ARM64 to compare with. Cycles on an Apple M1 as a multiple of the released Quick's, the median
         of 40 rounds, with two proof jobs beside ([measured](../compiler/backend/arm64/performs/o3-times.measured.json)), at `2e9e479d9`. The programs
@@ -360,8 +364,16 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - Wrong variants, sorted by what their refusals show. Order between threads: 183 refused, of which 50 break the code or what a word means, 98
       show only that the proof uses a premise, and 35 show nothing. AnTT alone refused them, with stored results, on copies of the files. The
       wrong variants of the theorem about a process are the 45 above.
-    - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
-      yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
+    - [ ] **Thread starts.** [`order`](../compiler/backend/arm64/order/README.md#threads-that-a-program-starts) has it for the words that
+      run: a run with an end that Arm's rules allow, in which threads are started as it goes, is one in turns, if the code with a gate for
+      each new thread has no race (`threads_in_turns` in [`Spawned.antt`](../compiler/backend/arm64/order/lemmas/Spawned.antt)). A small
+      run meets all that it takes ([`Handed.antt`](../compiler/backend/arm64/order/lemmas/Handed.antt)), and with its store after the call
+      there is a race ([`Late.antt`](../compiler/backend/arm64/order/lemmas/Late.antt)). Accepted with stored results only, so far.
+      A program that starts a thread is so covered on the side of the machine code, not yet from the source: the theorem about a process
+      takes that no place stands for a step of `pthread_create` (`no_starts` of `HasPageCalls` in [`InProcess`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)).
+      Still open: `NoRaces` from a safe source, and the words of the call that starts a thread. The theorem from a safe source still takes
+      one point of the run where all threads exist already. Runs without an end and threads that C code makes aren't covered.
+    - [ ] System calls other than these. The theorem follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](../tools/arm64-port/M7-fetch-add/) and
@@ -371,9 +383,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     they hand out has no such word, and `arm64_leaving` that such a word decodes to nothing or to an instruction that leaves those registers alone.
     Of the baseline, `arm64_theory` says the same of each instruction's own words. These are accepted with the proof store, not from nothing, for
     the sources as for x86_64-linux. Before a Mach-O writer fills in a relocation, it asks that an instruction of the relocation's kind stands
-    there, and refuses the program otherwise. `arm64_theory` says of each such filling that words by the rule stay by the rule. Not covered:
-    a whole list of relocations filled in one after another, data words among the code, relocations that Apple's `ld` fills in, the ELF linker
-    and relinking, routines written by hand, and C. It hasn't been counted how often a function is refused.
+    there, and refuses the program otherwise. `arm64_theory` says of each such filling that words by the rule stay by the rule, and of a
+    definition's whole list of relocations, filled in one after another, that they do if every relocation fills in an instruction, lies
+    inside the code and passed that look (`relocated_low`); they need not lie apart. Not covered: that this is what each writer's caller has,
+    data words among the code, relocations that Apple's `ld` fills in, the ELF linker and relinking, routines written by hand, and C.
   - [ ] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
     Open: `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C, has no contract.

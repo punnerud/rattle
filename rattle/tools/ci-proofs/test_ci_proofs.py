@@ -763,7 +763,10 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                                     ("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn more<level l>(out: &mut Encoder) {}\npub fn release<level l>", "is written for"),
                                     ("specs/Encoding.antt", "pop_word = 0xF8408490", "popping = 0xF8408490", "a return that pops 16 bytes"),
                                     ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares calls_are_outside"),
-                                    ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
+                                    ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove"),
+                                    # A row that `|=` adds, and one that `solved` changes.
+                                    ("darwin/lemmas/Correct.antt", "end + 65536 ≤ process.registers.sp", "end + 1 ≤ process.registers.sp", "a stack below a program with arguments"),
+                                    ("darwin/lemmas/Loading.antt", "rw outside refl", "rw outer refl", "a pointer in the first page")):
             with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
         # A name that no source has, as in the two rows that run 51665253872 didn't count. One that the row declares itself passes.
         word = "pop_word = 0xF8408490"

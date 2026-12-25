@@ -168,8 +168,8 @@ class Locks(unittest.TestCase):
         """The first ones after an install compile the runtime's C half at the same moment, outside the lock. These are
         rattle-prove's own lines, without the hours of proof before them. Clang is slow here, so the two meet."""
         lines = (RATTLE / "tools/prove/rattle-prove").read_text()
-        start = lines.index('if [ ! -f "$c_dir/threads.o" ]; then\n')
-        lines = lines[start:lines.index("\nfi\n", start) + 4]
+        start = lines.index('  if [ ! -f "$c_dir/threads.o" ]; then\n')  # in compile_runtime, so two spaces in
+        lines = lines[start:lines.index("\n  fi\n", start) + 6]
         self.assertIn("clang -arch arm64", lines)
         (self.folder / "bin").mkdir()
         clang = self.folder / "bin/clang"  # each says that it has written, and waits for the other

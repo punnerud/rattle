@@ -1,0 +1,1005 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The pieces of a run with one empty piece more at some steps**, first in the step. A call that starts a thread has no access, so
+-- the code that opens the new thread's gate has no turn of that step to do it in. This gives it one. It is built from the pieces that
+-- there are: `extra` says which steps get one, and `reach` is a step from which on none does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Stepped use
+    Does, Parts, Steps, all_below, all_same, all_true, at_slot, code, covered, does_load, does_order, finds, first_rises, fits_step, found,
+    has_piece, in_all, is_acquire_load, knows_it, loads, own, puts, quiet, remakes, state, state_first, state_next, stores, touches,
+    updates, within, written
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, History
+from native.Bool use eqb, ltb
+from native.Decide use dec_le, ℕ_discrete
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.Option use none
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- No byte lies in a piece of no bytes.
+none_within : (limit address size a : ℕ) → within limit address size 0 0 a ≡ false
+none_within limit address size a = go (within limit address size 0 0 a) refl
+  where
+    go : (b : Bool) → within limit address size 0 0 a ≡ b → within limit address size 0 0 a ≡ false
+    go false is = is
+    go true is = absurd (grind_qf only is)
+
+-- Whether one number is the next after another goes by neither's place.
+same_test : (high low high_old low_old shift : ℕ) → high ≡ high_old + shift → low ≡ low_old + shift
+    → eqb high (suc low) ≡ eqb high_old (suc low_old)
+same_test high low high_old low_old shift one other = go (eqb high (suc low)) refl (eqb high_old (suc low_old)) refl
+  where
+    go : (a : Bool) → eqb high (suc low) ≡ a → (b : Bool) → eqb high_old (suc low_old) ≡ b → a ≡ b
+    go true _ true _ = refl
+    go false _ false _ = refl
+    go true is false isnt =
+        let same : high ≡ suc low = grind_qf only is in
+        let old : high_old ≡ suc low_old = omega only (same, one, other) in
+        let yes_it : eqb high_old (suc low_old) ≡ true = grind_qf only old in
+        absurd (false≢true (sym isnt ∙ yes_it))
+    go false isnt true is =
+        let old : high_old ≡ suc low_old = grind_qf only is in
+        let same : high ≡ suc low = omega only (old, one, other) in
+        let yes_it : eqb high (suc low) ≡ true = grind_qf only same in
+        absurd (false≢true (sym isnt ∙ yes_it))
+
+-- With no byte, nothing is put.
+puts_none : (d : Does) (new old : ℕ) → puts d false new old ≡ none
+puts_none quiet _ _ = refl
+puts_none (loads _ _ _) _ _ = refl
+puts_none (stores _ _ _) _ _ = refl
+puts_none (updates _ _) _ _ = refl
+puts_none (remakes _ _) _ _ = refl
+
+-- What doesn't order is no LDAR.
+no_acquire : (d : Does) → does_order d ≡ false → is_acquire_load d ≡ false
+no_acquire quiet _ = refl
+no_acquire (loads acquires _ _) calm = calm
+no_acquire (stores _ _ _) _ = refl
+no_acquire (updates _ _) _ = refl
+no_acquire (remakes _ _) _ = refl
+
+mod _ (parts : Parts) (extra : (thread step : ℕ) → Bool) (reach : ℕ) (within : (t n : ℕ) → extra t n ≡ true → n < reach) where
+  abbrev pub one : (thread step : ℕ) → ℕ
+  one t n = cond (extra t n) 1 0
+
+  one_low : (t n : ℕ) → one t n ≤ 1
+  one_low t n = go (extra t n)
+    where
+      go : (it : Bool) → cond it 1 0 ≤ 1
+      go true = omega
+      go false = omega
+
+  -- How many empty pieces the steps before `n` got.
+  pub more : (thread step : ℕ) → ℕ
+  more _ zero = 0
+  more t (suc n) = more t n + one t n
+
+  mod _ where
+    unfolding more
+
+    pub more_first : (t : ℕ) → more t 0 ≡ 0
+    more_first _ = refl
+
+    pub more_next : (t n : ℕ) → more t (suc n) ≡ more t n + one t n
+    more_next _ _ = refl
+
+  pub wide_first : (thread step : ℕ) → ℕ
+  wide_first t n = parts.first t n + more t n
+
+  mod _ where
+    unfolding wide_first
+
+    pub first_is : (t n : ℕ) → wide_first t n ≡ parts.first t n + more t n
+    first_is _ _ = refl
+
+  wide_next : (t n : ℕ) → wide_first t (suc n) ≡ parts.first t (suc n) + (more t n + one t n)
+  wide_next t n = first_is t (suc n) ∙ ap (λ m. parts.first t (suc n) + m) (more_next t n)
+
+  wide_step : (t n : ℕ) → wide_first t n ≤ wide_first t (suc n)
+  wide_step t n =
+      let a = first_is t n in
+      let b = wide_next t n in
+      let c = parts.rises t n in
+      omega only (a, b, c)
+
+  wide_rises : (t low high : ℕ) → low ≤ high → wide_first t low ≤ wide_first t high
+  wide_rises t low zero under =
+      let same : low ≡ 0 = omega only (under) in
+      subst⁻¹ (λ n. wide_first t n ≤ wide_first t 0) same (omega)
+  wide_rises t low (suc high) under =
+      go (ℕ_discrete low (suc high)) (λ less. wide_rises t low high less)
+    where
+      go : Dec (low ≡ suc high) → (low ≤ high → wide_first t low ≤ wide_first t high) → wide_first t low ≤ wide_first t (suc high)
+      go (yes same) _ = subst⁻¹ (λ n. wide_first t n ≤ wide_first t (suc high)) same (omega)
+      go (no other) earlier =
+          let a = earlier (omega only (under, other)) in
+          let b = wide_step t high in
+          omega only (a, b)
+
+  -- ## The last step that begins at or before a slot, among the first ones
+
+  last : (thread slot limit : ℕ) → ℕ
+  last _ _ zero = 0
+  last t j (suc n) = cond (ltb j (wide_first t (suc n))) (last t j n) (suc n)
+
+  last_begun : (t j n : ℕ) → wide_first t (last t j n) ≤ j
+  unfolding last
+  last_begun t j zero =
+      let a = first_is t 0 in
+      let b = parts.is_first t in
+      let c = more_first t in
+      omega only (a, b, c)
+  last_begun t j (suc n) = go (ltb j (wide_first t (suc n))) refl (last_begun t j n)
+    where
+      go : (past : Bool) → ltb j (wide_first t (suc n)) ≡ past → wide_first t (last t j n) ≤ j
+          → wide_first t (cond past (last t j n) (suc n)) ≤ j
+      go true _ earlier = earlier
+      go false is _ = grind_qf only is
+
+  last_greatest : (t j n m : ℕ) → m ≤ n → wide_first t m ≤ j → m ≤ last t j n
+  unfolding last
+  last_greatest _ _ zero _ low _ = omega only (low)
+  last_greatest t j (suc n) m low begun =
+      go (ltb j (wide_first t (suc n))) refl (ℕ_discrete m (suc n)) (λ less. last_greatest t j n m less begun)
+    where
+      go : (past : Bool) → ltb j (wide_first t (suc n)) ≡ past → Dec (m ≡ suc n) → (m ≤ n → m ≤ last t j n)
+          → m ≤ cond past (last t j n) (suc n)
+      go true is (yes same) _ =
+          let over : j < wide_first t (suc n) = grind_qf only is in
+          let as_n : wide_first t m ≡ wide_first t (suc n) = ap (wide_first t) same in
+          absurd (omega only (over, as_n, begun))
+      go true _ (no other) earlier = earlier (omega only (low, other))
+      go false _ _ _ = omega only (low)
+
+  -- How far to look for the step of a slot.
+  far : (thread slot : ℕ) → ℕ
+  far t j = cond (ltb reach (parts.number t j)) (parts.number t j) reach
+
+  far_reach : (t j : ℕ) → reach ≤ far t j
+  unfolding far
+  far_reach t j = go (ltb reach (parts.number t j)) refl
+    where
+      go : (over : Bool) → ltb reach (parts.number t j) ≡ over → reach ≤ cond over (parts.number t j) reach
+      go true is = grind_qf only is
+      go false _ = omega
+
+  far_number : (t j : ℕ) → parts.number t j ≤ far t j
+  unfolding far
+  far_number t j = go (ltb reach (parts.number t j)) refl
+    where
+      go : (over : Bool) → ltb reach (parts.number t j) ≡ over → parts.number t j ≤ cond over (parts.number t j) reach
+      go true _ = omega
+      go false is = grind_qf only is
+
+  pub wide_number : (thread slot : ℕ) → ℕ
+  wide_number t j = last t j (far t j)
+
+  wide_begun : (t j : ℕ) → wide_first t (wide_number t j) ≤ j
+  unfolding wide_number
+  wide_begun t j = last_begun t j (far t j)
+
+  -- From `reach` on no step gets an empty piece.
+  more_stays : (t n : ℕ) → reach ≤ n → more t (suc n) ≡ more t n
+  more_stays t n over = go (extra t n) refl
+    where
+      go : (it : Bool) → extra t n ≡ it → more t (suc n) ≡ more t n
+      go true is = absurd (omega only (within t n is, over))
+      go false is =
+          let none_here : one t n ≡ 0 = ap (λ b. cond b 1 0) is in
+          let next = more_next t n in
+          omega only (next, none_here)
+
+  wide_in : (t n j : ℕ) → wide_first t n ≤ j → j < wide_first t (suc n) → wide_number t j ≡ n
+  unfolding wide_number
+  wide_in t n j low high =
+      let found = last_begun t j (far t j) in
+      let not_past : last t j (far t j) ≤ n = elim (dec_le (suc n) (last t j (far t j))) [
+          | yes past ↦
+              let later = wide_rises t (suc n) (last t j (far t j)) past in
+              absurd (omega only (later, found, high))
+          | no under ↦ omega only (under)
+        ] in
+      let near : n ≤ far t j = elim (dec_le reach n) [
+          | yes over ↦ absurd_or over
+          | no under ↦
+              let a = far_reach t j in
+              omega only (under, a)
+        ] in
+      let at_least = last_greatest t j (far t j) n near low in
+      omega only (not_past, at_least)
+    where
+      -- A step past `reach` has its slots where the pieces that there were had them.
+      absurd_or : reach ≤ n → n ≤ far t j
+      absurd_or over =
+          let stays = more_stays t n over in
+          let here = first_is t n in
+          let next = first_is t (suc n) in
+          let c = more t n in
+          let in_step : parts.number t (j - c) ≡ n =
+              parts.is_in t n (j - c) (omega only (here, low)) (omega only (here, next, stays, low, high)) in
+          let rising = parts.numbers_rise t (j - c) j (omega) in
+          let a = far_number t j in
+          omega only (in_step, rising, a)
+
+  last_within : (t j n : ℕ) → last t j n ≤ n
+  unfolding last
+  last_within _ _ zero = omega
+  last_within t j (suc n) = go (ltb j (wide_first t (suc n))) (last_within t j n)
+    where
+      go : (past : Bool) → last t j n ≤ n → cond past (last t j n) (suc n) ≤ suc n
+      go true earlier = omega only (earlier)
+      go false _ = omega
+
+  wide_rising : (t i j : ℕ) → i ≤ j → wide_number t i ≤ wide_number t j
+  unfolding wide_number far
+  wide_rising t i j low =
+      let found = last_begun t i (far t i) in
+      let begun : wide_first t (last t i (far t i)) ≤ j = omega only (found, low) in
+      let rising = parts.numbers_rise t i j low in
+      let further : far t i ≤ far t j = go (ltb reach (parts.number t i)) refl rising in
+      let near : last t i (far t i) ≤ far t j = omega only (last_within t i (far t i), further) in
+      last_greatest t j (far t j) (last t i (far t i)) near begun
+    where
+      go : (over : Bool) → ltb reach (parts.number t i) ≡ over → parts.number t i ≤ parts.number t j
+          → cond over (parts.number t i) reach ≤ far t j
+      go true _ rising =
+          let a = far_number t j in
+          omega only (rising, a)
+      go false _ _ = far_reach t j
+
+  -- ## Where each piece is
+
+  -- Past all that the pieces of a step have.
+  pub top : (thread slot count : ℕ) → ℕ
+  top _ _ zero = 0
+  top t s (suc count) =
+      cond (ltb (parts.offset t s + parts.size t s) (top t (suc s) count)) (top t (suc s) count) (parts.offset t s + parts.size t s)
+
+  top_over : (t s count at : ℕ) → s ≤ at → at < s + count → parts.offset t at + parts.size t at ≤ top t s count
+  unfolding top
+  top_over _ _ zero _ low high = absurd (omega only (low, high))
+  top_over t s (suc count) at low high =
+      go (ltb (parts.offset t s + parts.size t s) (top t (suc s) count)) refl (ℕ_discrete at s)
+        (λ a b. top_over t (suc s) count at a b)
+    where
+      go : (more_after : Bool) → ltb (parts.offset t s + parts.size t s) (top t (suc s) count) ≡ more_after → Dec (at ≡ s)
+          → (suc s ≤ at → at < suc s + count → parts.offset t at + parts.size t at ≤ top t (suc s) count)
+          → parts.offset t at + parts.size t at
+            ≤ cond more_after (top t (suc s) count) (parts.offset t s + parts.size t s)
+      go true is (yes same) _ =
+          let under : parts.offset t s + parts.size t s < top t (suc s) count = grind_qf only is in
+          let as_s : parts.offset t at + parts.size t at ≡ parts.offset t s + parts.size t s =
+              ap (λ u. parts.offset t u + parts.size t u) same in
+          omega only (under, as_s)
+      go true _ (no other) later = later (omega only (low, other)) (omega only (high))
+      go false _ (yes same) _ =
+          let as_s : parts.offset t at + parts.size t at ≡ parts.offset t s + parts.size t s =
+              ap (λ u. parts.offset t u + parts.size t u) same in
+          omega only (as_s)
+      go false is (no other) later =
+          let over : top t (suc s) count ≤ parts.offset t s + parts.size t s = grind_qf only is in
+          let a = later (omega only (low, other)) (omega only (high)) in
+          omega only (over, a)
+
+  abbrev pub step_top : (thread step : ℕ) → ℕ
+  step_top t n = top t (parts.first t n) (parts.first t (suc n) - parts.first t n)
+
+  -- What a slot of step `n` is: the empty piece, one of those that were there, or past the step.
+  data Place : Type 0 where
+    empty : Place
+    was : (slot : ℕ) → Place
+    past : Place
+
+  abbrev place_in : (thread step slot : ℕ) → (inside first : Bool) → Place
+  place_in t n j inside first = cond inside (cond first empty (was (j - (more t n + one t n)))) past
+
+  place : (thread slot : ℕ) → Place
+  place t j =
+      let n = wide_number t j in
+      place_in t n j (ltb j (wide_first t (suc n))) (ltb j (wide_first t n + one t n))
+
+  abbrev place_of : (thread step slot : ℕ) → Place
+  place_of t n j = place_in t n j (ltb j (wide_first t (suc n))) (ltb j (wide_first t n + one t n))
+
+  offset_of : (thread step slot : ℕ) → Place → ℕ
+  offset_of _ _ _ empty = 0
+  offset_of t _ _ (was s) = parts.offset t s
+  offset_of t n j past = step_top t n + j
+
+  size_of : (thread : ℕ) → Place → ℕ
+  size_of _ empty = 0
+  size_of t (was s) = parts.size t s
+  size_of _ past = 0
+
+  wide_offset : (thread slot : ℕ) → ℕ
+  wide_offset t j = offset_of t (wide_number t j) j (place t j)
+
+  wide_size : (thread slot : ℕ) → ℕ
+  wide_size t j = size_of t (place t j)
+
+  -- A slot of a step that isn't the empty piece is one of the step's own pieces.
+  in_old : (t n j : ℕ) → wide_first t n + one t n ≤ j → j < wide_first t (suc n)
+      → (parts.first t n ≤ j - (more t n + one t n)) × (j - (more t n + one t n) < parts.first t (suc n))
+  in_old t n j low high =
+      let a = first_is t n in
+      let b = wide_next t n in
+      (omega only (a, low), omega only (b, high, low, a))
+
+  wide_apart : (t j later : ℕ) → j < later → wide_number t j ≡ wide_number t later
+      → wide_offset t j + wide_size t j ≤ wide_offset t later
+  unfolding wide_offset wide_size place offset_of size_of
+  wide_apart t j later less same =
+      let n = wide_number t j in
+      let begun = wide_begun t j in
+      let by_tests = go n (ltb j (wide_first t (suc n))) refl (ltb j (wide_first t n + one t n)) refl
+          (ltb later (wide_first t (suc n))) refl (ltb later (wide_first t n + one t n)) refl begun in
+      subst (λ m. offset_of t n j (place_of t n j) + size_of t (place_of t n j) ≤ offset_of t m later (place_of t m later))
+        same by_tests
+    where
+      -- The offset and size of a slot of step `n`, by the two tests.
+      At : (n s : ℕ) → (inside first : Bool) → Type 0
+      At n s inside first =
+          offset_of t (wide_number t s) s (place_in t (wide_number t s) s inside first) ≡ offset_of t n s (place_in t n s inside first)
+
+      go : (n : ℕ) → (a : Bool) → ltb j (wide_first t (suc n)) ≡ a → (b : Bool) → ltb j (wide_first t n + one t n) ≡ b
+          → (c : Bool) → ltb later (wide_first t (suc n)) ≡ c → (d : Bool) → ltb later (wide_first t n + one t n) ≡ d
+          → wide_first t n ≤ j
+          → offset_of t n j (place_in t n j a b) + size_of t (place_in t n j a b) ≤ offset_of t n later (place_in t n later c d)
+      go _ true _ true _ _ _ _ _ _ = omega
+      go n _ _ _ _ true _ true two begun =
+          let under : later < wide_first t n + one t n = grind_qf only two in
+          let single = one_low t n in
+          absurd (omega only (under, begun, less, single))
+      go n false one_is b _ true c_is _ _ _ =
+          let over : wide_first t (suc n) ≤ j = grind_qf only one_is in
+          let under : later < wide_first t (suc n) = grind_qf only c_is in
+          absurd (omega only (over, under, less))
+      go n false _ _ _ false _ _ _ _ =
+          let beyond : step_top t n + j + 0 ≤ step_top t n + later = omega only (less) in
+          beyond
+      go n true a_is false b_is false _ _ _ _ =
+          let high : j < wide_first t (suc n) = grind_qf only a_is in
+          let low : wide_first t n + one t n ≤ j = grind_qf only b_is in
+          let old = in_old t n j low high in
+          let under = top_over t (parts.first t n) (parts.first t (suc n) - parts.first t n) (j - (more t n + one t n)) old.0
+              (omega only (old.0, old.1)) in
+          omega only (under)
+      go n true a_is false b_is true c_is false d_is _ =
+          let high : j < wide_first t (suc n) = grind_qf only a_is in
+          let low : wide_first t n + one t n ≤ j = grind_qf only b_is in
+          let high_later : later < wide_first t (suc n) = grind_qf only c_is in
+          let low_later : wide_first t n + one t n ≤ later = grind_qf only d_is in
+          let old = in_old t n j low high in
+          let old_later = in_old t n later low_later high_later in
+          let shift = more t n + one t n in
+          let number = parts.is_in t n (j - shift) old.0 old.1 in
+          let number_later = parts.is_in t n (later - shift) old_later.0 old_later.1 in
+          parts.apart t (j - shift) (later - shift) (omega only (less, low, first_is t n)) (number ∙ sym number_later)
+
+  pub widened : Parts
+  widened = record {
+    first = wide_first;
+    number = wide_number;
+    offset = wide_offset;
+    size = wide_size;
+    limit = parts.limit;
+    is_first = λ t. first_is t 0 ∙ ap (λ m. parts.first t 0 + m) (more_first t) ∙ ap (λ m. m + 0) (parts.is_first t);
+    numbers_rise = wide_rising;
+    rises = wide_step;
+    is_begun = wide_begun;
+    is_in = wide_in;
+    apart = wide_apart;
+  }
+
+  -- ## What a slot of those that were there is now
+
+  pub wide_slot : (thread slot : ℕ) → ℕ
+  wide_slot t s = s + more t (suc (parts.number t s))
+
+  mod _ where
+    unfolding wide_slot
+
+    pub slot_is : (t s : ℕ) → wide_slot t s ≡ s + more t (suc (parts.number t s))
+    slot_is _ _ = refl
+
+  pub limit_is : widened.limit ≡ parts.limit
+  unfolding widened
+  limit_is = refl
+
+  pub first_wide : (t n : ℕ) → widened.first t n ≡ parts.first t n + more t n
+  unfolding widened
+  first_wide t n = first_is t n
+
+  -- A slot `s` of step `n`, after the empty piece.
+  mod _ (t n s : ℕ) (from : parts.first t n ≤ s) (to : s < parts.first t (suc n)) where
+    number_here : parts.number t s ≡ n
+    number_here = parts.is_in t n s from to
+
+    shifted : s + more t (suc n) ≡ wide_slot t s
+    shifted = sym (slot_is t s ∙ ap (λ m. s + more t (suc m)) number_here)
+
+    past_empty : wide_first t n + one t n ≤ s + more t (suc n)
+    past_empty =
+        let a = first_is t n in
+        let b = more_next t n in
+        omega only (a, b, from)
+
+    below_next : s + more t (suc n) < wide_first t (suc n)
+    below_next =
+        let a = first_is t (suc n) in
+        omega only (a, to)
+
+    above_first : wide_first t n ≤ s + more t (suc n)
+    above_first = omega only (past_empty)
+
+    wide_here : wide_number t (s + more t (suc n)) ≡ n
+    wide_here = wide_in t n (s + more t (suc n)) above_first below_next
+
+    was_here : place t (s + more t (suc n)) ≡ was s
+    unfolding place place_in
+    was_here =
+        let at = wide_here in
+        let under : ltb (s + more t (suc n)) (wide_first t (suc n)) ≡ true =
+          let it = below_next in grind_qf only it in
+        let after : ltb (s + more t (suc n)) (wide_first t n + one t n) ≡ false =
+          let it = past_empty in grind_qf only it in
+        let back : s + more t (suc n) - (more t n + one t n) ≡ s =
+          let b = more_next t n in omega only (b) in
+        rw (at, under, after) (ap was back)
+
+    offset_here : wide_offset t (s + more t (suc n)) ≡ parts.offset t s
+    unfolding wide_offset offset_of
+    offset_here = ap (offset_of t (wide_number t (s + more t (suc n))) (s + more t (suc n))) was_here
+
+    size_here : wide_size t (s + more t (suc n)) ≡ parts.size t s
+    unfolding wide_size size_of
+    size_here = ap (size_of t) was_here
+
+  pub number_at_slot : (t n s : ℕ) → parts.first t n ≤ s → s < parts.first t (suc n) → widened.number t (s + more t (suc n)) ≡ n
+  unfolding widened
+  number_at_slot t n s from to = wide_here t n s from to
+
+  pub offset_at_slot : (t n s : ℕ) → parts.first t n ≤ s → s < parts.first t (suc n) → widened.offset t (s + more t (suc n)) ≡ parts.offset t s
+  unfolding widened
+  offset_at_slot t n s from to = offset_here t n s from to
+
+  pub size_at_slot : (t n s : ℕ) → parts.first t n ≤ s → s < parts.first t (suc n) → widened.size t (s + more t (suc n)) ≡ parts.size t s
+  unfolding widened
+  size_at_slot t n s from to = size_here t n s from to
+
+  -- ## The empty piece
+
+  mod _ (t n : ℕ) (has : extra t n ≡ true) where
+    is_one_here : one t n ≡ 1
+    is_one_here = ap (λ b. cond b 1 0) has
+
+    empty_below : wide_first t n < wide_first t (suc n)
+    empty_below =
+        let a = first_is t n in
+        let b = first_is t (suc n) in
+        let c = more_next t n in
+        let d = is_one_here in
+        let e = parts.rises t n in
+        omega only (a, b, c, d, e)
+
+    empty_here : wide_number t (wide_first t n) ≡ n
+    empty_here = wide_in t n (wide_first t n) (omega) empty_below
+
+    is_empty : place t (wide_first t n) ≡ empty
+    unfolding place place_in
+    is_empty =
+        let at = empty_here in
+        let under : ltb (wide_first t n) (wide_first t (suc n)) ≡ true =
+          let it = empty_below in grind_qf only it in
+        let first : ltb (wide_first t n) (wide_first t n + one t n) ≡ true =
+          let it : wide_first t n < wide_first t n + one t n = let d = is_one_here in omega only (d) in
+          grind_qf only it in
+        rw (at, under, first) refl
+
+  pub number_at_empty : (t n : ℕ) → extra t n ≡ true → widened.number t (widened.first t n) ≡ n
+  unfolding widened
+  number_at_empty t n has = empty_here t n has
+
+  pub empty_offset : (t n : ℕ) → extra t n ≡ true → widened.offset t (widened.first t n) ≡ 0
+  unfolding widened wide_offset offset_of
+  empty_offset t n has = ap (offset_of t (wide_number t (wide_first t n)) (wide_first t n)) (is_empty t n has)
+
+  pub empty_size : (t n : ℕ) → extra t n ≡ true → widened.size t (widened.first t n) ≡ 0
+  unfolding widened wide_size size_of
+  empty_size t n has = ap (size_of t) (is_empty t n has)
+
+  -- A piece of no bytes touches nothing.
+  nothing_in : (limit : ℕ) (d : Does) (a : ℕ) → touches limit d 0 0 a ≡ false
+  nothing_in _ quiet _ = refl
+  nothing_in limit (loads _ address size) a = none_within limit address size a
+  nothing_in limit (stores _ address size) a = none_within limit address size a
+  nothing_in limit (updates address size) a = none_within limit address size a
+  nothing_in limit (remakes address size) a = none_within limit address size a
+
+  pub empty_touches : (t n : ℕ) → extra t n ≡ true → (d : Does) (a : ℕ)
+      → touches widened.limit d (widened.offset t (widened.first t n)) (widened.size t (widened.first t n)) a ≡ false
+  empty_touches t n has d a =
+      ap (λ o. touches widened.limit d o (widened.size t (widened.first t n)) a) (empty_offset t n has)
+      ∙ ap (λ z. touches widened.limit d 0 z a) (empty_size t n has)
+      ∙ nothing_in widened.limit d a
+
+  -- ## Which of the two a slot of a step is
+
+  abbrev pub is_empty_slot : (thread slot : ℕ) → Bool
+  is_empty_slot t w = ltb w (widened.first t (widened.number t w) + one t (widened.number t w))
+
+  -- The slot among those that there were.
+  abbrev pub old_slot : (thread slot : ℕ) → ℕ
+  old_slot t w = w - (more t (widened.number t w) + one t (widened.number t w))
+
+  pub data Sort : (thread slot : ℕ) → Type 0 where
+    the_empty : {t w : ℕ} (n : ℕ) → extra t n ≡ true → w ≡ widened.first t n → Sort t w
+    an_old : {t w : ℕ} (s : ℕ) → s < parts.first t (suc (parts.number t s)) → w ≡ wide_slot t s → Sort t w
+
+  pub sort : (t w : ℕ) → w < widened.first t (suc (widened.number t w)) → Sort t w
+  unfolding widened wide_slot
+  sort t w below =
+      let n = wide_number t w in
+      let begun = wide_begun t w in
+      go n (one t n) refl begun below
+    where
+      go : (n u : ℕ) → one t n ≡ u → wide_first t n ≤ w → w < wide_first t (suc n) → Sort t w
+      go n u is begun below = by_place (dec_le (wide_first t n + u) w)
+        where
+          by_place : Dec (wide_first t n + u ≤ w) → Sort t w
+          by_place (no not_past) =
+              let is_extra : (b : Bool) → extra t n ≡ b → extra t n ≡ true = only_empty in
+              the_empty n (is_extra (extra t n) refl) (
+                let a = one_low t n in
+                omega only (not_past, begun, is, a))
+            where
+              only_empty : (b : Bool) → extra t n ≡ b → extra t n ≡ true
+              only_empty true it = it
+              only_empty false it =
+                  let none_here : one t n ≡ 0 = ap (λ b. cond b 1 0) it in
+                  absurd (omega only (not_past, begun, is, none_here))
+          by_place (yes later) =
+              let shift = more t n + one t n in
+              let a = first_is t n in
+              let b = wide_next t n in
+              let from : parts.first t n ≤ w - shift = omega only (a, later, is) in
+              let to : w - shift < parts.first t (suc n) = omega only (b, below, later, a, is) in
+              let number : parts.number t (w - shift) ≡ n = parts.is_in t n (w - shift) from to in
+              an_old (w - shift) (subst (λ m. w - shift < parts.first t (suc m)) (sym number) to)
+                (let back : w - shift + more t (suc n) ≡ w =
+                    let next = more_next t n in
+                    omega only (next, later, a, is) in
+                  sym (slot_is t (w - shift) ∙ ap (λ m. w - shift + more t (suc m)) number ∙ back))
+
+  -- What the two are.
+  mod _ (t s : ℕ) (there : s < parts.first t (suc (parts.number t s))) where
+    mine : parts.first t (parts.number t s) ≤ s
+    mine = parts.is_begun t s
+
+    wide_is : wide_slot t s ≡ s + more t (suc (parts.number t s))
+    wide_is = slot_is t s
+
+    pub old_number_is : widened.number t (wide_slot t s) ≡ parts.number t s
+    old_number_is = ap (widened.number t) wide_is ∙ number_at_slot t (parts.number t s) s mine there
+
+    pub old_in_step : wide_slot t s < widened.first t (suc (widened.number t (wide_slot t s)))
+    old_in_step =
+        let a = ap (λ m. widened.first t (suc m)) old_number_is in
+        let b = first_wide t (suc (parts.number t s)) in
+        let c = wide_is in
+        omega only (a, b, c, there)
+
+    pub old_isn't_empty : is_empty_slot t (wide_slot t s) ≡ false
+    old_isn't_empty =
+        let low : widened.first t (parts.number t s) + one t (parts.number t s) ≤ wide_slot t s =
+          let a = first_wide t (parts.number t s) in
+          let b = more_next t (parts.number t s) in
+          let c = wide_is in
+          let d = mine in
+          omega only (a, b, c, d) in
+        let is : ltb (wide_slot t s) (widened.first t (parts.number t s) + one t (parts.number t s)) ≡ false =
+          let it = low in grind_qf only it in
+        ap (λ m. ltb (wide_slot t s) (widened.first t m + one t m)) old_number_is ∙ is
+
+    pub old_slot_is : old_slot t (wide_slot t s) ≡ s
+    old_slot_is =
+        let a = ap (λ m. more t m + one t m) old_number_is in
+        let b = more_next t (parts.number t s) in
+        let c = wide_is in
+        omega only (a, b, c)
+
+  mod _ (t n : ℕ) (has : extra t n ≡ true) where
+    pub empty_in_step : widened.first t n < widened.first t (suc (widened.number t (widened.first t n)))
+    empty_in_step =
+        let a = first_wide t n in
+        let b = first_wide t (suc n) in
+        let c = more_next t n in
+        let d : one t n ≡ 1 = ap (λ b. cond b 1 0) has in
+        let e = parts.rises t n in
+        let f = ap (λ m. widened.first t (suc m)) (number_at_empty t n has) in
+        omega only (a, b, c, d, e, f)
+
+    pub empty_is_empty : is_empty_slot t (widened.first t n) ≡ true
+    empty_is_empty =
+        let low : widened.first t n < widened.first t n + one t n =
+          let d : one t n ≡ 1 = ap (λ b. cond b 1 0) has in omega only (d) in
+        let is : ltb (widened.first t n) (widened.first t n + one t n) ≡ true =
+          let it = low in grind_qf only it in
+        ap (λ m. ltb (widened.first t n) (widened.first t m + one t m)) (number_at_empty t n has) ∙ is
+
+  -- ## The machine over the new pieces
+
+  -- What a history gives to the pieces that were there.
+  abbrev pub view : (thread : ℕ) → History → History
+  view t h s a = h (wide_slot t s) a
+
+  same_piece : (t n : ℕ) (d : Does) (a s : ℕ) → parts.first t n ≤ s → s < parts.first t (suc n)
+      → touches widened.limit d (widened.offset t (s + more t (suc n))) (widened.size t (s + more t (suc n))) a
+        ≡ touches parts.limit d (parts.offset t s) (parts.size t s) a
+  same_piece t n d a s from to =
+      ap (λ o. touches widened.limit d o (widened.size t (s + more t (suc n))) a) (offset_at_slot t n s from to)
+      ∙ ap (λ z. touches widened.limit d (parts.offset t s) z a) (size_at_slot t n s from to)
+      ∙ ap (λ limit. touches limit d (parts.offset t s) (parts.size t s) a) limit_is
+
+  -- The pieces of a step after its empty one have what they had.
+  has_shifted : (t n : ℕ) (d : Does) (a s count : ℕ) → parts.first t n ≤ s → s + count ≤ parts.first t (suc n)
+      → has_piece widened t (s + more t (suc n)) count d a ≡ has_piece parts t s count d a
+  unfolding has_piece
+  has_shifted _ _ _ _ _ zero _ _ = refl
+  has_shifted t n d a s (suc count) from to =
+      let here = same_piece t n d a s from (omega only (to)) in
+      let later = has_shifted t n d a (suc s) count (omega only (from)) (omega only (to)) in
+      let next : suc (s + more t (suc n)) ≡ suc s + more t (suc n) = omega in
+      ap (λ b. b || has_piece widened t (suc (s + more t (suc n))) count d a) here
+      ∙ ap (λ m. touches parts.limit d (parts.offset t s) (parts.size t s) a || has_piece widened t m count d a) next
+      ∙ ap (λ b. touches parts.limit d (parts.offset t s) (parts.size t s) a || b) later
+
+  mod _ {State : Type 0} (steps : Steps State) (start : (thread : ℕ) → State) where
+    abbrev old_count : (t n : ℕ) → ℕ
+    old_count t n = parts.first t (suc n) - parts.first t n
+
+    found_shifted : (t n : ℕ) (d : Does) (h : History) (a s count : ℕ) → parts.first t n ≤ s → s + count ≤ parts.first t (suc n)
+        → found steps start widened t (s + more t (suc n)) count d h a ≡ found steps start parts t s count d (view t h) a
+    unfolding found
+    found_shifted _ _ _ _ _ _ zero _ _ = refl
+    found_shifted t n d h a s (suc count) from to =
+        let here = same_piece t n d a s from (omega only (to)) in
+        let later = found_shifted t n d h a (suc s) count (omega only (from)) (omega only (to)) in
+        let next : suc (s + more t (suc n)) ≡ suc s + more t (suc n) = omega in
+        let number : parts.number t s ≡ n = parts.is_in t n s from (omega only (to)) in
+        let value : h (s + more t (suc n)) a ≡ view t h s a =
+          ap (λ j. h j a) (sym (slot_is t s ∙ ap (λ m. s + more t (suc m)) number)) in
+        ap (λ b. cond (does_load d && b) (h (s + more t (suc n)) a) (found steps start widened t (suc (s + more t (suc n))) count d h a)) here
+        ∙ ap (λ v. cond (does_load d && touches parts.limit d (parts.offset t s) (parts.size t s) a) v
+            (found steps start widened t (suc (s + more t (suc n))) count d h a)) value
+        ∙ ap (λ rest. cond (does_load d && touches parts.limit d (parts.offset t s) (parts.size t s) a) (view t h s a) rest)
+            (ap (λ m. found steps start widened t m count d h a) next ∙ later)
+
+    -- A step that got the empty piece has one more, which is first.
+    mod _ (t n : ℕ) (has : extra t n ≡ true) where
+      count_is : widened.first t (suc n) - widened.first t n ≡ suc (old_count t n)
+      count_is =
+          let a = first_wide t n in
+          let b = first_wide t (suc n) in
+          let c = more_next t n in
+          let d : one t n ≡ 1 = ap (λ b. cond b 1 0) has in
+          let e = parts.rises t n in
+          omega only (a, b, c, d, e)
+
+      after_empty : suc (widened.first t n) ≡ parts.first t n + more t (suc n)
+      after_empty =
+          let a = first_wide t n in
+          let c = more_next t n in
+          let d : one t n ≡ 1 = ap (λ b. cond b 1 0) has in
+          omega only (a, c, d)
+
+    without : (t n : ℕ) → extra t n ≡ false
+        → (widened.first t n ≡ parts.first t n + more t (suc n)) × (widened.first t (suc n) - widened.first t n ≡ old_count t n)
+    without t n has =
+        let a = first_wide t n in
+        let b = first_wide t (suc n) in
+        let c = more_next t n in
+        let d : one t n ≡ 0 = ap (λ b. cond b 1 0) has in
+        let e = parts.rises t n in
+        (omega only (a, c, d), omega only (a, b, c, d, e))
+
+    -- **The bytes that a step finds are the same.** The empty piece has none.
+    pub found_wide : (t n : ℕ) (d : Does) (h : History) (a : ℕ)
+        → found steps start widened t (widened.first t n) (widened.first t (suc n) - widened.first t n) d h a
+          ≡ found steps start parts t (parts.first t n) (old_count t n) d (view t h) a
+    unfolding found
+    found_wide t n d h a = go (extra t n) refl
+      where
+        fits : parts.first t n + old_count t n ≤ parts.first t (suc n)
+        fits = let e = parts.rises t n in omega only (e)
+
+        rest : found steps start widened t (parts.first t n + more t (suc n)) (old_count t n) d h a
+            ≡ found steps start parts t (parts.first t n) (old_count t n) d (view t h) a
+        rest = found_shifted t n d h a (parts.first t n) (old_count t n) omega fits
+
+        skips : (from count : ℕ) → extra t n ≡ true → from ≡ widened.first t n
+            → found steps start widened t from (suc count) d h a ≡ found steps start widened t (suc from) count d h a
+        skips from count has is =
+            let none_of : touches widened.limit d (widened.offset t from) (widened.size t from) a ≡ false =
+              ap (λ j. touches widened.limit d (widened.offset t j) (widened.size t j) a) is ∙ empty_touches t n has d a in
+            ap (λ b. cond (does_load d && b) (h from a) (found steps start widened t (suc from) count d h a)) none_of
+            ∙ ap (λ b. cond b (h from a) (found steps start widened t (suc from) count d h a)) (and_false (does_load d))
+          where
+            and_false : (b : Bool) → b && false ≡ false
+            and_false true = refl
+            and_false false = refl
+
+        go : (b : Bool) → extra t n ≡ b
+            → found steps start widened t (widened.first t n) (widened.first t (suc n) - widened.first t n) d h a
+              ≡ found steps start parts t (parts.first t n) (old_count t n) d (view t h) a
+        go true has =
+            ap (λ c. found steps start widened t (widened.first t n) c d h a) (count_is t n has)
+            ∙ skips (widened.first t n) (old_count t n) has refl
+            ∙ ap (λ j. found steps start widened t j (old_count t n) d h a) (after_empty t n has)
+            ∙ rest
+        go false has =
+            let it = without t n has in
+            ap (λ c. found steps start widened t (widened.first t n) c d h a) it.1
+            ∙ ap (λ j. found steps start widened t j (old_count t n) d h a) it.0
+            ∙ rest
+
+    -- **So the thread is where it was.**
+    pub state_wide : (t n : ℕ) (h : History) → state steps start widened t n h ≡ state steps start parts t n (view t h)
+    state_wide t zero h = state_first steps start widened t h ∙ sym (state_first steps start parts t (view t h))
+    state_wide t (suc n) h =
+        state_next steps start widened t n h
+        ∙ ap (λ s. steps.next s (finds steps start widened t n s h)) (state_wide t n h)
+        ∙ ap (steps.next (state steps start parts t n (view t h)))
+            (fun_ext (λ a. found_wide t n (steps.does (state steps start parts t n (view t h))) h a))
+        ∙ sym (state_next steps start parts t n (view t h))
+
+    -- ## Whether the thread can have come to a step
+
+    has_wide : (t n : ℕ) (d : Does) (a : ℕ)
+        → has_piece widened t (widened.first t n) (widened.first t (suc n) - widened.first t n) d a
+          ≡ has_piece parts t (parts.first t n) (old_count t n) d a
+    unfolding has_piece
+    has_wide t n d a = go (extra t n) refl
+      where
+        fits : parts.first t n + old_count t n ≤ parts.first t (suc n)
+        fits = let e = parts.rises t n in omega only (e)
+
+        rest : has_piece widened t (parts.first t n + more t (suc n)) (old_count t n) d a
+            ≡ has_piece parts t (parts.first t n) (old_count t n) d a
+        rest = has_shifted t n d a (parts.first t n) (old_count t n) omega fits
+
+        skips : (count : ℕ) → extra t n ≡ true
+            → has_piece widened t (widened.first t n) (suc count) d a ≡ has_piece widened t (suc (widened.first t n)) count d a
+        skips count has =
+            ap (λ b. b || has_piece widened t (suc (widened.first t n)) count d a) (empty_touches t n has d a)
+
+        go : (b : Bool) → extra t n ≡ b
+            → has_piece widened t (widened.first t n) (widened.first t (suc n) - widened.first t n) d a
+              ≡ has_piece parts t (parts.first t n) (old_count t n) d a
+        go true has =
+            ap (λ c. has_piece widened t (widened.first t n) c d a) (count_is t n has)
+            ∙ skips (old_count t n) has
+            ∙ ap (λ j. has_piece widened t j (old_count t n) d a) (after_empty t n has)
+            ∙ rest
+        go false has =
+            let it = without t n has in
+            ap (λ c. has_piece widened t (widened.first t n) c d a) it.1
+            ∙ ap (λ j. has_piece widened t j (old_count t n) d a) it.0
+            ∙ rest
+
+    -- A step with the empty piece must be one that orders nothing: one that orders has one piece.
+    fits_wide : (t n : ℕ) (d : Does) → (extra t n ≡ true → does_order d ≡ false)
+        → fits_step widened t n d ≡ fits_step parts t n d
+    fits_wide t n d calm =
+        ap (λ b. (not (does_order d) || b) && all_below widened.limit (λ a.
+              not (in_all widened.limit d a)
+              || has_piece widened t (widened.first t n) (widened.first t (suc n) - widened.first t n) d a))
+          refl
+        ∙ go (extra t n) refl
+      where
+        limit_same : widened.limit ≡ parts.limit
+        limit_same = limit_is
+
+        bytes : all_below widened.limit (λ a.
+              not (in_all widened.limit d a)
+              || has_piece widened t (widened.first t n) (widened.first t (suc n) - widened.first t n) d a)
+            ≡ all_below parts.limit (λ a.
+              not (in_all parts.limit d a) || has_piece parts t (parts.first t n) (old_count t n) d a)
+        bytes =
+            ap (λ limit. all_below limit (λ a.
+                not (in_all limit d a)
+                || has_piece widened t (widened.first t n) (widened.first t (suc n) - widened.first t n) d a)) limit_same
+            ∙ all_same parts.limit _ _ (λ a _. ap (λ b. not (in_all parts.limit d a) || b) (has_wide t n d a))
+
+        one_piece : (does_order d ≡ true → extra t n ≡ false)
+            → not (does_order d) || eqb (widened.first t (suc n)) (suc (widened.first t n))
+              ≡ not (does_order d) || eqb (parts.first t (suc n)) (suc (parts.first t n))
+        one_piece plain = by_order (does_order d) refl
+          where
+            by_order : (o : Bool) → does_order d ≡ o
+                → not o || eqb (widened.first t (suc n)) (suc (widened.first t n))
+                  ≡ not o || eqb (parts.first t (suc n)) (suc (parts.first t n))
+            by_order false _ = refl
+            by_order true orders =
+                let none_here : extra t n ≡ false = plain orders in
+                let a = first_wide t n in
+                let b = first_wide t (suc n) in
+                let c = more_next t n in
+                let e : one t n ≡ 0 = ap (λ b. cond b 1 0) none_here in
+                same_test (widened.first t (suc n)) (widened.first t n) (parts.first t (suc n)) (parts.first t n) (more t n)
+                  (omega only (b, c, e)) a
+
+        go : (b : Bool) → extra t n ≡ b
+            → (not (does_order d) || eqb (widened.first t (suc n)) (suc (widened.first t n))) && all_below widened.limit (λ a.
+                not (in_all widened.limit d a)
+                || has_piece widened t (widened.first t n) (widened.first t (suc n) - widened.first t n) d a)
+              ≡ (not (does_order d) || eqb (parts.first t (suc n)) (suc (parts.first t n))) && all_below parts.limit (λ a.
+                not (in_all parts.limit d a) || has_piece parts t (parts.first t n) (old_count t n) d a)
+        go has is =
+            let plain : does_order d ≡ true → extra t n ≡ false = λ orders. off has is orders in
+            ap (λ one. one && all_below widened.limit (λ a.
+                not (in_all widened.limit d a)
+                || has_piece widened t (widened.first t n) (widened.first t (suc n) - widened.first t n) d a)) (one_piece plain)
+            ∙ ap (λ all. (not (does_order d) || eqb (parts.first t (suc n)) (suc (parts.first t n))) && all) bytes
+          where
+            off : (b : Bool) → extra t n ≡ b → does_order d ≡ true → extra t n ≡ false
+            off false is _ = is
+            off true is orders = absurd (false≢true (sym (calm is) ∙ orders))
+
+    mod _ (t : ℕ) (h : History) where
+      abbrev here : (m : ℕ) → State
+      here m = state steps start parts t m (view t h)
+
+      knows_wide : (m : ℕ) → (extra t m ≡ true → does_order (steps.does (here m)) ≡ false)
+          → knows_it steps start widened t m (state steps start widened t m h) ≡ knows_it steps start parts t m (here m)
+      knows_wide m calm =
+          ap (λ s. knows_it steps start widened t m s) (state_wide t m h)
+          ∙ ap (λ b. steps.knows (here m) && b) (fits_wide t m (steps.does (here m)) calm)
+
+      -- ## Its accesses
+
+      abbrev pub wide_code : Code
+      wide_code = code steps start widened
+
+      abbrev pub old_code : Code
+      old_code = code steps start parts
+
+      -- A slot of one of the steps' own pieces does what it did, given that the history is read through `view`.
+      mod _ (s : ℕ) (there : s < parts.first t (suc (parts.number t s))) where
+        abbrev n : ℕ
+        n = parts.number t s
+
+        abbrev at : ℕ
+        at = s + more t (suc n)
+
+        from : parts.first t n ≤ s
+        from = parts.is_begun t s
+
+        at_is : wide_slot t s ≡ at
+        at_is = slot_is t s
+
+        pub at_slot_wide : at_slot steps start widened t at h ≡ at_slot steps start parts t s (view t h)
+        at_slot_wide =
+            ap (λ m. state steps start widened t m h) (number_at_slot t n s from there) ∙ state_wide t n h
+
+        abbrev does : Does
+        does = steps.does (at_slot steps start parts t s (view t h))
+
+        pub does_wide : steps.does (at_slot steps start widened t at h) ≡ does
+        does_wide = ap steps.does at_slot_wide
+
+        pub covered_wide : (d : Does) (a : ℕ)
+            → covered steps start widened t at d a ≡ covered steps start parts t s d a
+        covered_wide d a = same_piece t n d a s from there
+
+        pub reads_wide : (a : ℕ) → wide_code.reads t at h a ≡ old_code.reads t s (view t h) a
+        reads_wide a =
+            ap (λ d. does_load d && covered steps start widened t at d a) does_wide
+            ∙ ap (λ c. does_load does && c) (covered_wide does a)
+
+        pub covers_wide : (a : ℕ) → wide_code.covers t at h a ≡ old_code.covers t s (view t h) a
+        covers_wide a = ap (λ d. covered steps start widened t at d a) does_wide ∙ covered_wide does a
+
+        pub atomic_wide : wide_code.is_atomic t at h ≡ old_code.is_atomic t s (view t h)
+        atomic_wide = ap does_order does_wide
+
+        pub only_wide : wide_code.only_loads t at h ≡ old_code.only_loads t s (view t h)
+        only_wide = ap is_acquire_load does_wide
+
+        pub fenced_wide : wide_code.is_fenced t at h ≡ old_code.is_fenced t s (view t h)
+        fenced_wide = ap steps.is_fenced at_slot_wide
+
+        mine_wide : (d : Does) → own steps start widened t at d h ≡ own steps start parts t s d (view t h)
+        mine_wide d = fun_ext (λ a.
+          found_shifted t n d h a s 1 from (omega only (there)))
+
+        pub writes_wide : (a : ℕ) → wide_code.writes t at h a ≡ old_code.writes t s (view t h) a
+        writes_wide a =
+            ap (λ state. written steps start widened t at state h a) at_slot_wide
+            ∙ ap (λ c. puts does c (steps.leaves (at_slot steps start parts t s (view t h)) (own steps start widened t at does h) a)
+                (own steps start widened t at does h a)) (covered_wide does a)
+            ∙ ap (λ (mine : ℕ → ℕ). puts does (covered steps start parts t s does a)
+                (steps.leaves (at_slot steps start parts t s (view t h)) mine a) (mine a)) (mine_wide does)
+
+        pub can_wide : ((m : ℕ) → m ≤ n → extra t m ≡ true → does_order (steps.does (here m)) ≡ false)
+            → wide_code.can t at h ≡ old_code.can t s (view t h)
+        can_wide calm =
+            ap (λ m. all_below (suc m) (λ i. knows_it steps start widened t i (state steps start widened t i h))
+                && ltb at (widened.first t (suc m))) (number_at_slot t n s from there)
+            ∙ ap (λ all. all && ltb at (widened.first t (suc n)))
+                (all_same (suc n) _ _ (λ m low. knows_wide m (calm m (omega only (low)))))
+            ∙ ap (λ b. all_below (suc n) (λ i. knows_it steps start parts t i (here i)) && b) below
+
+          where
+            below : ltb at (widened.first t (suc n)) ≡ ltb s (parts.first t (suc n))
+            below =
+                let a = first_wide t (suc n) in
+                let low : at < widened.first t (suc n) = omega only (a, there) in
+                let one : ltb at (widened.first t (suc n)) ≡ true = grind_qf only low in
+                let two : ltb s (parts.first t (suc n)) ≡ true = grind_qf only there in
+                one ∙ sym two
+
+      -- ## The empty piece has nothing
+
+      mod _ (n : ℕ) (has : extra t n ≡ true) where
+        abbrev e : ℕ
+        e = widened.first t n
+
+        pub empty_at_slot : at_slot steps start widened t e h ≡ here n
+        empty_at_slot =
+            ap (λ m. state steps start widened t m h) (number_at_empty t n has) ∙ state_wide t n h
+
+        nothing_covered : (d : Does) (a : ℕ) → covered steps start widened t e d a ≡ false
+        nothing_covered d a = empty_touches t n has d a
+
+        pub empty_covers : (a : ℕ) → wide_code.covers t e h a ≡ false
+        empty_covers a = nothing_covered _ a
+
+        pub empty_reads : (a : ℕ) → wide_code.reads t e h a ≡ false
+        empty_reads a =
+            ap (λ c. does_load (steps.does (at_slot steps start widened t e h)) && c)
+              (nothing_covered (steps.does (at_slot steps start widened t e h)) a)
+            ∙ and_no (does_load (steps.does (at_slot steps start widened t e h)))
+          where
+            and_no : (b : Bool) → b && false ≡ false
+            and_no true = refl
+            and_no false = refl
+
+        pub empty_writes : (a : ℕ) → wide_code.writes t e h a ≡ none
+        empty_writes a =
+            let d = steps.does (at_slot steps start widened t e h) in
+            let mine = own steps start widened t e d h in
+            ap (λ c. puts d c (steps.leaves (at_slot steps start widened t e h) mine a) (mine a)) (nothing_covered d a)
+            ∙ puts_none d (steps.leaves (at_slot steps start widened t e h) mine a) (mine a)
+
+        mod _ (calm : does_order (steps.does (here n)) ≡ false) where
+          pub empty_atomic : wide_code.is_atomic t e h ≡ false
+          empty_atomic = ap (λ s. does_order (steps.does s)) empty_at_slot ∙ calm
+
+          pub empty_only : wide_code.only_loads t e h ≡ false
+          empty_only =
+              ap (λ s. is_acquire_load (steps.does s)) empty_at_slot
+              ∙ no_acquire (steps.does (here n)) calm
+
+        pub empty_can : ((m : ℕ) → m ≤ n → extra t m ≡ true → does_order (steps.does (here m)) ≡ false)
+            → ((m : ℕ) → m ≤ n → knows_it steps start parts t m (here m) ≡ true)
+            → wide_code.can t e h ≡ true
+        empty_can calm knows =
+            ap (λ m. all_below (suc m) (λ i. knows_it steps start widened t i (state steps start widened t i h))
+                && ltb e (widened.first t (suc m))) (number_at_empty t n has)
+            ∙ ap (λ all. all && ltb e (widened.first t (suc n)))
+                (all_true (suc n) _ (λ m low.
+                  knows_wide m (calm m (omega only (low))) ∙ knows m (omega only (low))))
+            ∙ below
+          where
+            below : ltb e (widened.first t (suc n)) ≡ true
+            below =
+                let a = first_wide t n in
+                let b = first_wide t (suc n) in
+                let c = more_next t n in
+                let d : one t n ≡ 1 = ap (λ b. cond b 1 0) has in
+                let r = parts.rises t n in
+                let low : e < widened.first t (suc n) = omega only (a, b, c, d, r) in
+                grind_qf only low
+

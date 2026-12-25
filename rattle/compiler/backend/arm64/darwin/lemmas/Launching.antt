@@ -1,0 +1,187 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The parts of the start of a Mac program (`runtime/src/macos_arm64/begin.rt`), run on the model of the processor. Each
+-- takes it from the part's first word, with what is known of the registers, to the word after it.
+
+use Arm64.Execute
+use Arm64.RicherRuns
+from Arm64.Decode use branch_if, decode, decode_more, subs, sum
+from Arm64.Execute use holds, invert, total, with_flags
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Entering use At, Goes, Knows, sets, step, still, word_of
+from Rattle.arm64_darwin.specs.Lemmas.Asking use up_to
+from Rattle.arm64_darwin.specs.Lemmas.Library use either_way
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from RattleFunction.Processor use Cpu, Image
+from native.Bits use zero-bit_or
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from native.Bool use ltb
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What `MOV` between registers leaves: an OR with zero.
+pub moved : (word value : ℕ) → word % 2 ^ 64 ≡ value → bit_or 0 (word % 2 ^ 64) % 2 ^ 64 ≡ value
+moved word _ same = ap (◌% 2 ^ 64) (zero-bit_or (word % 2 ^ 64)) ∙ omega only (same)
+
+abbrev pub page_words : List ℕ
+page_words = [ 0xD2880009, 0xEB09031F, 0x54000042, 0xAA0903F8, 0xEB09033F, 0x54000042, 0xAA0903F9,
+  0x910203FF ]
+
+abbrev pub a_page_at_least : ℕ → ℕ
+a_page_at_least size = cond (ltb size 16384) 16384 size
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) where
+  abbrev Does : Cpu Registers → Type 0
+  Does = Goes {image = image} {readable = readable} {writable = writable} Goal base sp
+
+  abbrev Is : (offset : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  Is = At {image = image} {readable = readable} {writable = writable} Goal base sp
+
+  -- ## `keeps_measures`
+
+  abbrev pub measure_words : List ℕ
+  measure_words = [ 0xAA0303F3, 0xAA0C03F5, 0xAA0603F6, 0xAA0D03F4 ]
+
+  pub keeps_measures : (words : HasWords image base measure_words)
+      {place lists all variables : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → Is 0 [ (3, place), (12, lists), (6, all), (13, variables) ] ram now
+      → ((after : Cpu Registers)
+          → Is 16
+              [ (20, variables), (22, all), (21, lists), (19, place), (3, place), (12, lists),
+                (6, all), (13, variables) ]
+              ram after
+          → Does after)
+      → Does now
+  unfolding decode decode_more
+  keeps_measures words {now = now} knows rest =
+      sets Goal base sp {i = _} 0 4 19 (bit_or 0 (now.registers.x 3 % 2 ^ 64)) knows omega
+        (word_of words 0 omega) refl refl tt refl (moved _ _ knows.has.0) refl λ one a.
+          sets Goal base sp {i = _} 4 8 21 (bit_or 0 (one.registers.x 12 % 2 ^ 64)) a omega
+            (word_of words 1 omega) refl refl tt refl (moved _ _ a.has.1.1.0) refl λ two b.
+              sets Goal base sp {i = _} 8 12 22 (bit_or 0 (two.registers.x 6 % 2 ^ 64)) b omega
+                (word_of words 2 omega) refl refl tt refl (moved _ _ b.has.1.1.1.1.0) refl
+                λ three c.
+                  sets Goal base sp {i = _} 12 16 20 (bit_or 0 (three.registers.x 13 % 2 ^ 64)) c
+                    omega (word_of words 3 omega) refl refl tt refl
+                    (moved _ _ c.has.1.1.1.1.1.1.0) refl rest
+
+  -- ## `keeps_a_page`, up to its last word
+  --
+  -- That one, `ADD SP, SP, #128`, moves SP, which `darwin_chip` runs no instruction for.
+
+  keeps_second : (words : HasWords image base page_words) {main other x19 x20 x21 x22 : ℕ}
+      {ram : ℕ → ℕ} {now : Cpu Registers}
+      → Is 16 [ (24, main), (9, 16384), (25, other), (19, x19), (20, x20), (21, x21), (22, x22) ] ram now
+      → ((after : Cpu Registers)
+          → Is 28 [ (25, a_page_at_least other), (24, main), (9, 16384), (19, x19), (20, x20), (21, x21), (22, x22) ] ram after
+          → Does after)
+      → Does now
+  unfolding decode decode_more
+  keeps_second words {main} {other} {x19} {x20} {x21} {x22} {now = now} knows rest =
+      let has_other : now.registers.x 25 % 2 ^ 64 ≡ other = knows.has.1.1.0 in
+      let has_page : now.registers.x 9 % 2 ^ 64 ≡ 16384 = knows.has.1.0 in
+      let kept =
+        still 31 (total (reg now.registers 25) (invert (reg now.registers 9)) 1 % 2 ^ 64)
+          [ (24, main), (9, 16384), (25, other), (19, x19), (20, x20), (21, x21), (22, x22) ] now.registers.x refl knows.has in
+      let flags =
+        with_flags (reg now.registers 25) (invert (reg now.registers 9)) 1 now.registers in
+      step Goal base sp {i = sum subs 31 25 9} knows.at (omega only is_aligned)
+        (word_of words 4 omega) refl refl tt
+        (step Goal base sp {pc = base + 20} {i = branch_if 2 2} (rw knows.at (omega only is_low))
+          (omega only is_aligned) (word_of words 5 omega) refl refl tt
+          (either_way (up_to 16384 other)
+            (λ enough.
+              let taken : holds 2 flags ≡ true = grind_qf only (has_other, has_page, enough) in
+              let same : a_page_at_least other ≡ other = grind_qf only (enough) in
+              rest _ (record {
+                at = rw (taken, knows.at) (omega only is_low);
+                has_sp = knows.has_sp;
+                has = (grind_qf only (kept.1.1.0, same), (kept.0, (kept.1.0, kept.1.1.1)));
+                has_ram = knows.has_ram;
+              }))
+            λ small.
+              let falls : holds 2 flags ≡ false = grind_qf only (has_other, has_page, small) in
+              let same : a_page_at_least other ≡ 16384 = grind_qf only (small) in
+              sets Goal base sp {i = _} {known = [ (24, main), (9, 16384), (19, x19), (20, x20), (21, x21), (22, x22) ]} 24 28 25
+                (bit_or 0 (now.registers.x 9 % 2 ^ 64)) (record {
+                at = rw (falls, knows.at) (omega only is_low);
+                has_sp = knows.has_sp;
+                has = (kept.0, (kept.1.0, kept.1.1.1));
+                has_ram = knows.has_ram;
+              }) omega (word_of words 6 omega) refl refl tt refl
+                (moved (now.registers.x 9) _ (has_page ∙ sym same))
+                refl
+                λ one a.
+                  rest _ (record {
+                    at = a.at;
+                    has_sp = a.has_sp;
+                    has = (a.has.0, (a.has.1.0, (a.has.1.1.0, a.has.1.1.1)));
+                    has_ram = a.has_ram;
+                  })))
+
+  pub keeps_a_page : (words : HasWords image base page_words) {main other x19 x20 x21 x22 : ℕ}
+      {ram : ℕ → ℕ} {now : Cpu Registers}
+      → Is 0 [ (24, main), (25, other), (19, x19), (20, x20), (21, x21), (22, x22) ] ram now
+      → ((after : Cpu Registers)
+          → Is 28
+              [ (25, a_page_at_least other), (24, a_page_at_least main), (9, 16384), (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram after
+          → Does after)
+      → Does now
+  unfolding decode decode_more
+  keeps_a_page words {main} {other} {x19} {x20} {x21} {x22} {now = now} knows rest =
+      sets Goal base sp {i = _} 0 4 9 16384 knows omega (word_of words 0 omega) refl refl tt refl
+        omega refl λ one a.
+          let has_main : one.registers.x 24 % 2 ^ 64 ≡ main = a.has.1.0 in
+          let has_page : one.registers.x 9 % 2 ^ 64 ≡ 16384 = a.has.0 in
+          let kept =
+            still 31 (total (reg one.registers 24) (invert (reg one.registers 9)) 1 % 2 ^ 64)
+              [ (9, 16384), (24, main), (25, other), (19, x19), (20, x20), (21, x21), (22, x22) ] one.registers.x refl a.has in
+          let flags =
+            with_flags (reg one.registers 24) (invert (reg one.registers 9)) 1 one.registers in
+          step Goal base sp {i = sum subs 31 24 9} a.at (omega only is_aligned)
+            (word_of words 1 omega) refl refl tt
+            (step Goal base sp {pc = base + 8} {i = branch_if 2 2} (rw a.at (omega only is_low))
+              (omega only is_aligned) (word_of words 2 omega) refl refl tt
+              (either_way (up_to 16384 main)
+                (λ enough.
+                  let taken : holds 2 flags ≡ true = grind_qf only (has_main, has_page, enough) in
+                  let same : a_page_at_least main ≡ main = grind_qf only (enough) in
+                  keeps_second words (record {
+                    at = rw (taken, a.at) (omega only is_low);
+                    has_sp = a.has_sp;
+                    has = (grind_qf only (kept.1.0, same), (kept.0, (kept.1.1.0, kept.1.1.1)));
+                    has_ram = a.has_ram;
+                  }) λ after b. rest after (record {
+                    at = b.at;
+                    has_sp = b.has_sp;
+                    has = (b.has.0, (b.has.1.0, (b.has.1.1.0, b.has.1.1.1)));
+                    has_ram = b.has_ram;
+                  }))
+                λ small.
+                  let falls : holds 2 flags ≡ false =
+                    grind_qf only (has_main, has_page, small) in
+                  let same : a_page_at_least main ≡ 16384 = grind_qf only (small) in
+                  sets Goal base sp {i = _} {known = [ (9, 16384), (25, other), (19, x19), (20, x20), (21, x21), (22, x22) ]} 12 16 24
+                    (bit_or 0 (one.registers.x 9 % 2 ^ 64)) (record {
+                      at = rw (falls, a.at) (omega only is_low);
+                      has_sp = a.has_sp;
+                      has = (kept.0, (kept.1.1.0, kept.1.1.1));
+                      has_ram = a.has_ram;
+                    }) omega (word_of words 3 omega) refl refl tt refl
+                    (moved (one.registers.x 9) _ (has_page ∙ sym same)) refl
+                    λ two b.
+                      keeps_second words (record {
+                        at = b.at;
+                        has_sp = b.has_sp;
+                        has = (b.has.0, (b.has.1.0, (b.has.1.1.0, b.has.1.1.1)));
+                        has_ram = b.has_ram;
+                      }) λ after c. rest after (record {
+                        at = c.at;
+                        has_sp = c.has_sp;
+                        has = (c.has.0, (c.has.1.0, (c.has.1.1.0, c.has.1.1.1)));
+                        has_ram = c.has_ram;
+                      })))

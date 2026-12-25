@@ -90,16 +90,67 @@ wording was needed for it: a byte that one thread is about to read plainly may o
   [`Moving.antt`](../theorems/lemmas/Moving.antt) takes what the processor does alone (`Runs`) to steps of the process. For `munmap`, the call also has to lie between two `DMB ISH`, which only
   `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
 
-It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
-program that starts a thread in the middle of its run isn't covered. A first piece is there: [`Starting.antt`](lemmas/Starting.antt) makes,
-of any code, the code in which a started thread first looks at a byte until it isn't 0.
-While the byte is 0 the thread stays there (`is_shut`). `opening` there makes the code in which the parent's turn that starts it stores 1
-to the byte, in place of what the code does at that turn: that is `pthread_create`, not code of ours. Only such a turn stores there
-(`stays_open`, `unopened`), if no access of the code's is at a gate. [`Granting.antt`](lemmas/Granting.antt) says which turns those are in a run of words: the first turn of a start that is granted, by the
-answer in the caller's registers, at a gate `parts.limit` and the new thread's number up, where no access of the code's is.
-[`Published.antt`](lemmas/Published.antt) shows that where a thread is past its gate, a turn that stored there was done before, and all that
-its thread did earlier. So a run in turns orders what `pthread_create_starts` of `Graph` orders, and more. It says nothing of a graph, whose events have
-no gate. Nothing uses any of this beside a process yet. And it takes that only a word outside the model asks the system (`asks`).
+It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started
+later. So that theorem, from a safe source, doesn't cover a program that starts a thread in the middle of its run. The next one does,
+with `NoRaces` as a premise.
+
+## Threads that a program starts
+
+**The theorem** is `threads_in_turns` in [`Spawned.antt`](lemmas/Spawned.antt). It takes a run of words that Arm's rules allow, with an
+end, in which threads are started as the run goes. It gives one run in turns of the code with gates: each access is made, a load gets
+what the graph has for it, memory ends the same, and atomic accesses come in Arm's order.
+
+**The code with gates** is only for the proof, and no program runs it. A started thread first loads a byte of its own, its gate, turn
+after turn, until it finds something else than 0 there ([`Starting.antt`](lemmas/Starting.antt)). The parent's turn at the call that
+starts it stores 1 there, atomically ([`Granting.antt`](lemmas/Granting.antt)); no byte of the program's is a gate, and no other turn
+stores at one. [`Published.antt`](lemmas/Published.antt) shows that where a thread is past its gate, its parent's turns up to the call
+were done before.
+
+**The gates can be left out again** ([`Dropped.antt`](lemmas/Dropped.antt)). From turns of the code with the gates, leaving out the
+turns that a thread takes at its gate gives turns of the code without gates. There each thread but the first has its turns after a turn
+of a call that started it, a thread that has run finds what it found, and every byte of the program's is the same (`without_gates`). So
+the code with the gates has no race if the code without them has none, in such turns, between two threads that are started
+(`no_races_gated`). It takes that the gates are 0 at first.
+
+**A call of `pthread_create` is two steps** ([`Calls.antt`](lemmas/Calls.antt)). The first is the call, which starts the thread where
+the system answers 0; it touches no memory of the program. The second is one plain write of any 8 bytes, the new thread's ID, at the
+address that the caller passed in X0, also where the start is refused. The system may write the ID at any time during the call, so the
+new thread may not rely on it, and a program that reads it without an order of its own has a race. The call here is the one with no
+attributes (X1 null), which the runtime makes; with attributes it would read them, and `no_attributes` rules that out.
+
+**For the author of a program,** `NoRaces` of the code with gates means: there is no race when the threads take turns, where a new
+thread does nothing before the call that starts it. What a thread stored plainly before the call, the new one may load plainly. What it
+stores after the call needs an order of its own.
+
+[`Handed.antt`](lemmas/Handed.antt) is a run that meets all that the theorem takes: the first thread stores a word with STR and starts
+a thread, whose ID is written beside it, and the new thread's LDR gives that word (`child_reads`). With the store after the call the code with gates has a race between
+the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
+
+**What the theorem takes, and who has to show it:**
+
+| Premise | What it says | Who shows it |
+|---|---|---|
+| `IsRun`, `HasEvents`, `IsFormed`, `IsAllowed`, a `size` | the graph is that of a run of the words, the rules allow it, and it ends | this is the run that the theorem is about |
+| `is_known`, `is_dependency` | whether an access, or a dependency, is there | as in `ByWords` |
+| `barrier_at`, `is_form` in `FromRun` | the call that starts a thread is `DMB ISH` and `BL` | the words that the compiler writes. `darwin/lemmas/ThreadBarriers` shows them of `spawn_itself`, which isn't joined to a run yet |
+| `child_begins` in `FromRun` | a started thread begins at `DMB ISH` | the same |
+| `to_call`, `to_link` in `FromRun` | no jump leads in between those words | open, as for the calls which map and unmap pages: one premise, `ComesFrom` |
+| `no_attributes` in `FromRun` | each call of `pthread_create` passes no attributes: X1 is null | the runtime's words (`start_pthread` in `pushed.rt` passes NULL, and darwin's `PthreadCreate` accepts nothing else), which aren't joined to a run yet |
+| `never_first` in `FromRun` | no start gives the number of the first thread | an assumption about macOS |
+| `all_started` | each thread but the first was started by a call of the run | an assumption about macOS and the program |
+| `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from the source, which is still to be done |
+
+That no two calls give the same number follows from `HasEvents` (`one_call_per_number` in `GatedRun`), so it is taken there, and is
+an assumption about macOS too.
+
+**Not covered:**
+- A run without an end, such as a server's. `runs_in_turns` in [`Safe.antt`](../theorems/lemmas/Safe.antt) covers those, on the premise
+  that the events have an order (`ordered`), but it takes that no thread is started.
+- A thread that isn't made by a call of the run, such as one that C code makes and that calls back into Rattle: `all_started` rules it out.
+- A thread's end.
+- A program that starts a thread, from the source: `threads_in_turns` covers it on the side of the machine code, and the theorem about a
+  process in [`InProcess.antt`](../theorems/lemmas/InProcess.antt) takes that no place stands for a step of `pthread_create` (`no_starts` of
+  `HasPageCalls`).
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
@@ -141,8 +192,8 @@ outside the image (`AreOutside`). For macOS itself that is where `dyld` puts lib
   (`AreOutside`). There `word_at` is 0, which `decode` has no instruction for. Inside the image that kernel serves only the two traps, a word of
   zeros and `BRK #1`, and `decode` has neither. So no word of the model asks for a service.
 
-**So a thread is followed only up to its next jump into libSystem, unless it is to map, unmap, wait, wake or yield.** A run has only words of the model
-and these calls (`is_known` in `OfRun`). At another call it may stop, but nothing here goes on after it, such as `write` or `pthread_create`.
+**So a thread is followed only up to its next jump into libSystem, unless it is to map, unmap, wait, wake, yield or start a thread.** A run has only
+words of the model and these calls (`is_known` in `OfRun`). At another call it may stop, but nothing here goes on after it, such as `write`.
 
 **A wait, a wake and a yield touch no memory of the program and order nothing here** (`call_of_others` in `Calls`). The original's machine lets a wait
 come back at any time, whatever the word holds (`skips_sleep`), and a waiting thread of ours always does that. So we needn't say what the kernel
@@ -226,6 +277,10 @@ with the barrier only where it fails is refused in each generator's own proof.
 Still asked for, not shown of a compiled program:
 - that a thread never reaches a jump's distance, which is data and could look like a CASAL,
 - that no jump leads in between the words of a call's form (`ComesFrom`), and that the runtime's call of `munmap` has its form.
+  `ComesFrom` is one premise for all such forms: the calls which map and unmap pages (`Fenced`), and the call which starts a
+  thread (`GatedRun`),
+- that a started thread begins at `DMB ISH` (`FromRun.child_begins` in `GatedRun`). `darwin/lemmas/ThreadBarriers` shows it of
+  the words of `spawn_itself`, which isn't joined to where the threads of a run start.
 
 **The graph may have a store that the model hasn't.** Arm lets a CASAL that fails store what it found, and the theorem holds of such a run too. The source is
 Arm's A64 instruction set as XML, release 2026-06 (`ISA_A64_xml_A_profile-2026-06.tar.gz`, SHA-256
@@ -280,6 +335,16 @@ only, `M7-arm-events`.
 | `Meets` | A run that meets all of it (`meets_all`, `meets_by_words`): a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
 | `Mapped`, `Reused` | A page that one thread unmaps and another then gets, by the kernel's table of pages |
 | `Both` | A run where two threads do something and the theorem holds (`both_in_turns`). One finds its own store by way of the other's LDADDALB, and the other calls `munmap`, in two steps by a small kernel |
+
+**What is asked of a run** (`IsRun` and `HasEvents` in `OfRun`, `IsFormed` in `Graph`). `IsRun`: the steps are the model's,
+from what their loads found, and the pieces of a step have its bytes, each once. `HasEvents`: the graph is the graph of this run.
+It has an event for each byte that a step loads or stores, with the step's kind, thread and place, and a barrier for each barrier
+word. It has no load, no store but the first values, and no barrier that no step makes. It has each start that `spawns` says a
+step makes (`started_by`, `started_at`), and no other; for programs on ARM64 that is `spawns_at`, a granted `pthread_create`.
+So no two calls of a run that has such a graph give the same number
+(`one_call_per_number` in `GatedRun`); the number is one for each start, not the `pthread_t`. The single-copy atomic parts of an access are one, and the calls of the system lie between the program's barriers. `IsFormed`:
+thread 0 has the first values alone, each load has a source, the stores to a byte come one after the other, the halves of an
+update are paired, and what is one with an access is an access.
 
 A store needs an access and not a whole step. The second half of an LDP gives the second register only, and the second half
 of an STP stores the second register only, so Arm promises no dependency by way of the other half. `Needs` first went by the
@@ -447,8 +512,11 @@ are of aligned words.
 
 ## Checking it
 
-`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 161 wrong variants
+`../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 208 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
-already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
+already assume. A forbidden result ends it at once, with 1. A control that has to be seen is run until it is, for five
+minutes at most. If it isn't, the row beside it shows nothing on that chip, and the program ends with 3. Where one word
+is shared, the threads meet at each cell: on an Apple M1 the control was then seen 15 to 35 thousand times in 8 million
+tries, and before that at most 10 times in 164 million, or not at all. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with
 CASL for CASAL, and 25 times with LDR for LDAR. That agrees with the rules, but can't prove them.

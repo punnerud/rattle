@@ -51,7 +51,7 @@
 #   --m6-arm64          experimental ARM64 scaled products (implies --quick-arm64)
 #   --quick-arm64       Quick with the older encoder, for the baseline too. It isn't proved, and is here to compare with
 #   --compact           experimental ARM64 function bodies with one wide retry on LargeCode
-#   --proved-quick      what releases are built with: Quick with its proved encoder on top of the default. A function with a
+#   --proved-quick      for releases: Quick with its proved encoder on top of the default. A function with a
 #                       form that has no proved words gets the baseline's code. It can't go with the three above
 #   --no-bundle         don't build the library bundle
 # The caller is expected to run it under nice -n 10.

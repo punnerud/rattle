@@ -1,0 +1,340 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start measures and copies the arguments and the environment with the encoder's code (`inputs::measure_strings`,
+-- `copy_lists` and `record_bounds`). The first two are proved by `runtime_theory`'s lemmas about them, and all of it is
+-- followed on the processor.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Following use followed
+from Rattle.arm64_processor.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
+from Rattle.assembler.specs.Assembler use Fragment, Placement, ◌▹◌
+from Rattle.assembler.specs.Follows use AllPass, HasCode, Runs, core_of
+from Rattle.assembler.specs.Machine use Core
+from Rattle.assembler.types use R10, R12, R13, R14, R15, R8, R9, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp
+from Rattle.runtime.specs.Inputs use CopiesLists, MeasuresStrings, RecordsBounds, bounds_symbol
+from Rattle.runtime_theory.specs.Lemmas.Bounds use with_words
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
+from Rattle.runtime_theory.specs.Lemmas.Copying use
+    Apart, HasList, copies, copy_bytes, list_bytes, measures, text_bytes, variables_at, with_copy
+from Rattle.runtime_theory.specs.Lemmas.Runs use
+    Performs, Site, Task, regroups, stops, stores, takes_address, ◌◁◌
+from Rattle.runtime_theory.specs.Lemmas.Showing use shows_itself
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Bool use leb, ltb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from X86.Std.List use length
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The addresses from `low` to `high`.
+abbrev pub within : (low high : ℕ) → ℕ → Bool
+within low high address = leb low address && ltb address high
+
+pub within_is : (low high address : ℕ) → low ≤ address → address < high → within low high address ≡ true
+within_is low high address above below = grind_qf only (leb low address, ltb address high, above, below)
+
+pub within_not : (low high address : ℕ) → (address < low) ⊎ (high ≤ address)
+    → within low high address ≡ false
+within_not low high address outside = grind_qf only (leb low address, ltb address high, outside)
+
+mod _ (image : Image) (readable : ℕ → Bool)
+    (image_bytes : (address n : ℕ) → image.bytes address ≡ some n → n < 256)
+    (image_is_read : (address n : ℕ) → image.bytes address ≡ some n → readable address ≡ true)
+    (at : Placement) (has_code : HasCode image at.image)
+    (source : ℕ → Bool) (ram : ℕ → ℕ)
+    (may_read : (address : ℕ) → source address ≡ true → readable address ≡ true)
+    (arguments variables : List (List ℕ)) (rsp envp : ℕ)
+    (has_arguments : HasList source ram arguments (rsp + 8))
+    (has_variables : HasList source ram variables (variables_at rsp (length arguments) envp))
+    (are_low : (rsp + 8 + 8 * length arguments < 2 ^ 47)
+      × (8 ≤ variables_at rsp (length arguments) envp)
+      × (variables_at rsp (length arguments) envp < 2 ^ 47))
+    (is_small : copy_bytes arguments variables < 2 ^ 47) where
+  -- Nothing is written, so the image stays. x3 has the address 8 before the arguments, and x13 the environment's
+  -- list, or 0.
+  pub measures_strings :
+      {Does : Cpu Registers → Type 0} {from to : ℕ} {now : Cpu Registers}
+      → MeasuresStrings at from to
+      → AreBytes ram
+      → ((address n : ℕ) → image.bytes address ≡ some n → ram address ≡ n)
+      → now.registers.pc ≡ from
+      → now.bytes ≡ ram
+      → now.registers.x 3 % 2 ^ 64 ≡ rsp
+      → now.registers.x 13 % 2 ^ 64 ≡ envp
+      → ((last : Cpu Registers)
+          → last.registers.pc ≡ to
+          → last.bytes ≡ ram
+          → last.registers.sp ≡ now.registers.sp
+          → (last.registers.x 6 % 2 ^ 64 ≡ copy_bytes arguments variables)
+            × (last.registers.x 12 % 2 ^ 64 ≡ list_bytes arguments variables)
+            × (last.registers.x 13 % 2 ^ 64 ≡ variables_at rsp (length arguments) envp)
+            × (last.registers.x 3 % 2 ^ 64 ≡ rsp)
+            × (last.registers.x 4 % 2 ^ 64 ≡ now.registers.x 4 % 2 ^ 64)
+          → Runs arm64_chip image (plain readable (λ _. false)) Does last)
+      → Runs arm64_chip image (plain readable (λ _. false)) Does now
+  measures_strings {Does} {from} {to} {now = record { registers = registers; bytes = bytes }} code
+        are_bytes has_image is_at same in_rbx in_r13 rest =
+      let s : Core = record (core_of arm64_chip
+          (record { registers = registers; bytes = bytes })) { bytes = ram } in
+      let writable : ℕ → Bool = λ _. false in
+      let Facts : Core → Type 0 = λ last.
+        (last.register Rsi ≡ copy_bytes arguments variables)
+          × (last.register R12 ≡ list_bytes arguments variables)
+          × (last.register R13 ≡ variables_at rsp (length arguments) envp)
+          × (last.register Rbx ≡ rsp)
+          × (last.register Rsp ≡ s.register Rsp) in
+      let task : Task = record {
+        site = record { image = image; at = at; has_code = has_code };
+        readable = readable;
+        writable = writable;
+        Then = λ pc last. (pc ≡ to) × (last.bytes ≡ ram) × Facts last;
+      } in
+      -- What comes after the code: that it is where it ends.
+      let Ends : Fragment = λ _ start _. start ≡ to in
+      let performed =
+        measures task source ram may_read arguments variables rsp envp has_arguments
+          has_variables are_low {Rest = Ends} s is_small (in_rbx, in_r13) (λ _ _. refl)
+          λ last facts kept.
+            record { from = λ done. stops (done, kept, facts) } in
+      let start : ram ≡ bytes = sym same in
+      subst⁻¹
+        (λ (memory : ℕ → ℕ). Runs arm64_chip image (plain readable writable) Does
+            (record { registers = registers; bytes = memory }))
+        same
+        (followed image readable writable image_bytes image_is_read (λ _ _ _. refl) Does writable
+          (λ _ may. may)
+          (performed.from {from = from} {to = to} (record { middle = to; first = code; rest = refl }))
+          (record {
+            is_at = is_at;
+            register = refl;
+            xmm = refl;
+            wide = refl;
+            flags = arm64_follows.has_unknown_flags registers;
+          })
+          are_bytes has_image
+          λ end last there done shown stays _.
+            rest (record { registers = there; bytes = last.bytes })
+              (shown.is_at ∙ done.0) done.1 stays
+              (ap (λ f. f Rsi) shown.register ∙ done.2.0,
+                ap (λ f. f R12) shown.register ∙ done.2.1,
+                ap (λ f. f R13) shown.register ∙ done.2.2,
+                ap (λ f. f Rbx) shown.register ∙ done.2.3,
+                ap (λ f. f Rsp) shown.register ∙ done.2.4))
+
+  -- ## The copy
+
+  -- To the new memory at x0, of which nothing is copied from, and where the image isn't. The registers that have main's
+  -- locals (x14) and its stack limit (x15) stay.
+  pub copies_strings :
+      {Does : Cpu Registers → Type 0} {from to new : ℕ} {now : Cpu Registers}
+      → CopiesLists at from to
+      → new + copy_bytes arguments variables < 2 ^ 47
+      → Apart source ram new (new + copy_bytes arguments variables)
+      → ((address n : ℕ) → image.bytes address ≡ some n
+          → (address < new) ⊎ (new + copy_bytes arguments variables ≤ address))
+      → AreBytes ram
+      → ((address n : ℕ) → image.bytes address ≡ some n → ram address ≡ n)
+      → now.registers.pc ≡ from
+      → now.bytes ≡ ram
+      → (now.registers.x 0 % 2 ^ 64 ≡ new)
+        × (now.registers.x 12 % 2 ^ 64 ≡ list_bytes arguments variables)
+        × (now.registers.x 13 % 2 ^ 64 ≡ variables_at rsp (length arguments) envp)
+        × (now.registers.x 3 % 2 ^ 64 ≡ rsp)
+      → ((last : Cpu Registers)
+          → last.registers.pc ≡ to
+          → last.bytes ≡ with_copy arguments variables new ram
+          → last.registers.sp ≡ now.registers.sp
+          → let start = new + list_bytes arguments variables in
+            (last.registers.x 2 % 2 ^ 64 ≡ start)
+              × (last.registers.x 1 % 2 ^ 64 ≡ start + text_bytes arguments)
+              × (last.registers.x 8 % 2 ^ 64
+                  ≡ start + text_bytes arguments + text_bytes variables)
+              × (last.registers.x 9 % 2 ^ 64 ≡ new)
+              × (last.registers.x 10 % 2 ^ 64 ≡ new + 8 * length arguments + 8)
+              × (last.registers.x 7 % 2 ^ 64 ≡ start)
+              × (last.registers.x 4 % 2 ^ 64 ≡ now.registers.x 4 % 2 ^ 64)
+              × (last.registers.x 14 % 2 ^ 64 ≡ now.registers.x 14 % 2 ^ 64)
+              × (last.registers.x 15 % 2 ^ 64 ≡ now.registers.x 15 % 2 ^ 64)
+          → Runs arm64_chip image
+              (plain readable (within new (new + copy_bytes arguments variables))) Does last)
+      → Runs arm64_chip image
+          (plain readable (within new (new + copy_bytes arguments variables))) Does now
+  copies_strings {Does} {from} {to} {new} {now = record { registers = registers; bytes = bytes }}
+        code is_low apart image_outside are_bytes has_image is_at same has rest =
+      let high = new + copy_bytes arguments variables in
+      let s : Core = record (core_of arm64_chip
+          (record { registers = registers; bytes = bytes })) { bytes = ram } in
+      let writable : ℕ → Bool = within new high in
+      let start = new + list_bytes arguments variables in
+      let Facts : Core → Type 0 = λ last.
+        (last.register Rdx ≡ start)
+          × (last.register Rcx ≡ start + text_bytes arguments)
+          × (last.register R8 ≡ start + text_bytes arguments + text_bytes variables)
+          × (last.register R9 ≡ new)
+          × (last.register R10 ≡ new + 8 * length arguments + 8)
+          × (last.register Rdi ≡ start)
+          × (last.register Rsp ≡ s.register Rsp)
+          × (last.register R14 ≡ s.register R14)
+          × (last.register R15 ≡ s.register R15) in
+      let task : Task = record {
+        site = record { image = image; at = at; has_code = has_code };
+        readable = readable;
+        writable = writable;
+        Then = λ pc last.
+          (pc ≡ to) × (last.bytes ≡ with_copy arguments variables new ram) × Facts last;
+      } in
+      let Ends : Fragment = λ _ start _. start ≡ to in
+      let performed =
+        copies task source ram may_read arguments variables rsp envp has_arguments has_variables
+          are_low {Rest = Ends} new s is_low apart
+          (λ address above below. within_is new high address above below) has (λ _ _. refl)
+          λ last facts kept.
+            record { from = λ done. stops (done, kept, facts) } in
+      let fixed : (address n : ℕ) → image.bytes address ≡ some n → writable address ≡ false =
+        λ address n found.
+          within_not new high address (image_outside address n found) in
+      subst⁻¹
+        (λ (memory : ℕ → ℕ). Runs arm64_chip image (plain readable writable) Does
+            (record { registers = registers; bytes = memory }))
+        same
+        (followed image readable writable image_bytes image_is_read fixed Does writable
+          (λ _ may. may)
+          (performed.from {from = from} {to = to}
+            (record { middle = to; first = code; rest = refl }))
+          (record {
+            is_at = is_at;
+            register = refl;
+            xmm = refl;
+            wide = refl;
+            flags = arm64_follows.has_unknown_flags registers;
+          })
+          are_bytes has_image
+          λ end last there done shown stays _.
+            rest (record { registers = there; bytes = last.bytes })
+              (shown.is_at ∙ done.0) done.1 stays
+              (ap (λ f. f Rdx) shown.register ∙ done.2.0,
+                ap (λ f. f Rcx) shown.register ∙ done.2.1,
+                ap (λ f. f R8) shown.register ∙ done.2.2,
+                ap (λ f. f R9) shown.register ∙ done.2.3,
+                ap (λ f. f R10) shown.register ∙ done.2.4,
+                ap (λ f. f Rdi) shown.register ∙ done.2.5,
+                ap (λ f. f Rsp) shown.register ∙ done.2.6,
+                ap (λ f. f R14) shown.register ∙ done.2.7,
+                ap (λ f. f R15) shown.register ∙ done.2.8))
+
+-- ## Where all of it lies
+
+mod _ (image : Image) (readable : ℕ → Bool)
+    (image_bytes : (address n : ℕ) → image.bytes address ≡ some n → n < 256)
+    (image_is_read : (address n : ℕ) → image.bytes address ≡ some n → readable address ≡ true)
+    (at : Placement) (has_code : HasCode image at.image) (ram : ℕ → ℕ) where
+  -- Six words go to the static that points to the arguments and the environment, which the image isn't in.
+  pub records_bounds :
+      {Does : Cpu Registers → Type 0} {from to start middle end list variables last_text : ℕ}
+      {now : Cpu Registers}
+      → RecordsBounds at from to
+      → let bounds = at.image.address bounds_symbol in
+        bounds + 48 < 2 ^ 47
+        → ((address n : ℕ) → image.bytes address ≡ some n
+            → (address < bounds) ⊎ (bounds + 48 ≤ address))
+        → AreBytes ram
+        → ((address n : ℕ) → image.bytes address ≡ some n → ram address ≡ n)
+        → now.registers.pc ≡ from
+        → now.bytes ≡ ram
+        → (now.registers.x 2 % 2 ^ 64 ≡ start)
+          × (now.registers.x 1 % 2 ^ 64 ≡ middle)
+          × (now.registers.x 8 % 2 ^ 64 ≡ end)
+          × (now.registers.x 9 % 2 ^ 64 ≡ list)
+          × (now.registers.x 10 % 2 ^ 64 ≡ variables)
+          × (now.registers.x 7 % 2 ^ 64 ≡ last_text)
+        → ((last : Cpu Registers)
+            → last.registers.pc ≡ to
+            → last.bytes
+                ≡ with_words [ start, middle, end, list, variables, last_text ] bounds ram
+            → last.registers.sp ≡ now.registers.sp
+            → (last.registers.x 3 % 2 ^ 64 ≡ now.registers.x 3 % 2 ^ 64)
+              × (last.registers.x 4 % 2 ^ 64 ≡ now.registers.x 4 % 2 ^ 64)
+              × (last.registers.x 14 % 2 ^ 64 ≡ now.registers.x 14 % 2 ^ 64)
+              × (last.registers.x 15 % 2 ^ 64 ≡ now.registers.x 15 % 2 ^ 64)
+            → Runs arm64_chip image (plain readable (within bounds (bounds + 48))) Does last)
+        → Runs arm64_chip image (plain readable (within bounds (bounds + 48))) Does now
+  records_bounds {Does} {from} {to} {start} {middle} {end} {list} {variables} {last_text}
+        {now = record { registers = registers; bytes = bytes }} code is_low image_outside
+        are_bytes has_image is_at same has rest =
+      let bounds = at.image.address bounds_symbol in
+      let s : Core = record (core_of arm64_chip
+          (record { registers = registers; bytes = bytes })) { bytes = ram } in
+      let writable : ℕ → Bool = within bounds (bounds + 48) in
+      let words : List ℕ = [ start, middle, end, list, variables, last_text ] in
+      let may_store : (place : ℕ) → (bounds ≤ place) × (place ≤ bounds + 40)
+            → AllPass writable (range place 8) =
+        λ place inside. record {
+          each = λ address above below.
+              within_is bounds (bounds + 48) address (omega only (above, inside))
+                (omega only (below, inside));
+          is_low = omega only (inside, is_low);
+        } in
+      let task : Task = record {
+        site = record { image = image; at = at; has_code = has_code };
+        readable = readable;
+        writable = writable;
+        Then = λ pc last.
+          (pc ≡ to) × (last.bytes ≡ with_words words bounds ram)
+          × (last.register Rbx ≡ s.register Rbx) × (last.register Rsp ≡ s.register Rsp)
+          × (last.register R14 ≡ s.register R14) × (last.register R15 ≡ s.register R15);
+      } in
+      let Ends : Fragment = λ _ start _. start ≡ to in
+      let second = bounds + 8 in
+      let third = second + 8 in
+      let fourth = third + 8 in
+      let fifth = fourth + 8 in
+      let sixth = fifth + 8 in
+      let performed : Performs task (RecordsBounds ▹ Ends) s =
+        regroups
+        ◁ takes_address
+        ◁ regroups
+        ◁ stores bounds (omega only is_low) (may_store bounds omega)
+        ◁ regroups
+        ◁ stores second (omega only is_low) (may_store second omega)
+        ◁ regroups
+        ◁ stores third (omega only is_low) (may_store third omega)
+        ◁ regroups
+        ◁ stores fourth (omega only is_low) (may_store fourth omega)
+        ◁ regroups
+        ◁ stores fifth (omega only is_low) (may_store fifth omega)
+        ◁ stores sixth (omega only is_low) (may_store sixth omega)
+        ◁ record {
+            from = λ done. stops (done,
+                cc only (has.0, has.1, has.2, has.3, has.4, has.5), refl, refl, refl, refl);
+          } in
+      let fixed : (address n : ℕ) → image.bytes address ≡ some n → writable address ≡ false =
+        λ address n found.
+          within_not bounds (bounds + 48) address (image_outside address n found) in
+      subst⁻¹
+        (λ (memory : ℕ → ℕ). Runs arm64_chip image (plain readable writable) Does
+            (record { registers = registers; bytes = memory }))
+        same
+        (followed image readable writable image_bytes image_is_read fixed Does writable
+          (λ _ may. may)
+          (performed.from {from = from} {to = to}
+            (record { middle = to; first = code; rest = refl }))
+          (record {
+            is_at = is_at;
+            register = refl;
+            xmm = refl;
+            wide = refl;
+            flags = arm64_follows.has_unknown_flags registers;
+          })
+          are_bytes has_image
+          λ stopped last there done shown stays _.
+            rest (record { registers = there; bytes = last.bytes })
+              (shown.is_at ∙ done.0) done.1 stays
+              (ap (λ f. f Rbx) shown.register ∙ done.2,
+                ap (λ f. f Rsp) shown.register ∙ done.3,
+                ap (λ f. f R14) shown.register ∙ done.4,
+                ap (λ f. f R15) shown.register ∙ done.5))

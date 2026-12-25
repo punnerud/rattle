@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The calls of libSystem that only a program's start makes (`runtime/src/macos_arm64/begin.rt`), beside those of
+-- `System.antt` (`mmap`, `write`) and `Threads.antt` (`mprotect`, whose pages nothing may use afterwards).
+--
+-- **This file is trusted.** Each row says MORE is possible than the function does, never less, and is not to be
+-- tightened by reading it as what the call does.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use Returns, argument, is_kept
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+use RattleDarwin.Exit
+from RattleBehavior.Behavior use exited
+from RattleIntegers.Integer use ℤ
+from RattleThreads.Kernel use Kernel, Service, ends_process, memory_size, reads_size, sets_up, yields
+from std.List use [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+from RattleLanguage.Bytes use range
+from std.Bool use Bool, true
+
+-- The names in the file have C's underscore in front.
+abbrev pub limits_symbol : Name  -- getrlimit
+limits_symbol = [ 95, 103, 101, 116, 114, 108, 105, 109, 105, 116 ]
+
+abbrev pub count_symbol : Name  -- sysconf
+count_symbol = [ 95, 115, 121, 115, 99, 111, 110, 102 ]
+
+abbrev pub ignore_symbol : Name  -- signal
+ignore_symbol = [ 95, 115, 105, 103, 110, 97, 108 ]
+
+abbrev pub leave_symbol : Name  -- exit, C's; `_exit` is `System.antt`'s `exits`
+leave_symbol = [ 95, 101, 120, 105, 116 ]
+
+pub record IsStarted {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
+    (kernel : Kernel (processor_of (darwin_chip quiet) abi)) (address_of : Name → ℕ)
+    (may_call : Name → (sp : ℕ) → Bool) : Type 0 where
+  -- `int getrlimit(int resource, struct rlimit *rlp)`. `struct rlimit` is two `rlim_t`, each of 64 bits
+  -- (<sys/resource.h>), so it writes at most 16 bytes, whatever it is passed. Here it may write any of 112, and X0 and
+  -- the bytes may be anything: nothing is said of what the limit is, nor that it succeeds.
+  pub serves_limits : (registers : Registers)
+      → registers.pc ≡ address_of limits_symbol
+      → may_call limits_symbol registers.sp ≡ true
+      → kernel.service_at registers ≡ some (reads_size memory_size (argument registers 1))
+  -- `long sysconf(int name)`. It writes no memory of the program's (`errno` is libSystem's), and X0 may be anything,
+  -- -1 and 0 among them. Like any call it may change X0 to X17.
+  pub serves_count : (registers : Registers)
+      → registers.pc ≡ address_of count_symbol
+      → may_call count_symbol registers.sp ≡ true
+      → kernel.service_at registers ≡ some yields
+  -- `void exit(int status)`: runs what `atexit` registered, flushes C's streams, and ends the process with `_exit`
+  -- (Libc, `stdlib/FreeBSD/exit.c`). Only for a process that registered nothing and opened no stream, which a program
+  -- whose only calls are those of these tables hasn't: `atexit` isn't among them. A program with foreign C must assume
+  -- it of that C. Then X0's low byte is the status.
+  pub serves_leave : (registers : Registers)
+      → registers.pc ≡ address_of leave_symbol
+      → may_call leave_symbol registers.sp ≡ true
+      → kernel.service_at registers ≡ some (ends_process (exited (Exit.code_of (argument registers 0))))
+  -- `void (*signal(int sig, void (*func)(int)))(int)`, asked to ignore SIGPIPE (13; `SIG_IGN` is 1). It sets up what
+  -- `sets_up` stands for, reading no memory of the program's. It answers the handler that was there, which may be 0, 1,
+  -- another address or -1, so of X0 nothing is said (not `Sigaction.Gives`, which is `sigaction`'s 0 or -1).
+  pub serves_ignores : (registers : Registers)
+      → registers.pc ≡ address_of ignore_symbol
+      → may_call ignore_symbol registers.sp ≡ true
+      → argument registers 0 % 2 ^ 32 ≡ 13
+      → argument registers 1 ≡ 1
+      → kernel.service_at registers ≡ some (sets_up (range 0 0))
+  pub ignored_back : (before after : Registers) (result : ℤ)
+      → before.pc ≡ address_of ignore_symbol
+      → kernel.Resumes before result after
+      → (after.pc ≡ before.x 30 % 2 ^ 64)
+        × (after.sp ≡ before.sp)
+        × ((number : ℕ) → is_kept number ≡ true → after.x number ≡ before.x number)
+  -- The other two that come back do so as C's convention says, with anything in X0. `signal` isn't among them.
+  pub comes_back : (before after : Registers) (symbol : Name) (service : Service) (result : ℤ)
+      → (symbol ≡ limits_symbol) ⊎ (symbol ≡ count_symbol)
+      → before.pc ≡ address_of symbol
+      → kernel.service_at before ≡ some service
+      → kernel.Resumes before result after
+      → Returns service before result after

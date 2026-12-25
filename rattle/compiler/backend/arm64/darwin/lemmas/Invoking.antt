@@ -1,0 +1,163 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start calls `main` with the encoder's `CALL`, near or by a stub, and what it pushes is where `main` returns.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+from Rattle.arm64_darwin.specs.Lemmas.Following use followed
+from Rattle.arm64_darwin.specs.Lemmas.Measuring use within, within_is, within_not
+from Rattle.arm64_processor.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
+from Rattle.assembler.specs.Assembler use
+    Fragment, Placement, RefersToAddress, from_far, from_near, ◌▹◌
+from Rattle.assembler.specs.Follows use AllPass, HasCode, Runs, arrives, core_of
+from Rattle.assembler.specs.Lemmas.Running use set_register-own, starts_low
+from Rattle.assembler.specs.Loaded use IsUserAddress
+from Rattle.assembler.specs.Machine use Core, push, set_register, stored
+from Rattle.assembler.types use Call, R14, R15, Rax, Rsp
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
+from Rattle.runtime_theory.specs.Lemmas.Jumping use call_acts
+from Rattle.runtime_theory.specs.Lemmas.Runs use
+    Performs, Site, Task, goes_on, loads_far, stops
+use Rattle.runtime_theory.specs.Lemmas.Runs
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Bool use leb, ltb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The call, on the small machine: it goes to `target` with the address after it pushed, and rax is whatever.
+calls :
+    (task : Task) {target from to : ℕ} {s : Core}
+    → RefersToAddress Call target task.site.at from to
+    → IsUserAddress target
+    → 8 ≤ s.register Rsp
+    → AllPass task.writable (range (s.register Rsp - 8) 8)
+    → ((junk : ℕ)
+        → Runs.Runs task.site.image task.readable task.writable task.Then target
+            (push to (set_register Rax junk s)))
+    → Runs.Runs task.site.image task.readable task.writable task.Then from s
+calls task {target} {from} {to} {s} (from_near (offset, code, lands)) is_low has_room may next =
+    let acts = call_acts (offset, code, lands) in
+    goes_on task.site.has_code acts.code
+      (acts.can s (subst⁻¹ IsUserAddress lands is_low, has_room))
+      (rw (acts.touches s) may)
+      λ result.
+        rw (acts.goes s, acts.does result s, lands)
+          (subst (λ (first : Core).
+              Runs.Runs task.site.image task.readable task.writable task.Then target
+                (push to first))
+            (set_register-own Rax s) (next (s.register Rax)))
+calls task {target} {from} {to} {s} (from_far far) is_low has_room may next =
+    let stub_low : IsUserAddress far.stub = starts_low far.goes_on.first in
+    let through : (junk : ℕ)
+          → Runs.Runs task.site.image task.readable task.writable task.Then far.stub
+              (push to (set_register Rax junk s)) =
+      λ junk.
+        loads_far task far.goes_on.first
+          (goes_on task.site.has_code far.goes_on.rest is_low tt λ _.
+            subst (λ (state : Core).
+                Runs.Runs task.site.image task.readable task.writable task.Then
+                  (state.register Rax) state)
+              (same junk) (next target)) in
+    let acts = call_acts far.leaves in
+    goes_on task.site.has_code acts.code
+      (acts.can s (subst⁻¹ IsUserAddress far.leaves.2 stub_low, has_room))
+      (rw (acts.touches s) may)
+      λ result.
+        rw (acts.goes s, acts.does result s, far.leaves.2)
+          (subst (λ (first : Core).
+              Runs.Runs task.site.image task.readable task.writable task.Then far.stub
+                (push to first))
+            (set_register-own Rax s) (through (s.register Rax)))
+    where
+      same : (junk : ℕ)
+          → push to (set_register Rax target s)
+            ≡ set_register Rax target (push to (set_register Rax junk s))
+      same junk =
+          ap (λ all. record (push to s) { register = all }) (fun_ext λ other. grind_qf)
+
+-- ## On the processor
+
+mod _ (image : Image) (at : Placement) (has_code : HasCode image at.image)
+    (image_bytes : (address n : ℕ) → image.bytes address ≡ some n → n < 256)
+    (main back floor size sp : ℕ) (ram : ℕ → ℕ)
+    (is_low : floor < 2 ^ 47) (main_is_low : IsUserAddress main) (has_room : 8 ≤ floor)
+    (image_outside : (address n : ℕ) → image.bytes address ≡ some n
+      → (address < floor - 8) ⊎ (floor ≤ address))
+    (are_bytes : AreBytes ram)
+    (has_image : (address n : ℕ) → image.bytes address ≡ some n → ram address ≡ n) where
+  -- From the call of `main`, with what `maps_stack` left in x4, x14 and x15, to `main`'s entry. Only the eight bytes
+  -- below the stack's end are written, with where `main` returns.
+  pub reaches_main :
+      {readable writable : (address : ℕ) → Bool} {first : Cpu Registers}
+      → RefersToAddress Call main at first.registers.pc back
+      → ((address n : ℕ) → image.bytes address ≡ some n → readable address ≡ true)
+      → ((address : ℕ) → within (floor - 8) floor address ≡ true → writable address ≡ true)
+      → first.bytes ≡ ram
+      → first.registers.sp ≡ sp
+      → (first.registers.x 4 % 2 ^ 64 ≡ floor)
+        × (first.registers.x 14 % 2 ^ 64 ≡ 0)
+        × (first.registers.x 15 % 2 ^ 64 ≡ floor - size + 4112)
+      → Runs arm64_chip image (plain readable writable)
+          (Knows main sp [ (4, floor - 8), (14, 0), (15, floor - size + 4112) ]
+            (stored 8 (floor - 8) back ram))
+          first
+  reaches_main {readable} {writable} {first = record { registers = registers; bytes = bytes }}
+        code image_is_read may_write same at_sp has =
+      let s : Core = record (core_of arm64_chip
+          (record { registers = registers; bytes = bytes })) { bytes = ram } in
+      let small : ℕ → Bool = within (floor - 8) floor in
+      let Goal : Cpu Registers → Type 0 =
+        Knows main sp [ (4, floor - 8), (14, 0), (15, floor - size + 4112) ]
+          (stored 8 (floor - 8) back ram) in
+      let task : Task = record {
+        site = record { image = image; at = at; has_code = has_code };
+        readable = readable;
+        writable = small;
+        Then = λ pc last.
+          (pc ≡ main) × (last.bytes ≡ stored 8 (floor - 8) back ram)
+          × (last.register Rsp ≡ floor - 8) × (last.register R14 ≡ 0)
+          × (last.register R15 ≡ floor - size + 4112);
+      } in
+      let run : Runs.Runs image readable small task.Then registers.pc s =
+        calls task code main_is_low (rw (has.0) has_room)
+          (record {
+            each = λ address above below.
+                within_is (floor - 8) floor address (omega only (has.0, above))
+                  (omega only (has.0, has_room, below));
+            is_low = omega only (has.0, has_room, is_low);
+          })
+          λ junk.
+            stops (refl, rw (has.0) refl, rw (has.0) refl, has.1, has.2) in
+      let fixed : (address n : ℕ) → image.bytes address ≡ some n → small address ≡ false =
+        λ address n found.
+          within_not (floor - 8) floor address (image_outside address n found) in
+      subst⁻¹
+        (λ (memory : ℕ → ℕ). Runs arm64_chip image (plain readable writable) Goal
+            (record { registers = registers; bytes = memory }))
+        same
+        (followed image readable small image_bytes image_is_read fixed Goal writable may_write run
+          (record {
+            is_at = refl;
+            register = refl;
+            xmm = refl;
+            wide = refl;
+            flags = arm64_follows.has_unknown_flags registers;
+          })
+          are_bytes has_image
+          λ end last there done shown stays _.
+            arrives (record {
+              at = shown.is_at ∙ done.0;
+              has_sp = stays ∙ at_sp;
+              has =
+                  (ap (λ f. f Rsp) shown.register ∙ done.2,
+                    (ap (λ f. f R14) shown.register ∙ done.3,
+                      (ap (λ f. f R15) shown.register ∙ done.4, tt)));
+              has_ram = done.1;
+            }))
+

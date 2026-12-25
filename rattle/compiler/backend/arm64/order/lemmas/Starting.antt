@@ -8,6 +8,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Code, History, SameBelow, begins, gave_below, gives_here, giving, memory_after, or_else, run, slot_here, slot_there, step
+from Rattle.arm64_order.specs.Lemmas.Weak use Laws
 from native.Decide use ℕ_discrete
 from std.Bool use Bool, cond, false, false≢true, true
 from std.Logic use inl, inr, ◌⊎◌
@@ -31,6 +32,17 @@ opened_same gate one other (suc n) same =
     let before = opened_same gate one other n (λ j a low. same j a (omega only (low))) in
     let here : one n gate ≡ other n gate = same n gate (omega) in
     rw (before, here) refl
+
+pub opened_first : (gate : ℕ) (h : History) (limit : ℕ) → ¬ (h 0 gate ≡ 0) → opened gate h (suc limit) ≡ some 0
+unfolding opened
+opened_first gate h zero seen = go (ℕ_discrete (h 0 gate) 0) refl
+  where
+    go : (d : Dec (h 0 gate ≡ 0)) → ℕ_discrete (h 0 gate) 0 ≡ d → opened gate h 1 ≡ some 0
+    go (yes is) _ = absurd (seen is)
+    go (no _) is = rw is refl
+opened_first gate h (suc n) seen =
+    let before : opened gate h (suc n) ≡ some 0 = opened_first gate h n seen in
+    rw before refl
 
 abbrev is_nothing : Option ℕ → Type 0
 is_nothing o = elim o [ | none ↦ Unit | some _ ↦ ⊥ ]
@@ -69,10 +81,13 @@ pub data Lag : Type 0 where
 abbrev is_waiting : Lag → Type 0
 is_waiting it = elim it [ | at_gate _ ↦ Unit | runs _ ↦ ⊥ ]
 
+abbrev gate_in : Lag → ℕ
+gate_in it = elim it [ | at_gate gate ↦ gate | runs _ ↦ 0 ]
+
 abbrev skipped_in : Lag → ℕ
 skipped_in it = elim it [ | at_gate _ ↦ 0 | runs skipped ↦ skipped ]
 
-pub behind : (skipped : ℕ) → History → History
+unfoldable pub behind : (skipped : ℕ) → History → History
 behind skipped h j a = h (skipped + j) a
 
 pub is_gate : (gate address : ℕ) → Bool
@@ -95,6 +110,122 @@ mod _ (gates : (thread : ℕ) → Option ℕ) where
       go none = refl
       go (some gate) = rw (opened_same gate one other j same) refl
 
+  -- A thread that waits, waits at its own gate.
+  -- Before its first turn a thread with a gate is at it, and once that turn found the gate open it runs one turn behind.
+  pub lag_first : (t : ℕ) (h : History) (gate : ℕ) → gates t ≡ some gate → lag t 0 h ≡ at_gate gate
+  unfolding lag opened
+  lag_first t h gate has = rw has refl
+
+  pub lag_past : (t j : ℕ) (h : History) (gate : ℕ) → gates t ≡ some gate → ¬ (h 0 gate ≡ 0) → lag t (suc j) h ≡ runs 1
+  unfolding lag
+  lag_past t j h gate has seen = rw (has, opened_first gate h j seen) refl
+
+  pub lag_waits : (t j : ℕ) (h : History) (gate : ℕ) → lag t j h ≡ at_gate gate → gates t ≡ some gate
+  unfolding lag
+  lag_waits t j h gate is = go (gates t) refl
+    where
+      go : (it : Option ℕ) → gates t ≡ it → gates t ≡ some gate
+      go none has =
+          let zero_is : lag t j h ≡ runs 0 = rw has refl in
+          absurd (subst is_waiting (sym is ∙ zero_is) tt)
+      go (some other) has = found (opened other h j) refl
+        where
+          found : (o : Option ℕ) → opened other h j ≡ o → gates t ≡ some gate
+          found none before =
+              let still : lag t j h ≡ at_gate other = rw (has, before) refl in
+              has ∙ ap some (ap gate_in (sym still ∙ is))
+          found (some k) before =
+              let after : lag t j h ≡ runs (suc k) = rw (has, before) refl in
+              absurd (subst is_waiting (sym is ∙ after) tt)
+
+  -- What a thread's lag was, once it runs, it stays.
+  pub still_runs : (t j k : ℕ) (h : History) → lag t j h ≡ runs k → lag t (suc j) h ≡ runs k
+  unfolding lag opened
+  still_runs t j k h is = go (gates t) refl
+    where
+      as_of : (it : Option ℕ) → (slot : ℕ) → Lag
+      as_of it slot = elim it [
+        | none ↦ runs 0
+        | some gate ↦ elim (opened gate h slot) [ | none ↦ at_gate gate | some n ↦ runs (suc n) ]
+      ]
+
+      lag_is : (slot : ℕ) → lag t slot h ≡ as_of (gates t) slot
+      lag_is slot = refl
+
+      go : (it : Option ℕ) → gates t ≡ it → lag t (suc j) h ≡ runs k
+      go none has =
+          let one : lag t (suc j) h ≡ runs 0 = lag_is (suc j) ∙ ap (λ it. as_of it (suc j)) has in
+          let two : lag t j h ≡ runs 0 = lag_is j ∙ ap (λ it. as_of it j) has in
+          one ∙ sym two ∙ is
+      go (some g) has = found (opened g h j) refl
+        where
+          now : (slot : ℕ) (o : Option ℕ) → opened g h slot ≡ o
+              → lag t slot h ≡ elim o [ | none ↦ at_gate g | some n ↦ runs (suc n) ]
+          now slot o seen =
+              lag_is slot ∙ ap (λ it. as_of it slot) has
+              ∙ ap (λ o. elim o [ | none ↦ at_gate g | some n ↦ runs (suc n) ]) seen
+
+          found : (o : Option ℕ) → opened g h j ≡ o → lag t (suc j) h ≡ runs k
+          found none before = absurd (subst is_waiting (sym (now j none before) ∙ is) tt)
+          found (some m) before =
+              let next : opened g h (suc j) ≡ some m = rw before refl in
+              now (suc j) (some m) next ∙ sym (now j (some m) before) ∙ is
+
+  -- A thread at its gate stays there, if it finds 0 in it, and runs from the next turn on if it finds another byte.
+  pub after_wait : (t j gate : ℕ) (h : History) → lag t j h ≡ at_gate gate
+      → ((h j gate ≡ 0) × (lag t (suc j) h ≡ at_gate gate)) ⊎ ((¬ (h j gate ≡ 0)) × (lag t (suc j) h ≡ runs (suc j)))
+  unfolding lag opened
+  after_wait t j g h is = go (ℕ_discrete (h j g) 0) refl
+    where
+      has : gates t ≡ some g
+      has = lag_waits t j h g is
+
+      as_of : (it : Option ℕ) → (slot : ℕ) → Lag
+      as_of it slot = elim it [
+        | none ↦ runs 0
+        | some gate ↦ elim (opened gate h slot) [ | none ↦ at_gate gate | some n ↦ runs (suc n) ]
+      ]
+
+      lag_is : (slot : ℕ) → lag t slot h ≡ as_of (gates t) slot
+      lag_is slot = refl
+
+      now : (slot : ℕ) (o : Option ℕ) → opened g h slot ≡ o
+          → lag t slot h ≡ elim o [ | none ↦ at_gate g | some n ↦ runs (suc n) ]
+      now slot o seen =
+          lag_is slot ∙ ap (λ it. as_of it slot) has
+          ∙ ap (λ o. elim o [ | none ↦ at_gate g | some n ↦ runs (suc n) ]) seen
+
+      shut : opened g h j ≡ none
+      shut = found (opened g h j) refl
+        where
+          found : (o : Option ℕ) → opened g h j ≡ o → opened g h j ≡ none
+          found none before = before
+          found (some m) before =
+              absurd (subst is_waiting (sym is ∙ now j (some m) before) tt)
+
+      go : (d : Dec (h j g ≡ 0)) → ℕ_discrete (h j g) 0 ≡ d
+          → ((h j g ≡ 0) × (lag t (suc j) h ≡ at_gate g)) ⊎ ((¬ (h j g ≡ 0)) × (lag t (suc j) h ≡ runs (suc j)))
+      go (yes zero_there) dec =
+          let next : opened g h (suc j) ≡ none = rw (shut, dec) refl in
+          inl (zero_there, now (suc j) none next)
+      go (no other) dec =
+          let next : opened g h (suc j) ≡ some j = rw (shut, dec) refl in
+          inr (other, now (suc j) (some j) next)
+
+  -- A thread with a gate that is past it has found it open at an earlier turn.
+  pub lag_opened : (t j : ℕ) (h : History) (gate skipped : ℕ) → gates t ≡ some gate → lag t j h ≡ runs skipped
+      → (k : ℕ) × (opened gate h j ≡ some k) × (skipped ≡ suc k)
+  unfolding lag
+  lag_opened t j h gate skipped has is = go (opened gate h j) refl
+    where
+      go : (o : Option ℕ) → opened gate h j ≡ o → (k : ℕ) × (opened gate h j ≡ some k) × (skipped ≡ suc k)
+      go none before =
+          let still : lag t j h ≡ at_gate gate = rw (has, before) refl in
+          absurd (subst is_waiting (sym still ∙ is) tt)
+      go (some k) before =
+          let after : lag t j h ≡ runs (suc k) = rw (has, before) refl in
+          (k, before, ap skipped_in (sym is ∙ after))
+
   pub lag_low : (t j : ℕ) (h : History) (skipped : ℕ) → lag t j h ≡ runs skipped → skipped ≤ j
   unfolding lag
   lag_low t j h skipped is = go (gates t) refl
@@ -114,6 +245,14 @@ mod _ (gates : (thread : ℕ) → Option ℕ) where
               let after : lag t j h ≡ runs (suc k) = rw (has, before) refl in
               let same : suc k ≡ skipped = ap skipped_in (sym after ∙ is) in
               omega only (same, opened_low gate h j k before)
+
+pub is_gate_self : (gate : ℕ) → is_gate gate gate ≡ true
+unfolding is_gate
+is_gate_self gate = go (ℕ_discrete gate gate) refl
+  where
+    go : (d : Dec (gate ≡ gate)) → ℕ_discrete gate gate ≡ d → is_gate gate gate ≡ true
+    go (yes _) is = rw is refl
+    go (no wrong) _ = absurd (wrong refl)
 
 -- `is_gate` says yes of one address alone, the gate itself.
 pub is_gate_means : (gate address : ℕ) → is_gate gate address ≡ true → gate ≡ address
@@ -262,7 +401,7 @@ mod _ (gates : (thread : ℕ) → Option ℕ) (code : Code) where
       go (runs k) = code.shape t (j - k) (behind k now)
 
   -- The code of a run whose threads with a gate wait at it first.
-  pub awaiting : Code
+  unfoldable pub awaiting : Code
   awaiting = record {
     reads = reads;
     is_atomic = is_atomic;
@@ -439,7 +578,7 @@ mod _ (opens : (thread slot : ℕ) → History → Option ℕ) (code : Code)
       go none = code.shape t j now
       go (some _) = inl (λ _. refl)
 
-  pub opening : Code
+  unfoldable pub opening : Code
   opening = record {
     reads = open_reads;
     is_atomic = open_atomic;
@@ -567,3 +706,66 @@ mod _ (opens : (thread slot : ℕ) → History → Option ℕ) (code : Code)
               not_stored u (s.slot u) (after.gave u) in
             memory_after (awaiting gates opening) first_memory u s gate
               ∙ ap (λ put. or_else put (s.memory gate)) none_there ∙ kept (s.memory gate) ∙ before
+
+-- ## Its bytes are below a limit that has the code's and the gates
+
+mod _ (gates : (thread : ℕ) → Option ℕ) (opens : (thread slot : ℕ) → History → Option ℕ) (code : Code)
+    (same_opens : (t j : ℕ) (one other : History) → SameBelow one other j → opens t j one ≡ opens t j other)
+    (below limit : ℕ) (laws : Laws code below) (under : below ≤ limit)
+    (gate_low : (t gate : ℕ) → gates t ≡ some gate → gate < limit)
+    (opens_low : (t j gate : ℕ) (h : History) → opens t j h ≡ some gate → gate < limit) where
+  abbrev the_code : Code
+  the_code = awaiting gates (opening opens code same_opens)
+
+  at_the_gate : (t j a : ℕ) (h : History) (gate : ℕ) → lag gates t j h ≡ at_gate gate → is_gate gate a ≡ true → a < limit
+  at_the_gate t j a h gate is hit =
+      let same : gate ≡ a = is_gate_means gate a hit in
+      let low : gate < limit = gate_low t gate (lag_waits gates t j h gate is) in
+      omega only (same, low)
+
+  opened_there : (t j a gate : ℕ) (h : History) → opens t j h ≡ some gate → is_gate gate a ≡ true → a < limit
+  opened_there t j a gate h says hit =
+      let same : gate ≡ a = is_gate_means gate a hit in
+      let low : gate < limit = opens_low t j gate h says in
+      omega only (same, low)
+
+  covers_low_of : (t j a : ℕ) (h : History) → covers gates (opening opens code same_opens) t j h a ≡ true → a < limit
+  unfolding opening
+  covers_low_of t j a h = go (lag gates t j h) refl
+    where
+      go : (it : Lag) → lag gates t j h ≡ it
+          → elim it [ | at_gate gate ↦ is_gate gate a | runs k ↦ open_covers opens code same_opens t (j - k) (behind k h) a ] ≡ true
+          → a < limit
+      go (at_gate gate) is hit = at_the_gate t j a h gate is hit
+      go (runs k) _ covered = by_opening (opens t (j - k) (behind k h)) refl covered
+        where
+          by_opening : (o : Option ℕ) → opens t (j - k) (behind k h) ≡ o
+              → either opens code same_opens o (λ gate. is_gate gate a) (code.covers t (j - k) (behind k h) a) ≡ true → a < limit
+          by_opening none _ it =
+              let low : a < below = laws.covers_low t (j - k) a (behind k h) it in
+              omega only (low, under)
+          by_opening (some gate) says hit = opened_there t (j - k) a gate (behind k h) says hit
+
+  pub awaiting_laws : Laws the_code limit
+  unfolding awaiting opening
+  awaiting_laws = record {
+    reads_low = λ t j a h it. covers_low_of t j a h (the_code.reads_covered t j a h it);
+    covers_low = λ t j a h it. covers_low_of t j a h it;
+    writes_low = λ t j a n h it. covers_low_of t j a h (the_code.writes_covered t j a n h it);
+    loads_only = λ t j a h it. only_nothing t j a h it;
+  }
+    where
+      only_nothing : (t j a : ℕ) (h : History) → only_loads gates (opening opens code same_opens) t j h ≡ true
+          → writes gates (opening opens code same_opens) t j h a ≡ none
+      only_nothing t j a h = go (lag gates t j h)
+        where
+          go : (it : Lag) → elim it [ | at_gate _ ↦ true | runs k ↦ open_only opens code same_opens t (j - k) (behind k h) ] ≡ true
+              → elim it [ | at_gate _ ↦ none | runs k ↦ open_writes opens code same_opens t (j - k) (behind k h) a ] ≡ none
+          go (at_gate _) = λ _. refl
+          go (runs k) = by_opening (opens t (j - k) (behind k h))
+            where
+              by_opening : (o : Option ℕ)
+                  → either opens code same_opens o (λ _. false) (code.only_loads t (j - k) (behind k h)) ≡ true
+                  → either opens code same_opens o (λ gate. one_at opens code same_opens gate a) (code.writes t (j - k) (behind k h) a) ≡ none
+              by_opening none it = laws.loads_only t (j - k) a (behind k h) it
+              by_opening (some _) wrong = absurd (false≢true wrong)

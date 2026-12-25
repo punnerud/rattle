@@ -16,9 +16,9 @@ use Arm64.Richer
 use Arm64.RicherRuns
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Graph use
-    Graph, IsAllowed, IsFormed, Kind, Loads, Stores, fence, initial, load_fence, plain_load, plain_store, release_store, swap_load, swap_store, up_to
+    acquire_load, Graph, IsAllowed, IsFormed, Kind, Loads, Stores, fence, initial, load_fence, plain_load, plain_store, release_store, swap_load, swap_store, up_to
 from Rattle.arm64_order.specs.Lemmas.Example use
-    all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test, none_between_test,
+    one_access_test, all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test, none_between_test,
     none_missed_test, none_reversed_test, once_test, one_more, paired_test, rises_test, same, sources_test, test, with_load_test
 from Rattle.arm64_order.specs.Lemmas.Feels use Feels, address_in, blank, by_register, place_of_q, place_of_x, size_in
 from Rattle.arm64_order.specs.Lemmas.Needed use NeedsIt, in_order as earlier, needs_later, ran, reaches_later
@@ -44,7 +44,7 @@ from native.Bool use eqb, ltb
 from native.Decide use dec_le, dec_lt, ℕ_discrete
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some, some-injective
+from std.Option use none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## The program
@@ -233,7 +233,7 @@ in_order x = cond (ltb x 18) 0 (suc (graph.slot x))
 pub is_a_run : IsFormed graph × IsAllowed graph
 unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores_test loads_test
     accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
-    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test test
+    dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test one_access_test test
 is_a_run = (formed _ 37 refl in_order refl, allowed _ 37 refl in_order refl)
 
 -- ## It is a run of the model
@@ -504,8 +504,51 @@ last_event f low it = go (ltb f 18) refl (ltb f 34) refl (eqb f 34) refl (eqb f 
     go false one false two false three true at_35 = none_of f plain_store (rw (one, two, three, at_35) refl) is_one refl
     go false _ false two false three false past = grind_qf only (two, three, past, low)
 
-pub has_events : HasEvents (arm64 word_at) start parts graph the_run (λ _. 7)
+-- Every load of the graph is a step's: CASALB's is event 34, and LDP's are those from 18 to 33.
+abbrev LoadFrom : (x : ℕ) → Type 0
+LoadFrom x =
+    (t : ℕ) × (n : ℕ) × (a : ℕ) × Ran t n × (does_load (here t n) ≡ true) × (in_all 64 (here t n) a ≡ true)
+      × (load_of n a ≡ x)
+
+load_from : (x : ℕ) → Loads graph x → LoadFrom x
+unfolding decode decode_more Richer.decode_richer state_of
+load_from x it = go (ltb x 18) refl (ltb x 34) refl (eqb x 34) refl (eqb x 35) refl
+  where
+    swapped : x ≡ 34 → LoadFrom x
+    swapped is = (0, 0, 16, (refl, omega), ap does_load swaps_here, ap (λ d. in_all 64 d 16) swaps_here, sym is)
+
+    paired : (a : ℕ) → x ≡ 18 + a → a < 16 → LoadFrom x
+    paired a is low =
+        let touched : in_all 64 (loads false 0 16) a ≡ true = grind only low in
+        (0, 2, a, (refl, omega), ap does_load loads_here, ap (λ d. in_all 64 d a) loads_here ∙ touched, sym is)
+
+    no_load : (k : Kind) → graph.kind x ≡ k → (k ≡ plain_load → ⊥) → (k ≡ acquire_load → ⊥) → (k ≡ swap_load → ⊥) → LoadFrom x
+    no_load k is not_plain not_acquire not_swap = absurd (elim it.1 [
+      | inl plain ↦ not_plain (sym is ∙ plain)
+      | inr (inl acquire) ↦ not_acquire (sym is ∙ acquire)
+      | inr (inr swap) ↦ not_swap (sym is ∙ swap)
+    ])
+
+    go : (a : Bool) → ltb x 18 ≡ a → (b : Bool) → ltb x 34 ≡ b → (c : Bool) → eqb x 34 ≡ c → (d : Bool) → eqb x 35 ≡ d → LoadFrom x
+    go true one _ _ _ _ _ _ =
+        no_load initial (rw one refl) (λ wrong. grind only wrong) (λ wrong. grind only wrong) (λ wrong. grind only wrong)
+    go false one true two _ _ _ _ =
+        let above : 18 ≤ x = grind_qf only one in
+        let below : x < 34 = grind_qf only two in
+        paired (x - 18) (omega only above) (omega only (above, below))
+    go false _ false _ true three _ _ = swapped (grind_qf only three)
+    go false one false two false three true four =
+        no_load plain_store (rw (one, two, three, four) refl) (λ wrong. grind only wrong) (λ wrong. grind only wrong)
+          (λ wrong. grind only wrong)
+    go false one false two false three false four =
+        no_load load_fence (rw (one, two, three, four) refl) (λ wrong. grind only wrong) (λ wrong. grind only wrong)
+          (λ wrong. grind only wrong)
+
+pub has_events : HasEvents (arm64 word_at) start parts graph the_run (λ _. 7) (λ _. none)
 has_events = record {
+  loads_belong = λ x loads. load_from x loads;
+  starts_it = λ _ _ _ _ wrong. grind only wrong;
+  started_from = λ _ late. absurd (omega only late);
   loads_it = λ t n a ran.
       at_zero (λ t. does_load (here t n) ≡ true → in_all 64 (here t n) a ≡ true
           → Loads graph (load_of n a) × (graph.kind (load_of n a) ≡ load_kind (here t n))

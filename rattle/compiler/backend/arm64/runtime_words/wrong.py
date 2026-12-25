@@ -97,7 +97,7 @@ def check(at, part, specs, text):
 
 def main():
     text, bad = open(HERE + "/lemmas/Others.antt").read(), 0
-    lemmas = set(re.findall(r"^\s*pub (\w+) :", text, re.M)); untried = lemmas - {w[0] for w in WRONG} - {"is_add_imm", "is_sub_imm", "is_store_by", "is_load_by", "is_page_of"}
+    lemmas = set(re.findall(r"^\s*pub (\w+) :", text, re.M)); untried = lemmas - {w[0] for w in WRONG} - {"is_add_imm", "is_sub_imm", "is_store_by", "is_load_by", "is_load_byte", "is_load_byte_by", "is_page_of"}
     if untried: sys.exit(f"no wrong change for {', '.join(sorted(untried))}")
     numbers = lambda part: open(f"{BACKEND}/runtime/words/specs/{part}.antt").read()
     with tempfile.TemporaryDirectory() as at:

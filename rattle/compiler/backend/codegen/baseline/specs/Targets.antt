@@ -14,20 +14,23 @@
 
 from Prim.Native.Nat use ℕ, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use
-    Binds, Fragment, Given, Is, Nothing, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
+from Rattle.assembler.specs.Assembler use
+    Binds, Fragment, Given, Is, Label, Nothing, RefersToLabel, RefersToSymbol, When, WithLabel, ◌▹◌
 from Rattle.assembler.specs.Instructions use
-    Adc, Add, Address, Alu, Below, Bits16, Bits32, Bits64, Bits8, Cmp, Div, Jump, JumpIf, Lea,
-    Locked, LockedOp, Mem, Mov, NotEqual, Or, Rax, Rbp, Rcx, Rdi, Rdx, Reg, Register, Ret, Rsi, Rsp,
-    Store, Sub, Width
+    Above, Adc, Add, Address, Alu, Below, Bits16, Bits32, Bits64, Bits8, Cmp, Div, Imm, Jump, JumpIf,
+    Lea, Load, LoadWide, Locked, LockedOp, Mem, Mov, NotEqual, Or, Rax, Rbp, Rcx, Rdi, Rdx, Reg,
+    Register, Ret, Rsi, Rsp, Store, StoreWide, Sub, Width
 from Rattle.assembler.specs.Targets use
     Pair, close_frame, fence, load_acquire, open_frame, store_release, writes_a64
 from Rattle.object.types use symbol-Symbol as Symbol
-from Rattle.x64_refinement.specs.Internal.Codegen use CheckStack, LowerStack, StoreWord, small
+from Rattle.x64_refinement.specs.Internal.Codegen use
+    CheckStack, JumpWhen, LowerStack, StoreWord, small
 from Rattle.x64_refinement.specs.Internal.Frame use above, below, tables_home
 from Rattle.x64_refinement.specs.Internal.Memory.Routines use
-    Align, CompareRoutine, DifferingBytes, IfBlockFits, OnceEqual, OrderWords, PassBlock, PassMany,
-    Way, WhileEqual
+    Advance, Align, CompareRoutine, CopyRoutine, DifferingBytes, FewBytes, IfBlockFits, OnceEqual,
+    OrderWords, PassBlock, PassMany, Step, Way, WhileEqual, WhileFits, down, narrow, up, wide
 from Rattle.x64_refinement.specs.Internal.Startup use StartAll, StartupCode
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌+ℤ◌
 from RattleLanguage.Syntax use FunctionId
 from std.Bool use cond, false, not
 from std.List use List
@@ -65,6 +68,65 @@ StartupCodeOn main items = cond writes_a64 (StartupCodeA64 main items) (StartupC
 -- `memory/routines.rt`'s `align`: no narrow steps on A64.
 abbrev pub AlignOn : Way → Fragment
 AlignOn way = cond writes_a64 Nothing (Align way)
+
+-- `copy_routine_a64` and what it calls.
+abbrev pub IfClose : Label → Fragment
+IfClose to = JumpWhen Rax Above (Imm (negsuc 31)) to
+
+abbrev pub ToEnds : Fragment
+ToEnds = Is (Alu Add Rsi (Reg Rdx)) ▹ Is (Alu Add Rdi (Reg Rdx))
+
+abbrev pub LastPiece : Fragment
+LastPiece = ToEnds ▹ Is (LoadWide (below Rsi 32)) ▹ Is (StoreWide (below Rdi 32)) ▹ Is Ret
+
+abbrev pub TwoWords : ℤ → Fragment
+TwoWords ahead =
+    Is (Load Rax Bits64 (record { base = Rsi; offset = ahead }))
+    ▹ Is (Load Rcx Bits64 (record { base = Rsi; offset = ahead +ℤ pos 8 }))
+    ▹ Is (Store Bits64 (record { base = Rdi; offset = ahead }) Rax)
+    ▹ Is (Store Bits64 (record { base = Rdi; offset = ahead +ℤ pos 8 }) Rcx)
+
+abbrev pub HalfPiece : Way → Fragment
+HalfPiece way = WithLabel λ less.
+    JumpWhen Rdx Below (small 16) less
+    ▹ Step way (narrow Bits64) 0
+    ▹ Step way (narrow Bits64) 8
+    ▹ Advance way 16
+    ▹ Binds less
+
+abbrev pub CopyRoutineA64 : Fragment
+CopyRoutineA64 = WithLabel λ start. WithLabel λ downward. WithLabel λ medium. WithLabel λ close.
+    Binds start
+    ▹ FewBytes
+    ▹ Is (Mov Rax (Reg Rdi))
+    ▹ Is (Alu Sub Rax (Reg Rsi))
+    ▹ JumpWhen Rax Below (Reg Rdx) downward
+    ▹ JumpWhen Rdx Below (small 32) medium
+    ▹ WhileFits up wide 4
+    ▹ WhileFits up wide 1
+    ▹ IfClose close
+    ▹ LastPiece
+    ▹ Binds medium
+    ▹ IfClose close
+    ▹ TwoWords (pos 0)
+    ▹ ToEnds
+    ▹ TwoWords (negsuc 15)
+    ▹ Is Ret
+    ▹ Binds close
+    ▹ HalfPiece up
+    ▹ RefersToLabel Jump start
+    ▹ Binds downward
+    ▹ ToEnds
+    ▹ WhileFits down wide 4
+    ▹ WhileFits down wide 1
+    ▹ HalfPiece down
+    ▹ Is (Alu Sub Rdi (Reg Rdx))
+    ▹ Is (Alu Sub Rsi (Reg Rdx))
+    ▹ RefersToLabel Jump start
+
+-- `copy_routine`, for the linked target.
+abbrev pub CopyRoutineOn : Fragment
+CopyRoutineOn = cond writes_a64 CopyRoutineA64 CopyRoutine
 
 -- `compare_routine`: no `pass_many` on A64, which would emulate `EqualWide` and `SignsWide`.
 abbrev pub CompareRoutineOn : Fragment
@@ -149,6 +211,9 @@ divide_wide_x86 _ = refl
 
 pub align_x86 : (way : Way) → AlignOn way ≡ Align way
 align_x86 _ = refl
+
+pub copy_routine_x86 : CopyRoutineOn ≡ CopyRoutine
+copy_routine_x86 = refl
 
 pub compare_routine_x86 : CompareRoutineOn ≡ CompareRoutine
 compare_routine_x86 = refl
