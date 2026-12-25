@@ -507,7 +507,7 @@ def steps_of(job):
     ground = list(dict.fromkeys(d for c in prove.THEOREMS for d in [*prove.below(c), c]))
     if job.endswith("-ground"):
         import layers
-        return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")]
+        return [f"{side} modules left out are the recorded ones"] + [f"{side} {l} logic" for l in layers.LAYERS] + [f"{side} {c} {s}" for c in ground for s in ("interface", "codegen-interface", "contracts")] + (own_checks.mac_steps() if job == "arm64-ground" else [])
     if re.search(r"-(theorems|all|tests|shared)-", job): return [f"{side} {c} {s}" for c in group(prove, job) for s in ("theorem", "typing")]
     if "-wrong-" in job:
         controls = controls_of(prove)
@@ -1027,7 +1027,7 @@ def run(job, out):
     try:
         if job.startswith("arm64") and job != "arm64-model":
             prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
-        if job == "arm64-ground": ground(prove, prove.Proof, tree, result)
+        if job == "arm64-ground": ground(prove, prove.Proof, tree, result); own_checks.run_mac_tables(result)
         elif job.endswith("-recheck"): recheck(prove, result, job.split("-")[0])
         elif job.split("-")[0] in SCRIPTS: run_script(job, out, result)
         elif job == "arm64-model": model(prove, result)

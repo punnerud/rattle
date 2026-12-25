@@ -60,7 +60,9 @@ def stand_in(prove, seen, out):
         def at(path):
             text = text_of(path)
             for n in range(1, text.count("\n") + 2):
-                if its.named_at(text, n) == claim and not its.in_signature(text, n, claim): return f"error: the goal fails\n --> {os.path.relpath(path, tree)}:{n}:1"
+                # In a source file it counts a contract only by these words.
+                said = f"`{claim}` has goals that its tactic doesn't prove" if path.endswith(".rt") else "the goal fails"
+                if its.named_at(text, n) == claim and not its.in_signature(text, n, claim): return f"error: {said}\n --> {os.path.relpath(path, tree)}:{n}:1"
         changed = [os.path.normpath(f"{tree}/{file[5:] if file.startswith('over/') else prove.A + file}") for file in dict.fromkeys(f for f, *_ in edits)]
         # Else in another file of the same crate: its folders are src, specs, lemmas and proofs.
         crates = dict.fromkeys(re.sub(r"/(src|specs|lemmas|proofs)/.*", "", path) for path in changed)
@@ -197,6 +199,9 @@ def play(what, out):
                 sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
                 own = ci_proofs.own_checks  # it needs cargo and a real Mac
                 own.run_memory = lambda result: [result.step(name) for name in (own.NUMBERS, own.MEMORY)]
+            if what == "arm64-ground":  # the stand-in AnTT checks nothing
+                own = ci_proofs.own_checks
+                own.run_mac_tables = lambda result: [result.step(name) for name in own.mac_steps()]
             ci_proofs.run(what, out)
     lines = [l for l in said.getvalue().splitlines() if re.match(r"accepted: control|refused |the model agrees", l)]
     print(json.dumps([seen, lines]))

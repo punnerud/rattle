@@ -41,6 +41,24 @@ def steps(job):
     return ["original reference/check.sh", "original trusted_test", *(f"original lemmas_test on {it}" for it in ("x86-64", "arm64")), *(f"original library {it}" for it in libraries())]
 
 
+# The crates of macOS's table of functions. Nothing of the compiler mounts them, so no step of a proof reads them.
+MAC_TABLES = [f"logic/macos/{name}" for name in ("calls", "signatures", "system", "descriptors", "host")]
+MAC_SHAPES = "macOS's table: the signatures' shapes are those that the proofs give"
+
+
+def mac_steps(): return [*(f"macOS's table {folder}" for folder in MAC_TABLES), MAC_SHAPES]
+
+
+def run_mac_tables(result):
+    antt, threads = os.environ["ANTT"], os.environ.get("THREADS", "4")
+    for folder in MAC_TABLES:
+        name = f"macOS's table {folder}"
+        if more := axioms_of(f"{RATTLE}/{folder}") - AXIOMS:
+            print(f"{name}: a project file lists {', '.join(sorted(more))}"); result.step(name, "refused"); continue
+        run_antt(result, name, [antt, "check", "-j", threads, folder + "/src"], RATTLE, lambda text: re.search(r" \d+ declaration\(s\) admitted, 0 not\b", text))
+    run_antt(result, MAC_SHAPES, [sys.executable, "-B", RATTLE + "/logic/macos/generate.py", antt, "--check"], RATTLE)
+
+
 def projects(folder, found=None):
     """The project file of the library and of each that it mounts, all the way down, by its real path."""
     found = {} if found is None else found
