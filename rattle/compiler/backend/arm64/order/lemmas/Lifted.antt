@@ -9,7 +9,8 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, up_to
 from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, P, drawn_is_kept, drawn_weak, its_event
-from Rattle.arm64_order.specs.Lemmas.Followed use HasDependencies, follows_any, is_its_drawing, its_drawing, its_needs
+from Rattle.arm64_order.specs.Lemmas.Followed use HasDependencies, Keeps, follows_any, is_its_drawing, its_drawing, its_needs
+from Rattle.arm64_order.specs.Lemmas.Needed use it_reads
 from Rattle.arm64_order.specs.Lemmas.Gated use Starts
 from Rattle.arm64_order.specs.Lemmas.GatedAllowed use IsStarting
 from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun, call_is_quiet, call_of, call_starts, every_run_call_has_its_slot, is_starting, some_at, starts
@@ -1991,3 +1992,167 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
               let second : new_place t2 (K t2 (W t2 s2)) ≡ old_place t2 s2 = place_old t2 s2 bound_2 in
               omega only (up, first, second))
             v k two
+
+  -- ## By the program's order
+
+  -- Two slots of the steps' own keep the order that they had.
+  kept_order : (t i j : ℕ) → i < j → (t' : Both t i j)
+      → ((a b : ℕ) → a < parts.first t (suc (parts.number t a)) → r.ran t (parts.number t a)
+          → b < parts.first t (suc (parts.number t b)) → r.ran t (parts.number t b)
+          → i ≡ K t (W t a) → j ≡ K t (W t b) → a < b → before.place t a < before.place t b)
+      → new_place t i < new_place t j
+  kept_order t i j low (both a b bound_a ran_a bound_b ran_b i_is j_is) had =
+      let under : a < b = W_back t a b (K_back t (W t a) (W t b) (moved_order low i_is j_is)) in
+      let it = had a b bound_a ran_a bound_b ran_b i_is j_is under in
+      let up = places_up (before.place t a) (before.place t b) it in
+      let one : new_place t i ≡ old_place t a = ap (new_place t) i_is ∙ place_old t a bound_a in
+      let two : new_place t j ≡ old_place t b = ap (new_place t) j_is ∙ place_old t b bound_b in
+      omega only (up, one, two)
+    where
+      moved_order : i < j → i ≡ K t (W t a) → j ≡ K t (W t b) → K t (W t a) < K t (W t b)
+      moved_order it one two = omega only (it, one, two)
+
+  in_turn : (t i j : ℕ) → At t i → At t j → i < j
+      → ((a b : ℕ) → a < parts.first t (suc (parts.number t a)) → r.ran t (parts.number t a)
+          → b < parts.first t (suc (parts.number t b)) → r.ran t (parts.number t b)
+          → i ≡ K t (W t a) → j ≡ K t (W t b) → a < b → before.place t a < before.place t b)
+      → new_place t i < new_place t j
+  in_turn t i j one two low had = elim (order t i j one two low) [
+    | inl it ↦ it
+    | inr twice ↦ kept_order t i j low twice had
+  ]
+
+  -- What an old slot reads, writes and is, as it did before.
+  moved_reads : (t j a s : ℕ) → j ≡ K t (W t s) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → is_read t j a ≡ true → reads_byte before t s a ≡ true
+  moved_reads t j a s j_is bound_is ran reads =
+      sym (old_read t s bound_is ran a) ∙ ap (λ x. is_read t x a) (sym j_is) ∙ reads
+
+  moved_writes : (t j a s n : ℕ) → j ≡ K t (W t s) → s < parts.first t (suc (parts.number t s))
+      → r.ran t (parts.number t s) → is_written t j a ≡ some n → writes_byte before t s a ≡ some n
+  moved_writes t j a s n j_is bound_is ran writes =
+      sym (old_write t s bound_is ran a) ∙ ap (λ x. is_written t x a) (sym j_is) ∙ writes
+
+  moved_atomic : (t j s : ℕ) → j ≡ K t (W t s) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → is_atomic_now t j ≡ true → atomic before t s ≡ true
+  moved_atomic t j s j_is bound_is ran it =
+      sym (old_atomics t s bound_is ran) ∙ ap (is_atomic_now t) (sym j_is) ∙ it
+
+  -- ## What a write needs
+
+  old_needs_reads : (t a b : ℕ) → before.needs t a b → (c : ℕ) × (reads_byte before t a c ≡ true)
+  unfolding drawn_weak
+  old_needs_reads t a b needs =
+      (it_reads word_at start parts (old_history) (Keeps word_at start parts g r is_run ram has is_known formed allowed ordered) needs).1
+
+  needs_later : (t i j : ℕ) → Needed t i j → i ≤ j
+  needs_later t i j (by_gate u _ _ low) = low
+  needs_later t i j (by_start n _ _ low high _) = omega only (low, high)
+  needs_later t i j (by_words a b _ _ _ _ i_is j_is needs) =
+      let low = before_kept.needs_before t a b needs in
+      elim (ℕ_discrete a b) [
+        | yes same ↦
+            let is : K t (W t a) ≡ K t (W t b) = ap (λ x. K t (W t x)) same in
+            omega only (is, i_is, j_is)
+        | no other ↦
+            let it = K_up t (W t a) (W t b) (W_up t a b (omega only (low, other))) in
+            omega only (it, i_is, j_is)
+      ]
+
+  -- What is loaded isn't the empty slot of a step.
+  old_not_empty : (t s n : ℕ) → s < parts.first t (suc (parts.number t s)) → more_slots t n ≡ true
+      → K t (W t s) ≡ K t (its_wide.first t n) → ⊥
+  old_not_empty t s n bound_is has_it same =
+      let slot : W t s ≡ its_wide.first t n = K_same t _ _ same in
+      let one : empty_slot t (W t s) ≡ false =
+        ap (empty_slot t) (sym (wide_is t s))
+        ∙ old_isn't_empty parts more_slots
+            (reaches word_at is_spawn start parts g r is_run ram has formed size is_size asked)
+            (its_reach word_at is_spawn start parts g r is_run ram has formed size is_size asked) t s bound_is in
+      let two : empty_slot t (its_wide.first t n) ≡ true = empty_is_empty parts more_slots
+            (reaches word_at is_spawn start parts g r is_run ram has formed size is_size asked)
+            (its_reach word_at is_spawn start parts g r is_run ram has formed size is_size asked) t n has_it in
+      absurd (false≢true (sym one ∙ ap (empty_slot t) slot ∙ two))
+
+  atomics_in_turn : (t i j : ℕ) → At t i → At t j → i < j → is_atomic_now t i ≡ true → is_atomic_now t j ≡ true
+      → new_place t i < new_place t j
+  atomics_in_turn t i j one two low atomic_i atomic_j =
+      in_turn t i j one two low (λ a b bound_a ran_a bound_b ran_b i_is j_is less.
+        before_kept.atomics_in_order t a b (there_before t b bound_b ran_b) less
+          (moved_atomic t i a i_is bound_a ran_a atomic_i) (moved_atomic t j b j_is bound_b ran_b atomic_j))
+
+  acquired_first : (t i j : ℕ) → At t i → At t j → i < j → is_atomic_now t i ≡ true → (c : ℕ) → is_read t i c ≡ true
+      → new_place t i < new_place t j
+  acquired_first t i j one two low atomic_i c reads =
+      in_turn t i j one two low (λ a b bound_a ran_a bound_b ran_b i_is j_is less.
+        before_kept.after_acquire t a b (there_before t b bound_b ran_b) less (moved_atomic t i a i_is bound_a ran_a atomic_i)
+          (c, moved_reads t i c a i_is bound_a ran_a reads))
+
+  released_last : (t i j : ℕ) → At t i → At t j → i < j → is_atomic_now t j ≡ true → (c n : ℕ) → is_written t j c ≡ some n
+      → new_place t i < new_place t j
+  released_last t i j one two low atomic_j c n writes =
+      in_turn t i j one two low (λ a b bound_a ran_a bound_b ran_b i_is j_is less.
+        before_kept.before_release t a b (there_before t b bound_b ran_b) less (moved_atomic t j b j_is bound_b ran_b atomic_j)
+          (c, n, moved_writes t j c b n j_is bound_b ran_b writes))
+
+  compared_first : (t i k j : ℕ) → At t i → At t k → At t j → i < k → k < j → (c : ℕ) → is_read t i c ≡ true
+      → is_atomic_now t k ≡ true → code_now.only_loads t k (its_history t) ≡ false → (d : ℕ) → is_read t k d ≡ true
+      → code_now.is_fenced t k (its_history t) ≡ true → (e n : ℕ) → is_written t j e ≡ some n
+      → new_place t i < new_place t j
+  compared_first t i k j one mid two low high c reads atomic_k not_single d reads_k fenced_k e n writes =
+      by_at {P = λ t k. (i j : ℕ) → At t i → At t j → i < k → k < j → is_read t i c ≡ true → is_atomic_now t k ≡ true
+          → code_now.only_loads t k (its_history t) ≡ false → is_read t k d ≡ true
+          → code_now.is_fenced t k (its_history t) ≡ true → is_written t j e ≡ some n → new_place t i < new_place t j}
+        (λ u _. λ i _ _ _ low _ _ _ _ _ _ _. absurd (omega only low))
+        (λ t m has_it ran. λ _ _ _ _ _ _ _ _ _ reads_k _ _. absurd (false≢true (sym (empty_read t m has_it ran d) ∙ reads_k)))
+        (λ t s bound_is ran. λ i j one two low high reads atomic_k not_single reads_k fenced_k writes.
+          in_turn t i j one two (omega only (low, high)) (λ a b bound_a ran_a bound_b ran_b i_is j_is less.
+            let first : a < s = W_back t a s (K_back t (W t a) (W t s) (slot_low t i a s i_is low)) in
+            let second : s < b = W_back t s b (K_back t (W t s) (W t b) (slot_high t j s b j_is high)) in
+            before_kept.after_compare t a s b (there_before t b bound_b ran_b) first second
+              (c, moved_reads t i c a i_is bound_a ran_a reads)
+              (sym (old_atomics t s bound_is ran) ∙ atomic_k)
+              (sym (old_singles t s bound_is ran) ∙ not_single,
+                (d, sym (old_read t s bound_is ran d) ∙ reads_k))
+              (sym (old_fences t s bound_is ran) ∙ fenced_k)
+              (e, n, moved_writes t j e b n j_is bound_b ran_b writes)))
+        t k mid i j one two low high reads atomic_k not_single reads_k fenced_k writes
+    where
+      slot_low : (t i a s : ℕ) → i ≡ K t (W t a) → i < K t (W t s) → K t (W t a) < K t (W t s)
+      slot_low t i a s is it = omega only (is, it)
+
+      slot_high : (t j s b : ℕ) → j ≡ K t (W t b) → K t (W t s) < j → K t (W t s) < K t (W t b)
+      slot_high t j s b is it = omega only (is, it)
+
+  needed_first : (t i j : ℕ) → At t i → At t j → i < j → (c n : ℕ) → is_written t j c ≡ some n → Needed t i j
+      → new_place t i < new_place t j
+  needed_first t i j one two low c n writes (by_gate u t_is i_is _) =
+      in_turn t i j one two low (λ a b _ _ _ _ slot _ _.
+        absurd (not_gate t u a t_is (sym slot ∙ i_is)))
+    where
+      not_gate : (t u a : ℕ) → t ≡ suc u → K t (W t a) ≡ 0 → ⊥
+      not_gate t u a t_is is =
+          let moved : K (suc u) (W t a) ≡ 0 = subst (λ x. K x (W t a) ≡ 0) t_is is in
+          absurd (omega only (moved))
+  needed_first t i j one two low c n writes (by_start m has_it ran under over _) =
+      let e = K t (its_wide.first t m) in
+      let mid : At t e = at_empty m has_it ran refl in
+      let first : new_place t i < new_place t e = in_turn t i e one mid under (λ _ b _ _ bound_b _ _ slot _.
+            absurd (old_not_empty t b m bound_b has_it (sym slot))) in
+      elim (ℕ_discrete e j) [
+        | yes same ↦
+            let is : new_place t e ≡ new_place t j = ap (new_place t) same in
+            omega only (first, is)
+        | no other ↦
+            let second : new_place t e < new_place t j = in_turn t e j mid two (omega only (over, other)) (λ a _ bound_a _ _ _ slot _ _.
+                  absurd (old_not_empty t a m bound_a has_it (sym slot))) in
+            omega only (first, second)
+      ]
+  needed_first t i j one two low c n writes (by_words a' b' bound_a' ran_a' bound_b' ran_b' i_is j_is needs) =
+      in_turn t i j one two low (λ a b bound_a ran_a bound_b ran_b slot_i slot_j less.
+        let first : a ≡ a' = W_same t a a' (K_same t _ _ (sym slot_i ∙ i_is)) in
+        let second : b ≡ b' = W_same t b b' (K_same t _ _ (sym slot_j ∙ j_is)) in
+        let moved : before.needs t a b = subst (λ x. before.needs t x b) (sym first)
+              (subst (λ y. before.needs t a' y) (sym second) needs) in
+        before_kept.needed t a b (there_before t b bound_b ran_b) (c, n, moved_writes t j c b n slot_j bound_b ran_b writes)
+          moved less)
