@@ -35,10 +35,12 @@ echo "ok: large thread locals go through ld"
 
 # Programs with pointers in statics, which the start has to fill in, from our writer. build.sh compiles the objects and
 # links them with `cc`, so they are linked once more, by `rattle link`, and only that file counts.
+# STD_LIBRARY, if set, is the library to take `std` from. It has to be one whose `std` calls no C of ours, which our
+# writer's files can't have.
 run_std() {  # NAME EXPECTED, with the source in $work/NAME.rt
     echo "$1 $1.rt std" > "$work/$1.crates"
     RATTLE_BIN=$rattle "$here/../../tools/rattle-mac/build.sh" "$work/$1.crates" -o "$work/$1.cc" --work "$work/$1.build" \
-        > "$work/$1.log" 2>&1
+        ${STD_LIBRARY:+--library "$STD_LIBRARY"} > "$work/$1.log" 2>&1
     "$rattle" link --unproved --target aarch64-macos --library-crates $libs --crate-name "$1" --executable \
         --output "$work/$1" $(cat "$work/$1.build/link.objects")
     codesign -v "$work/$1"
