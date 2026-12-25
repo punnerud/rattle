@@ -449,6 +449,9 @@ are of aligned words.
 
 `../prove.py` proves the crate. `ANTT=... tests/check.py` checks its files with AnTT alone, sees 161 wrong variants
 refused, and runs `tests/litmus.c` on this Mac: two threads against each other, for each rule that `../README.md` didn't
-already assume. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
+already assume. A forbidden result ends it at once, with 1. A control that has to be seen is run until it is, for five
+minutes at most. If it isn't, the row beside it shows nothing on that chip, and the program ends with 3. Where one word
+is shared, the threads meet at each cell: on an Apple M1 the control was then seen 15 to 35 thousand times in 8 million
+tries, and before that at most 10 times in 164 million, or not at all. No forbidden result was seen in 98 million tries of each on an Apple M1 and 49 million on an M3 Pro, both busy with other
 work, nor in 90 million of each dependency on the M3 Pro before. Without the rule, the result does show: on the M3 Pro 786,711 times with
 CASL for CASAL, and 25 times with LDR for LDAR. That agrees with the rules, but can't prove them.
