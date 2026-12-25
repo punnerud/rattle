@@ -38,7 +38,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a run without LDAR can't go wrong because its loads are in order", EXAMPLE, "early = row 0 1 3 4 5 6 7 2", "early = row 0 1 2 3 4 5 6 7", "stale_without_order"),
     ("what a thread does before a release needn't come before it", GRAPH, "Accesses x → Before x w → Releases w → Ob x w", "Accesses x → Before x w → Releases w → Ob w x", "is_handed_over"),
     ("what a thread does after an acquire needn't come after it", GRAPH, "Acquires r → Before r y → Accesses y → Ob r y", "Acquires r → Before r y → Accesses y → Ob y r", "is_handed_over"),
-    ("starting a thread orders nothing", GRAPH, "g.slot x < g.started_at (g.thread y) → Accesses y → Ob x y", "g.slot x < g.started_at (g.thread y) → Accesses y → Ob y x", "is_there_at_start"),
+    ("starting a thread orders nothing", GRAPH, "g.slot f < g.started_at (g.thread own) → Fences own → Ob f own", "g.slot f < g.started_at (g.thread own) → Fences own → Ob own f", "is_there_at_start"),
     ("a store that depends on a load needn't come after it", GRAPH, "g.depends r w ≡ true → Ob r w", "g.depends r w ≡ true → Ob w r", "never_from_nothing"),
     ("the loads explain each other even if both stores depend on them", EXAMPLE, "circle_with_one : IsFormed (circle true false) × IsAllowed (circle true false)", "circle_with_one : IsFormed (circle true true) × IsAllowed (circle true true)", "circle_with_one"),
     ("one dependency is enough to forbid the circle", EXAMPLE, "never_from_nothing : IsAllowed (circle true true)", "never_from_nothing : IsAllowed (circle true false)", "never_from_nothing"),

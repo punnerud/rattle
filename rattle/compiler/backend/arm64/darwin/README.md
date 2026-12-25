@@ -275,7 +275,7 @@ V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
   (`code_keeps`, `lend_keeps`, `take_back_keeps`, by `Within.antt`): no step of theirs writes SP or what they may not write.
   This covers only a stretch that asks the kernel for nothing. `_lend` asks it when it maps a stack, and so may the program's
   code, so for those it is still a premise.
-- **What it assumes about C** is 22 [below](#what-is-assumed).
+- **What it assumes about C** is 23 [below](#what-is-assumed).
 - **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
   about `from_c`, by which a thread's end comes in.
 
@@ -358,8 +358,8 @@ for a program that has them. What that takes for granted:
   thread must begin because of the call, by something that it gets from memory which the call wrote, such as its argument.
   That happens in libSystem and the kernel, so it is assumed. POSIX says it outright: `pthread_create` is on the list of
   functions that synchronize memory (XBD 4.12). A program that C starts its threads for, by `../../runtime/darwin/threads.c`,
-  has no barrier of ours and rests on that promise alone. In `order`, `pthread_create_publishes` is this assumption, and it
-  says no more than 22 below.
+  has no barrier of ours and rests on POSIX's promise alone. No rule of a graph gives it anything, and no theorem covers
+  it. In `order`, `pthread_create_starts` is assumption 22 below, which says less than POSIX.
   The three words that the spawning thread leaves are stored by `STLR`. With the barrier, `STR` would do as well, but the
   original's thread model asks for each as an atomic write, and on ARM64 the proof takes only an ordered access for that (`Orders`).
 - **These premises don't contradict each other**: `ThreadExample.antt` has one kernel that is as `IsDarwin` and `HasThreads`
@@ -469,15 +469,17 @@ following.
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
 21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16.
-22. **What a thread stored before it called `pthread_create`, the new thread sees from its first step on.** POSIX lists the
-    function among those that synchronize memory (XBD 4.12 in POSIX.1-2017). The rule of a graph is
-    `pthread_create_publishes` in [`Graph`](../order/specs/Graph.antt). No such rule is taken for a thread's end: who waits
-    for it learns of it from a word in memory, and only the barriers order that. No theorem uses the rule for a whole
-    program yet.
+22. **A thread doesn't run before the call of `pthread_create` that starts it.** A call that is granted stores something,
+    after the caller's instructions before it, and the new thread loads it before its first instruction. Neither is taken
+    to be a release or an acquire. POSIX asks for more (XBD 4.12 in POSIX.1-2017). With Arm's rules this puts each `DMB
+    ISH` of the caller's before the call before each `DMB ISH` of the new thread, which is the rule
+    `pthread_create_starts` in [`Graph`](../order/specs/Graph.antt). So what is published at a start is by the two
+    barriers of our own words. No such rule is taken for a thread's end: who waits for it learns of it from a word in
+    memory, and only the barriers order that. No theorem uses the rule for a whole program yet.
 
 **For code that C calls** (`HasRun` in `CalledFromC.antt`, a premise of `enter_gives_back`)
 
-22. C that the program's code calls in turn leaves two places alone: the 8 bytes at the SP that the code got from `_enter`, and
+23. C that the program's code calls in turn leaves two places alone: the 8 bytes at the SP that the code got from `_enter`, and
     the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
     this: it says nothing of a program that C calls back.
 
