@@ -524,6 +524,13 @@ datagrams, so no theorem tells the two functions apart. One answer differs: an e
 Not described: other thread functions than these, signals, what `errno` is after any other call, and any call that isn't
 named above.
 
+**Functions that are called by name** (`Behaves.antt`). No theorem assumes this yet. For each row of macOS's table
+(`logic/macos/calls`) that a program calls: a thread at libSystem's function, with room below SP, whose registers the
+row allows, asks for what the row says, and comes back with what the row says. `read`, `write` and `pread` are not
+among them, since `IsDarwin` speaks of them. `lemmas/Behaving.antt` proves that one row at most allows a call of one
+function, and `lemmas/Behaved.antt` that one kernel is as `IsDarwin` says and as this says of all the rows, so that the
+two don't contradict each other. That kernel shows nothing about macOS.
+
 ## Checking
 
 `../check.sh OUT` checks this crate last, after the crates that it rests on, and `prove.py` there names its theorems.

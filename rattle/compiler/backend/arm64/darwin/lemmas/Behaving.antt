@@ -1,0 +1,186 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `specs/Behaves.antt` assumes of libSystem's functions says of no call two things: two rows of one function never
+-- both allow the same registers.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌^◌
+from Rattle.arm64_darwin.specs.Behaves use may_ask_row, operands_of_row, symbol_of_row
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.linux.specs.Lemmas.Operands use arguments_of, itself, operands_from, resolved
+from RattleLinux.Translation use Kind
+use RattleMacos.Calls as Table
+from RattleMacos.Calls use every_row
+from RattleMacos.SystemCalls use passes, test_for
+from RattleMacos.Exclusive use Read, alike, alike_up_to, as_int, as_presence, as_word, exclude, exclude_sound, read_as
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+use X86.Std.List as Members
+from X86.Std.List use ◌∈◌
+
+-- ## Which register gives which argument
+
+abbrev value_of : Read → ℕ → ℕ
+value_of Read.as_int word = word % 2 ^ 32
+value_of Read.as_word word = word
+value_of Read.as_presence word = cond (eqb word 0) 0 1
+
+abbrev arguments_from : (word bytes counts : ℕ → ℕ) → (index : ℕ) → List Kind → List ℕ
+arguments_from word bytes counts i kinds =
+    arguments_of itself (map (resolved itself) (operands_from itself word bytes counts i kinds))
+
+by_case : {R : Type 0} (b : Bool) {c : Bool} → c ≡ b → (c ≡ true → R) → (c ≡ false → R) → R
+by_case true is holds_then _ = holds_then is
+by_case false is _ otherwise = otherwise is
+
+first_argument : (word bytes counts : ℕ → ℕ) → (i : ℕ) (kind : Kind) (rest : List Kind) (read : Read)
+    → read_as kind ≡ some read
+    → arguments_from word bytes counts i (kind ∷ rest)
+      ≡ value_of read (word i) ∷ arguments_from word bytes counts (suc i) rest
+first_argument word bytes counts i Kind.narrow rest read is =
+    ap (λ (read : Read). value_of read (word i) ∷ arguments_from word bytes counts (suc i) rest) (some-injective _ _ is)
+first_argument word bytes counts i Kind.wide rest read is =
+    ap (λ (read : Read). value_of read (word i) ∷ arguments_from word bytes counts (suc i) rest) (some-injective _ _ is)
+first_argument word bytes counts i (Kind.input extent false) rest read is =
+    by_case (eqb (word i) 0) refl
+      (λ (test : eqb (word i) 0 ≡ true).
+        let zero : word i ≡ 0 = grind_qf only (test) in
+        grind_qf only (test, zero, some-injective _ _ is))
+      (λ (test : eqb (word i) 0 ≡ false). grind_qf only (test, some-injective _ _ is))
+first_argument _ _ _ _ Kind.path _ _ never = cc only never
+first_argument _ _ _ _ (Kind.input _ true) _ _ never = cc only never
+first_argument _ _ _ _ (Kind.output _ _) _ _ never = cc only never
+first_argument _ _ _ _ (Kind.updated _ _) _ _ never = cc only never
+first_argument _ _ _ _ Kind.unknown _ _ never = cc only never
+
+alike_same : (one other : Option Read) → alike one other ≡ true
+    → (read : Read) × ((one ≡ some read) × (other ≡ some read))
+alike_same none _ never = absurd (false≢true never)
+alike_same (some Read.as_int) none never = absurd (false≢true never)
+alike_same (some Read.as_word) none never = absurd (false≢true never)
+alike_same (some Read.as_presence) none never = absurd (false≢true never)
+alike_same (some Read.as_int) (some Read.as_int) _ = (Read.as_int, (refl, refl))
+alike_same (some Read.as_int) (some Read.as_word) never = absurd (false≢true never)
+alike_same (some Read.as_int) (some Read.as_presence) never = absurd (false≢true never)
+alike_same (some Read.as_word) (some Read.as_int) never = absurd (false≢true never)
+alike_same (some Read.as_word) (some Read.as_word) _ = (Read.as_word, (refl, refl))
+alike_same (some Read.as_word) (some Read.as_presence) never = absurd (false≢true never)
+alike_same (some Read.as_presence) (some Read.as_int) never = absurd (false≢true never)
+alike_same (some Read.as_presence) (some Read.as_word) never = absurd (false≢true never)
+alike_same (some Read.as_presence) (some Read.as_presence) _ = (Read.as_presence, (refl, refl))
+
+-- Two rows whose kinds are alike up to a place give the same argument there, whatever the registers hold.
+same_at : (word bytes counts other_counts : ℕ → ℕ) → (n i : ℕ) (one other : List Kind)
+    → alike_up_to n one other ≡ true
+    → get_or (arguments_from word bytes counts i one) n 0
+      ≡ get_or (arguments_from word bytes other_counts i other) n 0
+same_at word bytes counts other_counts zero i (x ∷ one) (y ∷ other) is =
+    let both = alike_same (read_as x) (read_as y) is in
+    ap (λ (it : List ℕ). get_or it 0 0) (first_argument word bytes counts i x one both.0 both.1.0)
+    ∙ sym (ap (λ (it : List ℕ). get_or it 0 0)
+        (first_argument word bytes other_counts i y other both.0 both.1.1))
+same_at word bytes counts other_counts (suc n) i (x ∷ one) (y ∷ other) is =
+    let both = alike_same (read_as x) (read_as y) (grind_qf only (is)) in
+    ap (λ (it : List ℕ). get_or it (suc n) 0)
+      (first_argument word bytes counts i x one both.0 both.1.0)
+    ∙ same_at word bytes counts other_counts n (suc i) one other (grind_qf only (is))
+    ∙ sym (ap (λ (it : List ℕ). get_or it (suc n) 0)
+        (first_argument word bytes other_counts i y other both.0 both.1.1))
+same_at _ _ _ _ zero _ [] _ never = cc only never
+same_at _ _ _ _ zero _ (_ ∷ _) [] never = cc only never
+same_at _ _ _ _ (suc _) _ [] _ never = cc only never
+same_at _ _ _ _ (suc _) _ (_ ∷ _) [] never = cc only never
+
+-- ## The table, by the name that libSystem has
+
+abbrev pub same_list : List ℕ → List ℕ → Bool
+same_list [] [] = true
+same_list (x ∷ one) (y ∷ other) = eqb x y && same_list one other
+same_list _ _ = false
+
+pub same_list_of : (one other : List ℕ) → one ≡ other → same_list one other ≡ true
+same_list_of [] [] _ = refl
+same_list_of [] (_ ∷ _) never = cc only never
+same_list_of (_ ∷ _) [] never = cc only never
+same_list_of (x ∷ one) (y ∷ other) is =
+    let head : x ≡ y = cc only is in
+    let tail : one ≡ other = cc only is in
+    let later = same_list_of one other tail in
+    grind_qf only (head, later)
+
+abbrev apart : Table.Row → Table.Row → Bool
+apart a b =
+    cond (same_list (symbol_of_row a) (symbol_of_row b))
+      (elim (exclude a.test b.test) [ some i ↦ alike_up_to i a.kinds b.kinds | none ↦ false ])
+      true
+
+abbrev apart_from : Table.Row → List Table.Row → Bool
+apart_from _ [] = true
+apart_from a (b ∷ rest) = apart a b && apart_from a rest
+
+abbrev all_apart : List Table.Row → Bool
+all_apart [] = true
+all_apart (a ∷ rest) = apart_from a rest && all_apart rest
+
+-- The same is computed over `every_row` by name in `RattleMacos.Exclusive`. Here it is by the name in the file.
+pub functions_are_apart : all_apart every_row ≡ true
+functions_are_apart = refl
+
+-- The six arguments that a test sees.
+abbrev padded : List ℕ → List ℕ
+padded it = map (λ i. get_or it i 0) [ 0, 1, 2, 3, 4, 5 ]
+
+padded_at : (one other : List ℕ) (n : ℕ) → get_or one n 0 ≡ get_or other n 0
+    → get_or (padded one) n 0 ≡ get_or (padded other) n 0
+padded_at _ _ zero is = is
+padded_at _ _ (suc zero) is = is
+padded_at _ _ (suc (suc zero)) is = is
+padded_at _ _ (suc (suc (suc zero))) is = is
+padded_at _ _ (suc (suc (suc (suc zero)))) is = is
+padded_at _ _ (suc (suc (suc (suc (suc zero))))) is = is
+padded_at _ _ (suc (suc (suc (suc (suc (suc _)))))) _ = refl
+
+excluded : (found : Option ℕ) (one other : List Kind)
+    → elim found [ some i ↦ alike_up_to i one other | none ↦ false ] ≡ true
+    → (n : ℕ) × ((found ≡ some n) × (alike_up_to n one other ≡ true))
+excluded none _ _ never = cc only never
+excluded (some n) _ _ is = (n, (refl, is))
+
+split : (p q : Bool) → p && q ≡ true → (p ≡ true) × (q ≡ true)
+split _ _ is = (grind_qf only (is), grind_qf only (is))
+
+never_both : (a b : Table.Row) → apart a b ≡ true → symbol_of_row a ≡ symbol_of_row b
+    → (word : ℕ → ℕ) → may_ask_row a word ≡ true → may_ask_row b word ≡ true → ⊥
+never_both a b is_apart same word first second =
+    let listed = same_list_of (symbol_of_row a) (symbol_of_row b) same in
+    let found =
+        excluded (exclude a.test b.test) a.kinds b.kinds (grind_qf only (is_apart, listed)) in
+    let one = arguments_of itself (operands_of_row a word (λ _. 0)) in
+    let other = arguments_of itself (operands_of_row b word (λ _. 0)) in
+    let n = found.0 in
+    let at : get_or one n 0 ≡ get_or other n 0 =
+      same_at word (λ _. 0) _ _ n 0 a.kinds b.kinds found.1.1 in
+    exclude_sound a.test b.test n found.1.0 (padded one) (padded other) (padded_at one other n at)
+      (grind_qf only (first)) (grind_qf only (second))
+
+among : (x b : Table.Row) (rows : List Table.Row) → b ∈ rows → apart_from x rows ≡ true → apart x b ≡ true
+among _ _ [] never _ = elim never [ ]
+among x b (y ∷ rest) ◌∈◌.head is = (split _ _ is).0
+among x b (y ∷ rest) (◌∈◌.tail member) is = among x b rest member (split _ _ is).1
+
+-- **A call at one of libSystem's functions passes one row of the table at most.**
+pub one_row : (rows : List Table.Row) → all_apart rows ≡ true → (a b : Table.Row)
+    → a ∈ rows → b ∈ rows → symbol_of_row a ≡ symbol_of_row b
+    → (word : ℕ → ℕ) → may_ask_row a word ≡ true → may_ask_row b word ≡ true → a ≡ b
+one_row [] _ _ _ never _ _ _ _ _ = elim never [ ]
+one_row (x ∷ rest) is a b ◌∈◌.head ◌∈◌.head _ _ _ _ = refl
+one_row (x ∷ rest) is a b ◌∈◌.head (◌∈◌.tail member) same word first second =
+    absurd (never_both a b (among a b rest member (split _ _ is).0) same word first second)
+one_row (x ∷ rest) is a b (◌∈◌.tail member) ◌∈◌.head same word first second =
+    absurd (never_both b a (among b a rest member (split _ _ is).0) (sym same) word second first)
+one_row (x ∷ rest) is a b (◌∈◌.tail member) (◌∈◌.tail other) same word first second =
+    one_row rest (split _ _ is).1 a b member other same word first second
