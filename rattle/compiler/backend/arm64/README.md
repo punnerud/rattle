@@ -406,7 +406,8 @@ compiler's:
   the filled word, by ARM64's rules for memory, if each exchange on a table keeps to upstream's protocol. That each does is
   proved for one thread at a time, whatever others do by the same rules. Joining the two needs a machine of several
   threads. [`Safe.antt`](theorems/lemmas/Safe.antt) uses the one in `refinement/threads`, with premises that no program is shown to meet
-  [so far](order/README.md#threads-that-take-turns), and it isn't joined with the tables' proof. Our compiler relies on the acquire that found the
+  [so far](order/README.md#threads-that-take-turns), and [`Sourced.antt`](darwin/lemmas/Sourced.antt) does so for threads that are started
+  as the run goes, on macOS, also with no program that meets every premise. Neither is joined with the tables' proof. Our compiler relies on the acquire that found the
   table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
   have to stay.
 - **Open point "loads after an access that orders" (M7.4).** The proof in `order/` takes as given that compiled code loads
