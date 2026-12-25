@@ -8,9 +8,18 @@ import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
 ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Touched", "Mapped", "Reused"
+STARTING = "Starting"
+GRANTING = "Granting"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
+    ("a turn that finds 0 at the gate opens it", STARTING, "[ | yes _ ↦ none | no _ ↦ some n ]", "[ | yes _ ↦ some n | no _ ↦ some n ]", "shut_on"),
+    ("the turn that starts a thread stores 0 at its gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate gate a) (some 0) none", "opens_it"),
+    ("the turn that starts a thread stores at the next one's gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate (suc gate) a) (some 1) none", "opens_it"),
+    ("a refused start opens a gate", GRANTING, "(cond (eqb (answer s 0) 0) (some (parts.limit + answer s 71)) none) none", "(some (parts.limit + answer s 71)) none", "refused"),
+    ("a granted start opens the next thread's gate", GRANTING, "(cond (eqb (answer s 0) 0) (some (parts.limit + answer s 71)) none) none", "(cond (eqb (answer s 0) 0) (some (parts.limit + suc (answer s 71))) none) none", "granted"),
+    ("each turn of the step that starts opens the gate", GRANTING, "opens t j h = cond (at_first t j) (granting (where_is t j h)) none", "opens t j h = cond true (granting (where_is t j h)) none", "once"),
+    ("a gate is a byte that the code can reach", GRANTING, "gates t = cond (eqb t 0) none (some (parts.limit + t))", "gates t = cond (eqb t 0) none (some t)", "apart"),
     ("a load after a swap isn't ordered after its store", GRAPH, "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob w y",
      "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob r y", "reads_after"),
     ("a swap may read its own store", GRAPH, "g.slot r ≤ g.slot w → ⊥", "g.slot r < g.slot w → ⊥", "reads_after"),
@@ -29,7 +38,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a run without LDAR can't go wrong because its loads are in order", EXAMPLE, "early = row 0 1 3 4 5 6 7 2", "early = row 0 1 2 3 4 5 6 7", "stale_without_order"),
     ("what a thread does before a release needn't come before it", GRAPH, "Accesses x → Before x w → Releases w → Ob x w", "Accesses x → Before x w → Releases w → Ob w x", "is_handed_over"),
     ("what a thread does after an acquire needn't come after it", GRAPH, "Acquires r → Before r y → Accesses y → Ob r y", "Acquires r → Before r y → Accesses y → Ob y r", "is_handed_over"),
-    ("starting a thread orders nothing", GRAPH, "g.slot x < g.started_at (g.thread y) → Accesses y → Ob x y", "g.slot x < g.started_at (g.thread y) → Accesses y → Ob y x", "is_there_at_start"),
+    ("starting a thread orders nothing", GRAPH, "g.slot f < g.started_at (g.thread own) → Fences own → Ob f own", "g.slot f < g.started_at (g.thread own) → Fences own → Ob own f", "is_there_at_start"),
     ("a store that depends on a load needn't come after it", GRAPH, "g.depends r w ≡ true → Ob r w", "g.depends r w ≡ true → Ob w r", "never_from_nothing"),
     ("the loads explain each other even if both stores depend on them", EXAMPLE, "circle_with_one : IsFormed (circle true false) × IsAllowed (circle true false)", "circle_with_one : IsFormed (circle true true) × IsAllowed (circle true true)", "circle_with_one"),
     ("one dependency is enough to forbid the circle", EXAMPLE, "never_from_nothing : IsAllowed (circle true true)", "never_from_nothing : IsAllowed (circle true false)", "never_from_nothing"),

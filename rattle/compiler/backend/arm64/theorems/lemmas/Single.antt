@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A source that never gets to a spawn has one thread in every state, so it never mixes: the premise `never_mixes` of
+-- `Safe.antt` holds of it.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleDenotation.Operations use Builtin, spawn
+from RattleBehavior.Behavior use next_operation
+from RattleInstances.Behavior use MayReach, Source, StartsIn, as_loaded
+from RattleInstances.Program use initial_memory
+from RattleInstances.Machine use Step, StepBy, Steps, first_step, no_steps
+from RattleMachine.Machine use State, halted, running, start, stopped
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use Result, done, impossible, undefined
+from RattleThreads.Mixing use MayMix
+from native.List use get_elem?, length, length-set, set
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, some, some-injective
+from RattleLanguage.Options use bind
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Single : State → Type 0
+Single (running threads _) = length threads ≡ 1
+Single (halted _ _) = Unit
+
+append : {program : _} {a b c : State} → Steps program a b → Step program b c → Steps program a c
+append (no_steps _) step = first_step step (no_steps _)
+append (first_step early rest) step = first_step early (append rest step)
+
+mod _ (source : Source)
+    (never : (invocation : _) (stack_size : ℕ) → ¬ MayReach source (spawn invocation stack_size))
+    (first : State) (starts : StartsIn source first) where
+  step_keeps : {a b : State} → Steps source.program first a → Step source.program a b → Single a → Single b
+  step_keeps reached (Step.schedules threads world me thread found awake by) one = go thread found by
+    where
+      after_call : (exits : Bool) (waiting : Thread) → {world : World} → {trace : _}
+          → Single (cond exits (halted stopped trace) (running (set threads me waiting) world))
+      after_call true _ = tt
+      after_call false waiting = length-set threads me waiting ∙ one
+
+      go : (thread : Thread) → get_elem? threads me ≡ some thread → {after : State}
+          → StepBy source.program threads world me thread after → Single after
+      go _ found (StepBy.moves _) = length-set threads me _ ∙ one
+      go _ found (StepBy.halts _ _ _) = tt
+      go _ found (StepBy.performs _ _ _ _ _ _ _) = length-set threads me _ ∙ one
+      go _ found (StepBy.violates _ _ _ _ _) = tt
+      go _ found (StepBy.calls_platform _ _ _ _ _ it after _) =
+          after_call it.row.exits _
+      go _ found (StepBy.misuses_platform _ _ _ _ _ _) = tt
+      go _ found (StepBy.exhausts _ _) = tt
+      go _ found (StepBy.cleans_up _ _ _ _) = length-set threads me _ ∙ one
+      go _ found (StepBy.spawns invocation next callers) =
+          absurd (never invocation _ record {
+            first = first;
+            starts = starts;
+            threads = threads;
+            world = world;
+            steps = reached;
+            id = me;
+            is_next = ap (λ (it : Option Thread). bind it next_operation) found;
+          })
+      go _ found (StepBy.spawn_fails _ _ _) = length-set threads me _ ∙ one
+  step_keeps _ (Step.wakes_up _ _ _ _) one = one
+  step_keeps _ (Step.pauses _) one = one
+
+  reach : {a b : State} → Steps source.program first a → Steps source.program a b → Single a → Single b
+  reach _ (no_steps _) one = one
+  reach reached (first_step step rest) one = reach (append reached step) rest (step_keeps reached step one)
+
+  starts_single : Single first
+  starts_single = by (initial_memory (as_loaded source.config source.program) starts.0) starts.1
+    where
+      by : (memory : Result Memory) → start source.main memory ≡ some first → Single first
+      by (done _) same = subst Single (some-injective _ _ same) refl
+      by undefined same = subst Single (some-injective _ _ same) tt
+      by impossible same = absurd (cc only same)
+
+only_first : (threads : List Thread) (i : ℕ) (operation : Builtin) → length threads ≡ 1
+    → bind (get_elem? threads i) next_operation ≡ some operation → i ≡ 0
+only_first [] _ _ one _ = absurd (cc only one)
+only_first (_ ∷ []) zero _ _ _ = refl
+only_first (_ ∷ []) (suc zero) _ _ is = absurd (cc only is)
+only_first (_ ∷ []) (suc (suc _)) _ _ is = absurd (cc only is)
+only_first (_ ∷ _ ∷ _) _ _ one _ = absurd (cc only one)
+
+pub never_mixes_alone : (source : Source)
+    → ((invocation : _) (stack_size : ℕ) → ¬ MayReach source (spawn invocation stack_size))
+    → ¬ MayMix source
+never_mixes_alone source never mix =
+    let single =
+      reach source never mix.first mix.starts (no_steps _) mix.steps
+        (starts_single source never mix.first mix.starts) in
+    let is_one = only_first mix.threads mix.one _ single mix.is_next in
+    let is_two = only_first mix.threads mix.two _ single mix.is_other in
+    absurd (mix.differs (is_one ∙ sym is_two))

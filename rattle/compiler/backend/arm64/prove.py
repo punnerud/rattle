@@ -1308,6 +1308,15 @@ WRONG_MACOS = [
     ("only a low barrier of the image is kept from standing for a call", "darwin/lemmas/Chosen.antt", [
         ("  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF\n",
          "  is_barrier a = has_code a && (eqb (word_there a) 0xD50339BF && ltb a 0x1000)\n")], "Chosen"),
+    # `Turns` meets every premise of `Safe` at once. With a premise that can't be met, or a table that isn't as `Safe` asks, it has to fail.
+    ("the table of the turns' memory has all pages as free", "darwin/lemmas/Turns.antt", [
+        ("(first.memory.ram a) 1\n", "(first.memory.ram a) 0\n")], "Turns"),
+    ("`Safe` asks that the source never mixes sizes and that it does", "theorems/lemmas/Safe.antt", [
+        ("    (never_mixes : ¬ MayMix source)\n", "    (never_mixes : (¬ MayMix source) × MayMix source)\n"),
+        ("ram as_origin answers_fit never_mixes\n", "ram as_origin answers_fit never_mixes.0\n")], "Turns"),
+    ("`Safe` asks that the first thread has its stack and has none", "theorems/lemmas/Safe.antt", [
+        ("(has_stack : is_some given ≡ true)\n", "(has_stack : (is_some given ≡ true) × (is_some given ≡ false))\n"),
+        ("(starts.has_pages a has_stack).0", "(starts.has_pages a has_stack.0).0")], "Turns"),
 ]
 
 
