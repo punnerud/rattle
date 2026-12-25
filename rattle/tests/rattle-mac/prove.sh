@@ -109,8 +109,8 @@ END
         check changed/objects $? "the driver refuses with exit $st, and there is no program"
       fi
     done
-    # Only the baseline generator has a promise about a Mac program. The options of the other two are refused at once.
-    for way in -O3 "--fuel 3" --no-fallback; do
+    # A build that compiles the sources again uses the baseline generator. The options of the other two are refused at once.
+    for way in "--fuel 3" --no-fallback; do
       tag=${way%% *}
       # shellcheck disable=SC2086
       "$driver" $way --rattle "$d/rattle" --work "$d/refused$tag" --output "$d/app$tag" low="$d/low.rt" app="$d/app.rt",low \
