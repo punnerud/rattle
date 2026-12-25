@@ -254,10 +254,11 @@ def of_script(its, part, crates):
 
 
 def constants(path):
-    """What a script gives names to at its outermost level with texts, lists and other such names alone. The script itself doesn't run."""
+    """What a script gives names to at its outermost level with texts, lists and other such names alone, with what `|=` adds to
+    them later. The script itself doesn't run."""
     found = {}
     for it in ast.parse(text_of(path)).body:
-        if not isinstance(it, ast.Assign) or any(isinstance(n, (ast.Call, ast.Attribute, ast.ListComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)) for n in ast.walk(it.value)): continue
+        if not (isinstance(it, ast.Assign) or isinstance(it, ast.AugAssign) and isinstance(it.op, ast.BitOr)) or any(isinstance(n, (ast.Call, ast.Attribute, ast.ListComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)) for n in ast.walk(it.value)): continue
         with contextlib.suppress(NameError, TypeError, KeyError): exec(compile(ast.Module([it], []), path, "exec"), {"__builtins__": {}}, found)
     return found
 
@@ -276,6 +277,10 @@ def of_darwin():
             lacks = [it for it in there if text not in text_of(it)]
             if lacks and (isinstance(old, str) or lacks == there): fault(f"{row(path, name)}: {' and '.join(lacks)} has 0 of: {text[:120]!r}")
         if step and not of.endswith(".rt"): lemma(row(path, name), step[0], (A + "darwin/", "rattle/compiler/backend/macho/"))
+    # A row of `solved` changes a proof, and the script then puts that change into a row of `wrong`.
+    for name, (of, old, _) in its.get("solved", {}).items():
+        count("wrong variants' texts")
+        if not any(f"{A}darwin/{it}" in files() and old in text_of(f"{A}darwin/{it}") for it in of.split()): fault(f"{row(path, name)}: none of {of} has: {old[:120]!r}")
     for name in its.get("alarms", []) + its.get("rings", []): lemma(row(path, name), name, (A + "darwin/",))
 
 
