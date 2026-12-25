@@ -16,6 +16,9 @@ test -s "$out/calls.inc"
 
 echo "# compiling Darwin shim"
 flags=(-arch arm64 -Wall -Werror -O2 -g)
+echo "# the libSystem functions that the proofs call by name"
+clang "${flags[@]}" "$here/test_named.c" -o "$out/test_named"
+"$out/test_named" "$out" </dev/null
 echo "# checking placeholder conversion with a synthetic Darwin reply"
 clang "${flags[@]}" "$here/test_peek.c" -o "$out/test_peek"
 "$out/test_peek" </dev/null
