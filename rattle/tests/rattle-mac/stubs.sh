@@ -33,9 +33,52 @@ status=0
 [ "$status" = 7 ] || { echo "FAIL: large_locals exited with $status, expected 7" >&2; exit 1; }
 echo "ok: large thread locals go through ld"
 
-# A program on std has pointers in its statics, which our writer can't fill: it has to come out through `ld`, and print.
+# Programs with pointers in statics, which the start has to fill in, from our writer: its file has no symbol, `ld`'s has.
+run_std() {  # NAME EXPECTED, with the source in $work/NAME.rt
+    echo "$1 $1.rt std" > "$work/$1.crates"
+    RATTLE_BIN=$rattle "$here/../../tools/rattle-mac/build.sh" "$work/$1.crates" -o "$work/$1" > "$work/$1.log" 2>&1
+    [ "$("$work/$1")" = "$2" ] || { echo "FAIL: $1 ($work/$1.log)" >&2; exit 1; }
+    nm "$work/$1" 2>&1 | grep -q "no symbols" || { echo "FAIL: $1 was written through ld" >&2; exit 1; }
+    echo "ok: $1"
+}
 printf 'fn main() {\n    let name = 7u32;\n    println!("hello {name} from println");\n}\n' > "$work/pr.rt"
-echo 'pr pr.rt std' > "$work/pr.crates"
-RATTLE_BIN=$rattle "$here/../../tools/rattle-mac/build.sh" "$work/pr.crates" -o "$work/pr" > "$work/pr.log" 2>&1
-[ "$("$work/pr")" = "hello 7 from println" ] || { echo "FAIL: println ($work/pr.log)" >&2; exit 1; }
-echo "ok: println"
+run_std pr "hello 7 from println"
+cat > "$work/spawn.rt" <<'END'
+fn main() {
+    let thread = std::thread::spawn(|| 6u32 * 7);
+    let answer = thread.join().unwrap();
+    println!("the thread says {answer}");
+}
+END
+run_std spawn "the thread says 42"
+cat > "$work/traits.rt" <<'END'
+trait Sound {
+    fn count(&self) -> u32;
+}
+
+struct Dog;
+struct Cat;
+
+impl Sound for Dog {
+    fn count(&self) -> u32 {
+        3
+    }
+}
+
+impl Sound for Cat {
+    fn count(&self) -> u32 {
+        4
+    }
+}
+
+static ANIMALS: [&(dyn Sound + Sync); 2] = [&Dog, &Cat];
+
+fn main() {
+    let mut total = 0u32;
+    for animal in ANIMALS.iter() {
+        total = total * 10 + animal.count();
+    }
+    println!("sounds {total}");
+}
+END
+run_std traits "sounds 34"
