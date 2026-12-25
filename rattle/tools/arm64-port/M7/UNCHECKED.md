@@ -45,19 +45,20 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 ## Calls by name on a Mac
 
-No theorem about a whole program covers the calls of macOS's table yet. Proved are two halves: the routine of a row asks
-for its call, where libSystem behaves as `Behaves` says, and a MIR call that the row allows meets that request. The
-theorem of the Darwin wrappers (`program_follows`) is about a start and routines that the compiler doesn't build.
+No theorem about a whole program covers the calls of macOS's table yet. Proved, for the routines that call by name:
+`read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
+as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
+as `Behaves` says, there is room for its function, and what the row finds reads the six argument words alone. That last
+premise holds of every row but isn't proved for all of them at once. The theorem of the Darwin wrappers
+(`program_follows`) is about a start and routines that the compiler doesn't build.
 
-Left out of the two halves too:
+Left out too:
 
 - The call `report`, which the runtime makes itself. The table has no row for it.
 - `readv`, `writev` and the other vectored calls, `sendmsg` and `recvmsg`: their memory is that of a list's buffers,
   which a row's kinds don't say.
 - `pread` of no bytes at offset 0: what is assumed of `_pread` there calls it a `read` with no room, so the row's
   assumption can't stand beside it.
-- `read`, `write` and `exit` aren't rows of the assumption. `read` and `write` are assumed by `IsDarwin`, but not yet
-  proved over the routines by name, and `exit` isn't either.
 
 ## What macOS does that no row says
 
