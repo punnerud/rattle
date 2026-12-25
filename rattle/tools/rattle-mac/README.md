@@ -138,6 +138,9 @@ fail the build. So does code that needs type tables at run time, and the error n
 a `dyn`'s method does, and in std `thread::spawn`, files and `lock().unwrap()` do. Rust crates,
 `--quick`, `--prove`, `--self-link`, `--axiom` and `--link-option` are refused.
 It is slow with much data, minutes for 256 MB, and [untested above that](../../tests/rattle-mac/large-programs.md).
+The MIR of the library crates is made once and kept in the store, in `mir/` (`library_mir.py`): a change of
+the compiler, of a library source or of its path makes it again. The MIR of crates with other names is made
+every time. Old entries are not removed: `mir/` can be deleted at any time.
 [The LLVM backend](../variant-b-llvm/README.md) is a tested prototype: compare the program's results with a
 baseline build. `tests/rattle-mac/unproved-o3.sh` does so for a program that calls C.
 
@@ -192,6 +195,7 @@ not given to the driver.
 - `RATTLE_BIN=... tests/rattle-mac/large-link.sh WORK` checks what happens above that limit if a later `ld` refuses the option.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
 - `RATTLE_BIN=... tests/rattle-mac/min-macos.sh WORK` checks the oldest macOS in the header of each kind of output, and that macOS 13.0 has the calls.
+- `tests/rattle-mac/library_mir_test.py` checks the store of the library's MIR with a stand-in compiler.
 - `tests/rattle-mac/redundant.sh WORK` tests [`library/redundant`](../../library/redundant/README.md), and that quick
   and LLVM `-O3` don't merge its runs.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large
