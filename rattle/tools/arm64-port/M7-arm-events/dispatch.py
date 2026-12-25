@@ -224,8 +224,7 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
                 F85D83A6 F81983A6 F85883A0 F85C83A1 F85F83A2 F9401042 F85F8042 @rattle_copy
                 F85F83A6 F85D80C6 AA0603E7 F85883A0 F85F83A8 F9401108 F85F0108 F2670108 54000120 D503201F
                 F85F83A8 F9401108 F85F8108 F100211F 54000068 D503201F F9400000 D10423A1 F85903A8 F85F80E6 D63F00C0""")
-    # All instruction words through the final backward RET. The final
-    # three alignment words before rattle_fill are not instructions.
+    # All instruction words through the final branch to the entry.
     checked = set()
     def copy_block(name, offset, pattern):
         expected = pattern.split()
@@ -235,30 +234,28 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
 
     copy_block("copy_small", 0, """F100445F 54000562 D503201F F100205F 54000123 D503201F
                F9400026 AB020021 F85F8023 F9000006 AB020000 F81F8003 D65F03C0""")
-    copy_block("copy_entry", 176, """AA0003E6 EB0100C6 EB0200DF 54000723 D503201F
-               F100805F 54000343 D503201F F102005F 540001C3 D503201F""")
-    copy_block("copy_loops", 268, """F100805F 54000103 D503201F AD407C3E AD007C1E
-               91008000 91008021 D1008042 17FFFFF8 F100205F 54000103 D503201F
-               F9400026 F9000006 91002000 91002021 D1002042 17FFFFF8 F100105F 54000103""")
-    copy_block("copy_tail", 376, "F100045F 54000103")
-    copy_block("copy_ret", 412, "D65F03C0")
+    copy_block("copy_entry", 176, """AA0003E6 EB0100C6 EB0200DF 540007C3 D503201F F100805F 54000443 D503201F
+               F102005F 540001C3 D503201F""")
     copy_block("copy_edges", 52, """F100105F 54000123 D503201F B9400026 AB020021 B85FC023 B9000006 AB020000 B81FC003 D65F03C0
                F100085F 54000123 D503201F 79400026 AB020021 785FE023 79000006 AB020000 781FE003 D65F03C0
                F100045F 54000123 D503201F 39400026 AB020021 385FF023 39000006 AB020000 381FF003 D65F03C0 D65F03C0""")
-    copy_block("copy_bulk", 220, """AD407C3E AD007C1E AD417C3E AD017C1E AD427C3E AD027C1E
-               AD437C3E AD037C1E 91020000 91020021 D1020042 17FFFFF2""")
-    copy_block("copy_fours", 348, "D503201F B9400026 B9000006 91001000 91001021 D1001042 17FFFFF8")
-    copy_block("copy_ones", 384, "D503201F 39400026 39000006 91000400 91000421 D1000442 17FFFFF8")
-    copy_block("copy_reverse", 416, """AB020000 AB020021 F100805F 54000343 D503201F F102005F 540001C3 D503201F
-               AD7F7C3E AD3F7C1E AD7E7C3E AD3E7C1E AD7D7C3E AD3D7C1E AD7C7C3E AD3C7C1E
-               D1020000 D1020021 D1020042 17FFFFF2 F100805F 54000103 D503201F AD7F7C3E AD3F7C1E
-               D1008000 D1008021 D1008042 17FFFFF8 F100205F 54000103 D503201F F85F8026 F81F8006
-               D1002000 D1002021 D1002042 17FFFFF8 F100105F 54000103 D503201F B85FC026 B81FC006
-               D1001000 D1001021 D1001042 17FFFFF8 F100045F 54000103 D503201F 385FF026 381FF006
-               D1000400 D1000421 D1000442 17FFFFF8 D65F03C0""")
-    if checked != set(range(0, 644, 4)):
+    copy_block("copy_bulk", 220, """AD407C3E AD007C1E AD417C3E AD017C1E AD427C3E AD027C1E AD437C3E AD037C1E
+               91020000 91020021 D1020042 17FFFFF2""")
+    copy_block("copy_loops", 268, """F100805F 54000103 D503201F AD407C3E AD007C1E 91008000 91008021 D1008042
+               17FFFFF8""")
+    copy_block("copy_last", 304, """B10080DF 540002A8 D503201F AB020021 AB020000 AD7F7C3E AD3F7C1E D65F03C0""")
+    copy_block("copy_words", 336, """B10080DF 540001A8 D503201F F9400026 F9400423 F9000006 F9000403 AB020021
+               AB020000 F85F0026 F85F8023 F81F0006 F81F8003 D65F03C0""")
+    copy_block("copy_close", 392, """F100405F 54000123 D503201F F9400026 F9000006 F9400426 F9000406 91004000
+               91004021 D1004042 17FFFF94""")
+    copy_block("copy_reverse", 436, """AB020021 AB020000 F102005F 540001C3 D503201F AD7F7C3E AD3F7C1E AD7E7C3E
+               AD3E7C1E AD7D7C3E AD3D7C1E AD7C7C3E AD3C7C1E D1020000 D1020021 D1020042
+               17FFFFF2 F100805F 54000103 D503201F AD7F7C3E AD3F7C1E D1008000 D1008021
+               D1008042 17FFFFF8 F100405F 54000123 D503201F F85F8026 F81F8006 F85F0026
+               F81F0006 D1004000 D1004021 D1004042 EB020000 EB020021 17FFFF6D""")
+    if checked != set(range(0, 592, 4)):
         raise ValueError("missing copy instructions")
-    helper, words = body("rattle_copy", 0, 161)
+    helper, words = body("rattle_copy", 0, 148)
     # Independently decode the same words in AnTT. The grammar of these
     # blocks carries widths, pointer updates, register routing and targets.
     at = 0
@@ -278,35 +275,35 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
     for width in (8, 4, 2, 1):
         decoded(f"edge_{width}", 10, f"edge_block {at} {width}")
     decoded("zero", 1, "[ ret_copy ]")
-    decoded("guard", 5, "[ move_x 0 6, flagged true 6 1 6, flagged true 6 2 31, branch_if 3 416, nop_copy ]")
-    for backward, target in (("false", 304), ("true", 532)):
-        if backward == "true":
-            decoded("ends", 2, "[ flagged false 0 2 0, flagged false 1 2 1 ]")
-        decoded(f"test_{backward}", 3, f"[ compare_imm 2 32, branch_if 3 {target}, nop_copy ]")
-        decoded(f"bulk_{backward}", 15, f"bulk_block {backward} {at}")
-        for width in (32, 8, 4, 1):
-            decoded(f"loop_{backward}_{width}", 9, f"loop_block {backward} {at} {width}")
-        decoded(f"ret_{backward}", 1, "[ ret_copy ]")
-        field_names = ("bulk", "pairs", "words", "halves", "bytes")
-        block_names = [f"bulk_{backward}"] + [f"loop_{backward}_{w}" for w in (32, 8, 4, 1)]
-        fields = "; ".join(f"{k} = {decoded_blocks[v]}" for k, v in zip(field_names, block_names))
-        loops = "forward_code" if backward == "false" else "reverse_code"
-        output.append(f"\nabbrev pub {loops} : Loops\n{loops} = record {{ {fields} }}\n")
-        emit("trace_" + backward, f"(n : ℕ) → Done {loops} n",
-             f"pipeline {backward} {target-96}")
+    decoded("guard", 5, "GuardOps")
+    decoded("test", 3, "TestOps")
+    decoded("bulk_false", 15, f"bulk_block false {at}")
+    decoded("loop_false", 9, f"loop_block false {at} 32")
+    decoded("close_long", 3, "CloseOps")
+    decoded("last", 5, "LastOps")
+    decoded("close_short", 3, "CloseOps")
+    decoded("words", 11, "WordsOps")
+    decoded("half_false", 10, f"HalfOps false {at}")
+    decoded("again_false", 1, "[ branch_to 0 ]")
+    decoded("ends", 2, "EndOps")
+    decoded("bulk_true", 15, f"bulk_block true {at}")
+    decoded("loop_true", 9, f"loop_block true {at} 32")
+    decoded("half_true", 10, f"HalfOps true {at}")
+    decoded("again_true", 3, "BackOps")
 
     emit("machine_entry", f"""(cpu : CopyCPU) (s d n : ℕ) →
         Round (walk ({decoded_blocks["entry"]}) (start_cpu cpu 0 s d n))
             (cond (leb 17 n) 176 12) s d n cpu.ram""", "entry_pc")
     emit("machine_guard", f"""(cpu : CopyCPU) (s d n : ℕ) →
         let out = walk ({decoded_blocks["guard"]}) (start_cpu cpu 176 s d n) in
-        (out.pc ≡ cond (forward_guard s d n) 196 416)
-        × (out.x 0 ≡ d) × (out.x 1 ≡ s) × (out.x 2 ≡ n) × (out.ram ≡ cpu.ram)""",
+        (out.pc ≡ cond (forward_guard s d n) 196 436)
+        × (out.x 0 ≡ d) × (out.x 1 ≡ s) × (out.x 2 ≡ n) × (out.ram ≡ cpu.ram)
+        × (out.x 6 ≡ gap s d)""",
          "guard_trace")
     emit("machine_ends", f"""(cpu : CopyCPU) (s d n : ℕ) →
         s + n < 2 ^ 64 → d + n < 2 ^ 64 →
-        Round (walk ({decoded_blocks["ends"]}) (start_cpu cpu 416 s d n))
-            424 (s + n) (d + n) n cpu.ram""", "ends_trace")
+        Round (walk ({decoded_blocks["ends"]}) (start_cpu cpu 436 s d n))
+            444 (s + n) (d + n) n cpu.ram""", "ends_trace")
     for pc, width in zip((12, 52, 92, 132), (8, 4, 2, 1)):
         ops = decoded_blocks[f"edge_{width}"]
         emit(f"skip_{width}", f"""(cpu : CopyCPU) (s d n : ℕ) → n < {width} →
@@ -317,29 +314,21 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
             let out = walk ({ops}) (start_cpu cpu {pc} s d n) in
             (out.pc ≡ cpu.x 30) × (out.ram ≡ edges cpu.ram s d n {width})""",
              f"λ cpu s d n fits. return_edge cpu {pc} s d {width} n fits omega")
-    for path, pc in (("false", 196), ("true", 424)):
-        ops = decoded_blocks["test_" + path]
-        emit("bypass_" + path, f"""(cpu : CopyCPU) (s d n : ℕ) →
-            Round (walk ({ops}) (start_cpu cpu {pc} s d n))
-            (cond (leb 32 n) {pc+12} {pc+108}) s d n cpu.ram""",
-             f"λ cpu. bypass_pc cpu {pc}")
-    for name in ("zero", "ret_false", "ret_true"):
-        ops = decoded_blocks[name]
-        emit("return_" + name, f"""(cpu : CopyCPU) →
-            ((walk ({ops}) cpu).pc ≡ cpu.x 30) × ((walk ({ops}) cpu).ram ≡ cpu.ram)""",
-             "λ cpu. (refl, refl)")
+    emit("machine_test", f"""(cpu : CopyCPU) (s d n : ℕ) →
+        Round (walk ({decoded_blocks["test"]}) (start_cpu cpu 196 s d n))
+            (cond (leb 32 n) 208 336) s d n cpu.ram""", "λ cpu. bypass_pc cpu 196")
+    for name, pc in (("long", 304), ("short", 336)):
+        emit("machine_close_" + name, f"""(cpu : CopyCPU) (s d n : ℕ) →
+        Round (walk ({decoded_blocks["close_" + name]}) (start_cpu cpu {pc} s d n))
+            (cond (close_guard (cpu.x 6)) 392 {pc+12}) s d n cpu.ram""", f"λ cpu. close_pc cpu {pc}")
+    emit("return_zero", f"""(cpu : CopyCPU) →
+            ((walk ({decoded_blocks["zero"]}) cpu).pc ≡ cpu.x 30)
+            × ((walk ({decoded_blocks["zero"]}) cpu).ram ≡ cpu.ram)""", "λ cpu. (refl, refl)")
 
-    emit("decoded_run", """(m : Bytes) (s d n : ℕ) →
-        Runs forward_code reverse_code m s d n (memmove m s d n)""",
-         "λ m s d n. run_exists forward_code reverse_code m s d n (trace_false n) (trace_true n)")
-    emit("decoded_copy", """(m : Bytes) (s d n : ℕ) → s + n < 2 ^ 64 → d + n < 2 ^ 64 →
-        Moved m (memmove m s d n) s d n""",
-         """λ m s d n src dst. runs_safe forward_code reverse_code m s d n
-        (memmove m s d n) src dst (decoded_run m s d n)""")
     if at != 4 * len(words):
         raise ValueError("incomplete decoder coverage")
     # A single image backs every fetch. Loaded checks the implicit PC
-    # after every word, including each block boundary and both returns.
+    # after every word, including each block boundary and the two ways back.
     raw_words = ", ".join(map(str, words))
     if len(copy_sites) != 4 or len({pc for pc, _, _ in copy_sites}) != 4:
         raise ValueError("review worker copy sites")
@@ -373,18 +362,16 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
         return product(loaded(count), "refl")
 
     short = product(*([checked(10)] * 4), loaded(1))
-    loops = product(checked(3), checked(15), *([checked(9)] * 4), loaded(1))
+    forward = product(checked(3), checked(15), checked(9), checked(3), loaded(5),
+                      checked(3), loaded(11), checked(10), checked(1))
+    backward = product(checked(2), checked(15), checked(9), checked(10), checked(3))
     emit("retained_program", "CopyImage copy_image_words",
-         product(checked(3), short, checked(5), loops, checked(2), loops))
+         product(checked(3), short, checked(5), forward, backward))
     emit("fetched_move", """(cpu : CopyCPU) (s d n : ℕ) →
         s + n < 2 ^ 64 → d + n < 2 ^ 64 →
         (out : CopyCPU) × PathCPU copy_image_words (start_cpu cpu 0 s d n) out
         × (out.pc ≡ cpu.x 30) × Moved cpu.ram out.ram s d n""",
-         """λ cpu s d n src dst.
-        let trace = full_trace copy_image_words s d n retained_program src dst cpu in
-        let moved = decoded_copy cpu.ram s d n src dst in
-        (trace.0, trace.1, trace.2,
-         subst (λ ram. Moved cpu.ram ram s d n) (sym trace.3) moved)""")
+         "λ cpu s d n src dst. full_trace copy_image_words s d n retained_program src dst cpu")
     for (pc, bl, successor), size, role in zip(
             copy_sites, (48, 32, 16, 16), ("job", "task", "work", "final")):
         emit("landing_" + role,
