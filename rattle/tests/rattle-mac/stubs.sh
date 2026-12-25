@@ -33,12 +33,18 @@ status=0
 [ "$status" = 7 ] || { echo "FAIL: large_locals exited with $status, expected 7" >&2; exit 1; }
 echo "ok: large thread locals go through ld"
 
-# Programs with pointers in statics, which the start has to fill in, from our writer: its file has no symbol, `ld`'s has.
+# Programs with pointers in statics, which the start has to fill in, from our writer. build.sh compiles the objects and
+# links them with `cc`, so they are linked once more, by `rattle link`, and only that file counts.
 run_std() {  # NAME EXPECTED, with the source in $work/NAME.rt
     echo "$1 $1.rt std" > "$work/$1.crates"
-    RATTLE_BIN=$rattle "$here/../../tools/rattle-mac/build.sh" "$work/$1.crates" -o "$work/$1" > "$work/$1.log" 2>&1
-    [ "$("$work/$1")" = "$2" ] || { echo "FAIL: $1 ($work/$1.log)" >&2; exit 1; }
-    nm "$work/$1" 2>&1 | grep -q "no symbols" || { echo "FAIL: $1 was written through ld" >&2; exit 1; }
+    RATTLE_BIN=$rattle "$here/../../tools/rattle-mac/build.sh" "$work/$1.crates" -o "$work/$1.cc" --work "$work/$1.build" \
+        > "$work/$1.log" 2>&1
+    "$rattle" link --unproved --target aarch64-macos --library-crates $libs --crate-name "$1" --executable \
+        --output "$work/$1" $(cat "$work/$1.build/link.objects")
+    codesign -v "$work/$1"
+    [ "$("$work/$1")" = "$2" ] || { echo "FAIL: $1" >&2; exit 1; }
+    # Our writer's file has no symbol: one through `ld`, which the link falls back to, has.
+    ! nm "$work/$1" 2>/dev/null | grep -q . || { echo "FAIL: $1 was written through ld" >&2; exit 1; }
     echo "ok: $1"
 }
 printf 'fn main() {\n    let name = 7u32;\n    println!("hello {name} from println");\n}\n' > "$work/pr.rt"
