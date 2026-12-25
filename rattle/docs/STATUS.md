@@ -352,7 +352,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       **From a safe source, on macOS** (`source_theorem` in [`Sourced.antt`](../compiler/backend/arm64/darwin/lemmas/Sourced.antt)):
       for a program whose calls start threads as it goes, and a run of its words with an end, there are turns of the words as they lie,
       without gates, that the process of the source follows and that have no data race. It takes `IsDarwin` and, openly, that a started
-      thread begins as `pthread_create` was asked to begin it (`StartsAsAsked`). **No program is yet shown to meet every premise at
+      thread begins as `pthread_create` was asked to begin it (`StartsAsAsked`). Where the turns begin it asks only where the program's first
+      thread stands (`IsBegun`); before that it asked it of every thread, which no program whose new thread takes a step could meet. **No program is yet shown to meet every premise at
       once.** Those about the run of the words and `StartsAsAsked` are met by the small run
       ([`HandedStarts.antt`](../compiler/backend/arm64/darwin/lemmas/HandedStarts.antt)); those about the source program and its
       process aren't. Not proved: a thread's end and a join; runs without an end, and that a part of such a run that was cut off
