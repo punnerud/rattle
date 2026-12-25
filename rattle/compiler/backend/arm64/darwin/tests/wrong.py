@@ -410,9 +410,9 @@ wrong["an error number that isn't negated"] = (NM, ('  pub negates : HasWord ima
 # shows that a premise is used
 wrong["openat's mode from another register"] = (NM, ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 1, move 0 7,\n', '              7 3 1 g omega (code.before 7 omega) refl refl refl (fits_all 1) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 1), (27, w 15), (26, w 14), (25, w 13),\n'),
     ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 2, move 0 7,\n', '              7 3 2 g omega (code.before 7 omega) refl refl refl (fits_all 2) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 2), (27, w 15), (26, w 14), (25, w 13),\n'), 'runs_named')
-# accepted: below 2^31 both extensions give the same
-controls["an int's success zero-extended"] = (NM, ('extend_word int_answer = 0x93407C00  -- `SXTW X0, W0`\n', '        Library.gives {readable = readable} {writable = writable} Goal base start.registers.sp is_aligned\n          (omega only is_low) {value = count} {i = sbfm 0 0 31} 15 0 _ knows omega code refl refl refl refl\n          (grind_qf only (gives, knows.has)) rest\n    widens_answer {readable} {writable} long_answer Goal count word code gives knows rest =\n'),
-    ('extend_word int_answer = 0xD3407C00  -- `SXTW X0, W0`\n', '        Library.gives {readable = readable} {writable = writable} Goal base start.registers.sp is_aligned\n          (omega only is_low) {value = count} {i = ubfm 0 0 31} 15 0 _ knows omega code refl refl refl refl\n          (rw knows.has.1.0 (omega only gives)) rest\n    widens_answer {readable} {writable} long_answer Goal count word code gives knows rest =\n'))
+# accepted: another proof of the same bound, so that the file is checked again and nothing is refused
+controls["an int's count bounded by another tactic"] = (NM, ('below_2_63 int_answer _ _ is = omega only is\n',),
+    ('below_2_63 int_answer _ _ is = grind_qf only is\n',))
 steps_at = {"a new stack without room": "keeps_promise", "a quiet call in the program's code": "sp_stays"}
 for name, (file, old, new) in solved.items():
     path, before, after, step = wrong[name]
