@@ -207,15 +207,19 @@ system's, and shared files name the system only through it:
 | Code: constants, error numbers, layouts, calls | `src/sys.rs` and `src/sys/linux.rt` | `macos/src/sys.rt` |
 | Contracts' words for a call | `specs/System/Sys.antt` (`specs.sys`) | `macos/specs/System/Sys.antt` |
 | Proofs' names for the calls' signatures | `proofs/System/Sys.antt` | `macos/proofs/System/Sys.antt` |
+| Proofs of what `sys::read` and `sys::write` give | `proofs/System/SysCalls.antt` | `macos/proofs/System/SysCalls.antt` |
 
 `tools/rattle-mac/lay_std.py` lays a Mac's std: this folder with `macos/` in front of it, without what `macos/absent`
 names.
+
+A module that isn't proved yet is named in `macos/unproved` and is empty in the std that proofs are built on
+(`lay_std.py --proved`): builds without a proof have it, and only there does the Mac's std declare C functions.
 
 What belongs in the layer: a number, a struct's layout, a call, or one call made of another system's two. A public
 contract in a shared file says what is true on every system, in the words of `specs.sys`: on Linux those are by
 definition what it said before. What a system alone has stays in its own module (`os::linux`, `os::macos`).
 
-To add a system, give it the three files of the table and a layer folder that `lay_std.py` puts in front.
+To add a system, give it the files of the table and a layer folder that `lay_std.py` puts in front.
 
 Upstream's std is Linux's. A change of a shared file merges as any other; where it adds a call or a number, it names it
 through `sys`, and each system's layer gets the name. A shared file here differs from upstream's only in such names.

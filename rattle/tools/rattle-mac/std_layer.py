@@ -31,6 +31,10 @@ NUMBERS = re.compile(r"^\s*(pub(\([a-z]+\))? )?const (E(PERM|NOENT|INTR|IO|BADF|
 ALLOWANCES = re.compile(r"^(abbrev )?(pub )?(call_named|calls_named|call_on|IsKnownCall\w*)\b", re.M)
 
 
+# The layer itself: each system's std has its own, under one name.
+LAYER = {"specs/System/Sys.antt", "proofs/System/Sys.antt", "proofs/System/SysCalls.antt"}
+
+
 def under(folder):
     for at, _, names in os.walk(folder):
         for name in names:
@@ -39,7 +43,7 @@ def under(folder):
 
 def main():
     copies = sorted(f for f in under(OVER) if f.split("/")[0] in ("src", "specs", "proofs")
-                    and os.path.exists(os.path.join(STD, f)))
+                    and f not in LAYER and os.path.exists(os.path.join(STD, f)))
     if sys.argv[1:] == ["--list"]:
         with open(LIST, "w") as out:
             out.write("".join(f + "\n" for f in copies))
