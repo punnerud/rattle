@@ -14,6 +14,7 @@ mod shared;
 use core::marker::Owns;
 use crate::fmt::{self, Debug, Formatter};
 use crate::fs::AsPath;
+use crate::fs::attributes::FileTypeExt;
 use crate::fs::file::other_calls::{SEEK_CUR, SEEK_END, SEEK_SET, to_count, to_position, to_unit};
 use crate::fs::logged::Logged;
 use crate::fs::path::Terminated;
@@ -210,14 +211,18 @@ impl Logged for File {
     }
 }
 
-/// What a read with no room gives on Linux: nothing, taken from nowhere. It only asks whether the descriptor is
-/// open, so one that isn't open for reading gives no error here.
+/// Whether none of the buffers that one call uses has room.
 #[partial]
 #[never_panics]
-#[unconfined]
-fn read_nothing(file: u32) -> io::Result<usize> {
-    io::described(io::decode(macos::fcntl_getfd(file, 1)))?;
-    Ok(0)
+fn has_no_room(buffers: &[IoSliceMut<'_>]) -> bool {
+    let mut index = 0;
+    while index < buffers.len() && index < 1024 {
+        if !buffers[index].is_empty() {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 impl Read for File {
@@ -229,9 +234,10 @@ impl Read for File {
     #[never_panics]
     #[unconfined]
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        // Changed from roscopeco's: no call where there is no room, since macOS's throws a waiting datagram away.
-        if buffer.is_empty() {
-            return read_nothing(self.descriptor());
+        // Changed from roscopeco's: macOS's `read` with no room throws a socket's waiting datagram away, where
+        // Linux's takes nothing, so no read is made of a socket then.
+        if buffer.is_empty() && self.metadata()?.file_type().is_socket() {
+            return Ok(0);
         }
         io::described(io::read(self.descriptor(), buffer))
     }
@@ -264,14 +270,10 @@ impl Read for File {
     #[unconfined]
     fn read_vectored(&mut self, buffers: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
         // As in `read`.
-        let mut index = 0;
-        while index < buffers.len() && index < 1024 {
-            if !buffers[index].is_empty() {
-                return io::described(io::read_vectored(self.descriptor(), buffers));
-            }
-            index += 1;
+        if has_no_room(buffers) && self.metadata()?.file_type().is_socket() {
+            return Ok(0);
         }
-        read_nothing(self.descriptor())
+        io::described(io::read_vectored(self.descriptor(), buffers))
     }
 }
 
