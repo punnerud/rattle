@@ -1027,7 +1027,7 @@ def run(job, out):
     try:
         if job.startswith("arm64") and job != "arm64-model":
             prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
-        if job == "arm64-ground": ground(prove, prove.Proof, tree, result); own_checks.run_mac_tables(result)
+        if job == "arm64-ground": ground(prove, prove.Proof, tree, result); own_checks.run_mac_tables(result, prove)
         elif job.endswith("-recheck"): recheck(prove, result, job.split("-")[0])
         elif job.split("-")[0] in SCRIPTS: run_script(job, out, result)
         elif job == "arm64-model": model(prove, result)
