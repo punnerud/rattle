@@ -26,6 +26,11 @@ def rules(folder):
 
 def below(folder, name, found):
     """The library and all below it, by folder. AnTT's own have their folder in antt/."""
+    # The model's table of calls is built by a repository rule, which gives it this folder and no dependency
+    # (`call_table.bzl`). What is here is an alias of it.
+    if ("alias", {"name": name, "actual": "@call_table//:table"}) in ((rule, {k: words.get(k) for k in ("name", "actual")}) for rule, words in rules(folder)):
+        found[folder] = "antt_library"
+        return
     its = next(((rule, words) for rule, words in rules(folder) if rule in ("antt_library", "antt_own_library") and words.get("name") == name), None)
     if its is None: raise SystemExit(f"{folder}:{name} is no library that this can read")
     at = f"{folder}/{its[1]['folder']}" if its[0] == "antt_own_library" else its[1].get("folder", folder)
