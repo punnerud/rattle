@@ -12,6 +12,7 @@ STARTING = "Starting"
 GRANTING = "Granting"
 ALLOWED = "GatedAllowed"
 GATED_RUN = "GatedRun"
+PLACING, STARTED, LIFTED, SPAWNED, HANDED, LATE = "Placing", "Started", "Lifted", "Spawned", "Handed", "Late"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -303,6 +304,15 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the steps that get an empty piece stop one short of the highest start", GATED_RUN, "past = 3", "past = 2", "call_under"),
     ("a start with a number past the bound opens a gate", GRANTING, "eqb (answer s 0) 0 && ltb (answer s 71) bound) (some", "eqb (answer s 0) 0) (some", "opened_gate"),
     ("the limit of the code with the gates leaves out the last gate", GRANTING, "top = parts.limit + 4 * bound + 4", "top = parts.limit + 4 * bound", "its_laws"),
+    ("a new thread's access has its place before its start", PLACING, "g.thread x ≡ suc k → pos k < at.place x", "g.thread x ≡ suc k → at.place x < pos k", "child"),
+    ("a thread's gate is that of the thread before it", STARTED, "pub has_gate : (t : ℕ) → its_gates (suc t) ≡ some (gate_at (suc t))", "pub has_gate : (t : ℕ) → its_gates (suc t) ≡ some (gate_at t)", "has_gate"),
+    ("the turns turn the graph's order of atomic accesses round", LIFTED, "→ graph_place t s < graph_place u i\n  unfolding lifted_run", "→ graph_place u i < graph_place t s\n  unfolding lifted_run", "lifted_order"),
+    ("what a step does is done at its slot without the gates", SPAWNED, "→ Done gated_code ram (run gated_code ram turns) t (done_at t s)", "→ Done gated_code ram (run gated_code ram turns) t s", "threads_in_turns"),
+    ("the new thread reads the next byte's value", HANDED, "gave 1 1 a ≡ a - 63)", "gave 1 1 a ≡ a - 62)", "child_reads"),
+    ("the new thread of the example has no barrier before its load", HANDED, "(cond (eqb pc 20) 0xD5033BBF", "(cond (eqb pc 20) 0xD503201F", "barrier_c"),
+    ("a granted start opens no gate", GRANTING, "(some (gate_of (answer s 71))) none) none", "none none) none", "grants"),
+    ("without the store after the call there is no race", LATE, "(cond (eqb pc 12) 0xB9000274", "(cond (eqb pc 12) 0xD503201F", "stores_word"),
+    ("the store after the call goes where the call left nothing", LATE, "(cond (eqb pc 12) 0xB9000274", "(cond (eqb pc 12) 0xB9000001", "stores_word"),
 ]
 
 
