@@ -433,6 +433,13 @@ compiler's:
 - **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps. The next section
   lists the differences. `targets.tsv` lists every crate whose theorem depends on the target, and for which targets
   `check.sh` proves it. The library is proved for both.
+- **What a Mac program does before `main`, as part of a whole process (M7.8, open).** The original's judgment for this,
+  `Start.Prepares` in `refinement/threads`, has no `mmap`, `mprotect` or `sysconf`. [`Early`](darwin/lemmas/Early.antt) is a
+  judgment of our own beside it: from the main thread's registers, it gets to a given state or ends with the overflow trap.
+  It runs instructions within loaded and mapped memory, and asks the kernel for what comes back and for any outcome that
+  the machine's `KernelStep` allows. `on_main_step` says that every step of the machine keeps this and that the thread's own
+  steps bring it nearer, so long as no other thread is there. It doesn't say that the kernel ever answers, and it isn't
+  joined with the theorem about a whole process, which still asks for `Prepares`.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
   `codegen/common/linking` that name x86's crates, and those that need them: [30 of 72 and 2 of 29](#what-is-left-out). A
