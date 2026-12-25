@@ -19,9 +19,27 @@ TABLES = ["tables contracts", "tables theorem"]
 RUNTIME = ["runtime contracts", "runtime theorem"]
 LINK = ["link contracts", "link theorem"]
 ADAPTERS = ["adapters contracts", "adapters theorem"]
+LEAVING = ["arm64_leaving contracts", "arm64_leaving theorem"]
+LEAVES = "leaving/src/lib.rt"
+OBJECT = ["object contracts", "object theorem"]
+FITS = "../object/src/fits.rt"
 
 # (name, the lemma or function that has to refuse it, the steps, what to change)
 REFUSED = [
+    ("any word will do where a `b` or `bl` is filled in", "is_branch", OBJECT, [
+        (FITS, "word / 0x400_0000 % 32 == 5", "word / 0x400_0000 % 32 == 5 || word != 0")]),
+    ("a page offset may be filled into a word of another kind", "fits", OBJECT, [
+        (FITS, "is_add(read(bytes, offset + 4))", "(is_add(read(bytes, offset + 4)) || is_access(read(bytes, offset + 4)))")]),
+    ("finished code that may write X18", "is_apart", LEAVING, [
+        (LEAVES, "register < 18 || register >= 30", "register < 19 || register >= 30")]),
+    ("finished code that may write X29", "is_apart", LEAVING, [
+        (LEAVES, "register < 18 || register >= 30", "register < 18 || register >= 29")]),
+    ("a pair may load any second register", "is_low", LEAVING, [
+        (LEAVES, "\n        && (!is_pair || is_apart(word / 0x400 % 32))", "")]),
+    ("an access may move any base", "is_low", LEAVING, [
+        (LEAVES, "\n        && (!moves_base || is_apart(word / 32 % 32))", "")]),
+    ("CASAL may hand back in any register", "is_low", LEAVING, [
+        (LEAVES, "\n        && (word / 0x200000 % 512 != 71 || is_apart(word / 0x10000 % 32))", "")]),
     ("an image of nearly 4 GiB", "is_small", TO_PROGRAMS, [
         ("theorems/specs/Runs.antt",
          "use ℕ, ◌≤◌",
@@ -873,6 +891,10 @@ ORDER_ONLY = []
 
 # The same as one that is refused, but right.
 CONTROLS = [
+    ("control, only a comment in the check of a relocation's word", OBJECT, [
+        (FITS, "/// Where the first relocation is that", "/// The place of the first relocation that")]),
+    ("control, only a comment in the check for X18 to X29", LEAVING, [
+        (LEAVES, "/// Whether each word is by the rule.", "/// Whether each word is by this rule.")]),
     ("control, the same words for a processor whose registers are read as words", TO_THEOREMS, [
         ("theorems/lemmas/Linking.antt",
          """

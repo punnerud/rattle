@@ -50,7 +50,7 @@ x64_convention {O}x86/convention core x64 goal_lemmas std
 x64_machine {O}x86/target core equation ids wide_low low_func low_pairs support alloc_theory x64_convention wide_x64_low x64 machine x64_support goal_lemmas std_lemmas std
 x64_layout {O}x86/layout core ids ids_func wide_low low_func refusal block_order wide_run support abi_theory x64_asm wide_x64_low x64_machine x64_layout_theory parts x64_encode x64 machine x64_support goal_lemmas std_lemmas std
 hooks {B}hooks core goal_lemmas std
-o3_emit {O}emit core arm64_performs x64_refinement o3_graph o3_interface o3_bytes o3_emission ids image wide_low low_func refusal wide_run support image_theory abi_theory x64_asm x64_assemble x64_layout wide_x64_low x64_machine x64_assemble_theory x64_layout_theory hooks object x64 machine base stack goal_lemmas std
+o3_emit {O}emit core arm64_leaving arm64_performs x64_refinement o3_graph o3_interface o3_bytes o3_emission ids image wide_low low_func refusal wide_run support image_theory abi_theory x64_asm x64_assemble x64_layout wide_x64_low x64_machine x64_assemble_theory x64_layout_theory hooks object x64 machine base stack goal_lemmas std
 o3_refinement {B}codegen/common/refinement core layout recipes x64_refinement x64_backend o3_graph o3_interface mid wide_run object assembler machine mir std
 o3_tracking {B}codegen/common/tracking core layout x64_refinement o3_interface mid wide_run object assembler machine mir std
 o3_rules {B}codegen/common/rules core layout x64_refinement x64_backend o3_graph o3_interface o3_refinement o3_tracking mid wide_run object assembler assembler_theory machine mir std
@@ -1665,6 +1665,10 @@ WRONG = [
         (PACKED_WORDS, "decode (0x6F7A0411 + n * 32) ≡ some (richer (Richer.shift_right 3 6 17 n))", "decode (0x6F790411 + n * 32) ≡ some (richer (Richer.shift_right 3 7 17 n))"),
         (SHIFTING, "Richer.shift_right 3 6 17 b", "Richer.shift_right 3 7 17 b")], None, "arm64_performs contracts"),
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
+    ("code that may write X18 to X29 is handed out all the same", PASS, "if !leaving::are_low(lines, &ends, &bytes) {", "if !leaving::are_low(lines, &ends, &bytes) && bytes.is_empty() {", "o3_emit theorem"),
+    ("the first line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are && (its_own || position == 0);", "o3_emit theorem"),
+    ("a line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are || its_own;", "o3_emit theorem"),
+    ("no line's words are looked at for X18 to X29", O + "emit/src/encode/leaving.rt", "are_low(&bytes[start..end])", "are_low(&bytes[start..start])", "o3_emit theorem"),
 ]
 
 # Mistakes that these theorems don't catch, since they are about one thread. None is known now: a compare-exchange without its barrier

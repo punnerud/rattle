@@ -357,6 +357,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](../tools/arm64-port/M7-fetch-add/) and
     [acquire/release visibility](../tools/arm64-port/M7-rmw-sync/) cover selected operations.
+    **X18 to X29.** macOS keeps X18 for itself, and C's functions have to leave X19 to X29 as they were. O3 and Quick look at each word of their
+    finished code and refuse a function with a word that may write one of them: O3's function then goes to Quick. Their theorems say that the code
+    they hand out has no such word, and `arm64_leaving` that such a word decodes to nothing or to an instruction that leaves those registers alone.
+    Of the baseline, `arm64_theory` says the same of each instruction's own words. These are accepted with the proof store, not from nothing, for
+    the sources as for x86_64-linux. Before a Mach-O writer fills in a relocation, it asks that an instruction of the relocation's kind stands
+    there, and refuses the program otherwise. `arm64_theory` says of each such filling that words by the rule stay by the rule. Not covered:
+    a whole list of relocations filled in one after another, data words among the code, relocations that Apple's `ld` fills in, the ELF linker
+    and relinking, routines written by hand, and C. It hasn't been counted how often a function is refused.
   - [ ] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
     Open: `with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`, which add the runtime to a Mac program, have no contract.
