@@ -10,6 +10,7 @@ CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tab
 ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Touched", "Mapped", "Reused"
 STARTING = "Starting"
 GRANTING = "Granting"
+ALLOWED = "GatedAllowed"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -289,6 +290,10 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("without barriers the new owner can't load the old value", REUSED, "never_with_barriers : IsAllowed (hands_over true) → ⊥", "never_with_barriers : IsAllowed (hands_over false) → ⊥", "never_with_barriers"),
     ("with barriers it can", REUSED, "IsFormed (hands_over false) × IsAllowed (hands_over false)", "IsFormed (hands_over true) × IsAllowed (hands_over true)", "old_value_without_barriers"),
     ("the kernel's updates order what is around them", REUSED, "by_system = λ n. ltb 2 n && ltb n 9;", "by_system = λ _. false;", "old_value_without_barriers"),
+    ("a started thread may access memory before its own barrier", ALLOWED, "(g.thread f ≡ suc k) × (g.slot f < g.slot x)\n", "(g.thread f ≡ suc k) × (g.slot f ≤ g.slot x)\n", "at_base"),
+    ("the parent may access memory between its barrier and the call", ALLOWED, "g.thread x ≡ suc (s.parent k) → suc (g.slot x) ≡ s.step k → ⊥", "g.thread x ≡ suc (s.parent k) → suc (g.slot x) ≡ suc (s.step k) → ⊥", "in_thread"),
+    ("the graph says that a thread started before its parent's barrier", ALLOWED, "g.started_at (suc k) ≡ s.step k\n", "g.started_at (suc k) ≡ s.step k - 2\n", "to_child"),
+    ("what reaches one start's gate counts as before what any other's leads to", ALLOWED, "pub order : Later from to\n        pub head : Head from a", "pub order : Later from from\n        pub head : Head from a", "via_accesses"),
 ]
 
 
