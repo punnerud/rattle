@@ -173,7 +173,7 @@ an intrinsic with macOS's name) where upstream makes Linux's, with contracts tha
 | `os/fd/owned.rt`, `os/unix.rt`, `os/unix/net.rt` | calls |
 | `os/unix/net/address.rt` | no `SocketAddrExt`: macOS has no abstract names |
 | `process.rt` | calls (`_exit`) |
-| `signal.rt` | a kqueue in place of a signalfd; `Signal::number` gives macOS's numbers |
+| `signal.rt` | a kqueue in place of a signalfd; `Signal::number` and `from_number` use the system's numbers, which are macOS's (`SIGUSR1` 30, not 10) |
 | `sys.rt` | new: the C declarations that `os::darwin` needs |
 | `thread/builder.rt`, `thread/sleeping.rt` | macOS's errno numbers |
 | `thread/parallelism.rt` | `sysconf`; no affinity mask |
