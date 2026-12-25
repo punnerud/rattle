@@ -32,3 +32,10 @@ status=0
 "$work/large_locals" || status=$?
 [ "$status" = 7 ] || { echo "FAIL: large_locals exited with $status, expected 7" >&2; exit 1; }
 echo "ok: large thread locals go through ld"
+
+# A program on std has pointers in its statics, which our writer can't fill: it has to come out through `ld`, and print.
+printf 'fn main() {\n    let name = 7u32;\n    println!("hello {name} from println");\n}\n' > "$work/pr.rt"
+echo 'pr pr.rt std' > "$work/pr.crates"
+RATTLE_BIN=$rattle "$here/../../tools/rattle-mac/build.sh" "$work/pr.crates" -o "$work/pr" > "$work/pr.log" 2>&1
+[ "$("$work/pr")" = "hello 7 from println" ] || { echo "FAIL: println ($work/pr.log)" >&2; exit 1; }
+echo "ok: println"
