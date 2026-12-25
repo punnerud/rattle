@@ -19,8 +19,9 @@ It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
 `ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
 Add `--linked /path/to/quick` for the matching arm64 executable and
-twenty-two additional negative checks (171 total). This mode reads the two
-Mach-O files without executing them.
+twenty-three additional negative checks (172 total). This mode reads the two
+Mach-O files without executing them. `M5-quick/compare-std.py --atomic
+--prove-atomics`, and so `regression.sh`, runs it.
 
 The checker runs all mutations in one AnTT invocation. Each mutation
 has its own theorem and private copies of changed dependencies. A

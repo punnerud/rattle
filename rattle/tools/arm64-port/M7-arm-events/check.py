@@ -427,6 +427,7 @@ def main():
                     ("linked_job_stores", 0xF9001670, 0xF9001270),
                     ("loaded_entry", 0xF81F03A0, 0xF81F03A1),
                     ("nonplain_target", 0xC8F0FE20, 0xC8F0FC20),
+                    ("nonplain_target", 0xD50339BF, 0xD503201F),
                     ("linked_fill", 0xC8F0FE20, 0xC8F07E20),
                     ("term_advance", 0xB1001021, 0xB1000C21),
                     ("layout_items", 0x79400021, 0x79400421),
