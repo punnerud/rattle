@@ -32,6 +32,13 @@ DARWIN = Path(__file__).resolve().parent / "darwin"
 # Tests that state a fact about Linux. The original still runs and gets its own verdict. The extra variant
 # `darwin` runs the same Rattle program with the attribute replaced, or with C sources from darwin/, and
 # `darwin-dev` does that with the other code generator.
+# What `tests/library/io:extensions` does with abstract names, which the Mac's variant leaves out.
+EXTENSIONS_ABSTRACT = """    let address = SocketAddr::from_abstract_name(b"a\\0b")?;
+    println!("{:?} {:?} {}", address.as_abstract_name(), address.as_pathname(), address.is_unnamed());
+    println!("{:?}", SocketAddr::from_pathname("a")?.as_abstract_name());
+    println!("{:?}", SocketAddr::from_abstract_name([1; 108]).map_err(|error| error.to_string()).err());
+    println!("{}", SocketAddr::from_abstract_name([1; 107]).is_ok());
+"""
 ADAPTED = {
     "tests/ffi/callbacks:callbacks": {},
     "tests/ffi/environment:cleared": {},
@@ -43,10 +50,29 @@ ADAPTED = {
     # Apple's convention passes variadic arguments on the stack, so snprintf has to be declared as variadic.
     "tests/ffi/values:values": {"root": ROOT / "tests/ffi/values/src/main.rt"},
     # APFS refuses a file name that is not UTF-8, so this one is.
-    "tests/library/paths:tree": {"root_text": (r'b"\xff"', r'b"\xc3\xbf"'), "expected_text": (r"\xFF", "\u00ff")},
-    # /dev/null is device 3:2 and not 1:3.
-    "tests/library/io:extensions": {"expected_text": ("259 259", "770 770")},
+    # And a loop of links is error 62 there.
+    "tests/library/paths:tree": {"root_text": (r'b"\xff"', r'b"\xc3\xbf"'),
+                                 "expected_text": [(r"\xFF", "\u00ff"), ("Err(Some(40))", "Err(Some(62))")]},
     "tests/library/process:variables": {"expected_text": ("x86_64 lib .so so", "aarch64 lib .dylib dylib")},
+    # std::os::linux's trait of a file's status becomes macOS's, abstract socket names are Linux's alone, and
+    # /dev/null is device 3:2, which macOS numbers 3 << 24 | 2.
+    "tests/library/io:extensions": {
+        "root_text": [("os::linux::fs::MetadataExt", "os::macos::fs::MetadataExt"),
+                      ("use std::os::linux::net::SocketAddrExt;\n", ""),
+                      ("use std::os::unix::net::SocketAddr;\n", ""),
+                      (EXTENSIONS_ABSTRACT, "")],
+        "expected_text": [("259 259", "50331650 50331650"),
+                          ('Some([97, 0, 98]) None false\nNone\nSome("abstract socket name must be shorter than SUN_LEN")'
+                           '\ntrue\n', "")]},
+    # macOS sends to a group from 127.0.0.1 only with IP_MULTICAST_IF, which std has no call for, and by a route that
+    # a Mac may not have. So no datagram is sent; joining, leaving and the options are checked.
+    "tests/library/net:options": {
+        "root_text": [('    sender.send_to(&[1], (group, port))?;\n', ""), ('    sender.send_to(&[2], (group, port))?;\n', ""),
+                      ('    let mut received = [0; 1];\n    member.recv(&mut received)?;\n    println!("{received:?}");\n', "")],
+        "expected_text": ("[2]\n", "")},
+    # macOS knows 41 and 58.
+    "tests/library/io:unknown_codes": {"root_text": ("[41, 58,", "[141, 158,"),
+                                       "output_file": ROOT / "tests/library/io/unknown_codes.macos.stdout"},
     # Its limit on addresses finds stacks that are never freed. macOS has none, so this checks only the rest.
     "tests/ffi/threads:threads": {"ulimits": ["-s 8192"]},
     # The system's numbers are macOS's: ECONNREFUSED 61, EADDRINUSE 48, EAGAIN 35, ELOOP 62.
@@ -67,6 +93,19 @@ ADAPTED = {
     # The message names the host.
     "tests/language/errors:target_test": {"expected_text": ("x86_64-linux", "aarch64-macos")},
 }
+# These state facts about Linux: their native rows are skipped, and say which variant stands for them on a Mac.
+LINUX_ONLY = {
+    "tests/library/paths:tree": "a file name that is not UTF-8",
+    "tests/library/io:extensions": "std::os::linux, abstract socket names, Linux's device numbers",
+    "tests/library/process:variables": "x86-64 Linux's constants",
+    "tests/library/io:streams": "Linux's error numbers",
+    "tests/library/net:sockets": "Linux's error numbers",
+    "tests/library/net:unix_names": "a socket path of 107 bytes",
+    "tests/library/paths:flags": "Linux's open flags",
+    "tests/library/net:options": "Linux's choice of interface for a multicast from 127.0.0.1",
+    "tests/library/io:unknown_codes": "codes that Linux has no name for",
+} | {f"tests/programs/linux/{name}:{name}": "calls std::os::linux" for name in
+     ("exists", "options", "others", "sockets", "tcp", "unclaimed")}
 # Seconds for `rattle interpret` to run a program. `sorts` takes 5 minutes on an M3 Pro, and twice that on a busy one.
 INTERPRET_LIMIT = 600
 INTERPRET_LIMITS = {"tests/library/sorting:sorts": 1800}
@@ -460,7 +499,8 @@ class Runner:
         return f"exit {status}"
 
     def compare(self, t, work):
-        expected = (t["folder"] / t["output"]).read_bytes() if t.get("output") else b""
+        output = t.get("output_file", t.get("output"))
+        expected = (t["folder"] / output).read_bytes() if output else b""
         if "expected_text" in t:
             for old, new in pairs(t["expected_text"]):
                 expected = expected.decode().replace(old, new).encode()
@@ -582,6 +622,9 @@ class Runner:
         reason = excluded(t, variant)
         if reason:
             return reason
+        if variant in ("baseline", "dev") and label in LINUX_ONLY:
+            has = f"the Mac's variant is darwin{'-dev' if variant == 'dev' else ''}" if label in ADAPTED else "no Mac variant"
+            return "skip", f"Linux only ({LINUX_ONLY[label]}); {has}"
         work = self.out / "cases" / re.sub(r"[^\w.]", "-", f"{label}-{variant}")
         subprocess.run(["rm", "-rf", work], check=True)
         work.mkdir(parents=True)
