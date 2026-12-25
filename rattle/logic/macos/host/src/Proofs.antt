@@ -10,22 +10,22 @@ from RattleCallTable.Linux.External.Signature use Result
 from RattleDenotation.Platform use SystemCall
 from RattleLanguage.Options use bind
 from RattleLanguage.Target use is_report, x86_64
-from RattleLinux.Translation use call_with, is_unbounded, limit_of
+from RattleLinux.Translation use Kind, call_with, is_unbounded, limit_of
 from RattleLinuxHost.Lists use has_list
 from RattleLinuxHost.Messages use has_header
 from RattleLinuxHost.Parameters use params_of, parse
 from RattleLinuxHost.Proofs use has_exit, has_row
 from RattleMacos.Calls use Row, rows
 from RattleMacos.SystemCalls use
-    find_row, macos_calls, meaning, same_name, sending_flags, test_for
+    call_answering, find_row, is_success_word, macos_calls, meaning, same_name, sending_flags, test_for
 from RattleSpecs.SystemCalls use
-    CallSignature, HasCallAs, Parameter, at_cursor as from_cursor, at_offset as from_offset, returns_number,
+    CallSignature, HasCallAs, IsAnswer, LoadsList, footprint_of, operands_of, Parameter, at_cursor as from_cursor, at_offset as from_offset, returns_number,
     returns_count, returns_word, sends_bytes, stops_program, takes_buffers, takes_header
 from native.List use get_or
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], map, ◌∷◌
-from std.Option use Option, none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub Described : (name : String) → Type 0
 Described name =
@@ -54,18 +54,55 @@ abbrev if_bounded : (row : Row) (parameters : List Parameter)
 if_bounded row parameters = elim (is_unbounded row.result (params_of 0 parameters)) as
     (λ b. Option (b ≡ false)) [ true ↦ none | false ↦ some refl ]
 
+abbrev left_of : (a b : Bool) → (a && b) ≡ true → b ≡ true
+left_of true _ both = both
+left_of false _ never = absurd (cc only never)
+
+-- A signature of `call_with`'s holds of `call_answering`, which only answers less.
+abbrev narrowed : {reports : Bool} {table other : String → Option SystemCall} {name : String}
+    {signature : CallSignature} (may_pass : List ℕ → Bool) (result : Result) (kinds : List Kind)
+    → HasCallAs reports x86_64 table name signature
+    → table name ≡ some (call_with may_pass result kinds)
+    → other name ≡ some (call_answering may_pass result kinds)
+    → HasCallAs reports x86_64 other name signature
+narrowed may_pass result kinds has in_table listed =
+    let base = call_with may_pass result kinds in
+    let same : has.row ≡ base = some-injective has.row base (sym has.listed ∙ in_table) in
+    record {
+      row = call_answering may_pass result kinds;
+      listed = listed;
+      kind = has.kind;
+      loads = subst (λ (row : SystemCall). LoadsList x86_64 row _) same has.loads;
+      has_footprint = λ arguments fits lent defined header list.
+          subst
+              (λ (row : SystemCall).
+                  row.footprint header list (operands_of x86_64 arguments) ≡ some (footprint_of arguments))
+              same (has.has_footprint arguments fits lent defined header list);
+      accepts = λ sent forms.
+          subst (λ (row : SystemCall). row.accepts sent ≡ true) same (has.accepts sent forms);
+      stops = subst (λ (row : SystemCall). row.exits ≡ _) same has.stops;
+      answers = λ earlier call allowed.
+          subst
+              (λ (row : SystemCall).
+                  row.allows earlier call ≡ true → IsAnswer _ call call.result)
+              same (has.answers earlier call) (left_of (is_success_word call.result) _ allowed);
+    }
+
 -- A row of the table, and the signature that its kinds give.
 abbrev by_row : (name : String) (row : Row) → macos_calls name ≡ some (meaning row) → Option (Described name)
 by_row name row listed = bind (parse 0 row.kinds) λ it.
+    let may_pass = λ (arguments : List ℕ). test_for row λ index. get_or arguments index 0 in
     let is_listed =
       listed
-      ∙ ap {B = Option SystemCall}
-          (λ kinds. some (call_with (λ arguments. test_for row λ index. get_or arguments index 0) row.result kinds))
-          (sym it.2) in
-    let has = has_row {0} {table = macos_calls} {name = name} (test_for row) row.result it.0 none it.1 is_listed in
+      ∙ ap {B = Option SystemCall} (λ kinds. some (call_answering may_pass row.result kinds)) (sym it.2) in
+    let kinds = params_of 0 it.0 in
+    -- `has_row` is about a table that has `call_with`'s meaning, which this one only narrows.
+    let base : String → Option SystemCall = λ _. some (call_with may_pass row.result kinds) in
+    let has = has_row {0} {table = base} {name = name} (test_for row) row.result it.0 none it.1 refl in
     elim (if_bounded row it.0) as (λ _. Option (Described name)) [
-      | some bounded ↦ some (returns_number it.0 (test_for row) (limit_of row.result), has.0 bounded)
-      | none ↦ some (returns_word it.0 (test_for row), has.1)
+      | some bounded ↦ some (returns_number it.0 (test_for row) (limit_of row.result),
+          narrowed may_pass row.result kinds (has.0 bounded) refl is_listed)
+      | none ↦ some (returns_word it.0 (test_for row), narrowed may_pass row.result kinds has.1 refl is_listed)
     ]
 
 abbrev by_entry : (name : String) (found : Option Row)

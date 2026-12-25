@@ -6,21 +6,23 @@
 from Prim.Native.Nat use bit_and, eq, ℕ, ◌+◌, ◌-◌
 from Prim.Native.String use String, compare
 from RattleDenotation.Platform use Buffer, Footprint, SystemCall
-from RattleIntegers.Integer use pos
+from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Bytes
 from RattleLanguage.Options use all, any, only_if, ◌>>=◌
 from RattleLanguage.Syntax use u32
 from RattleLanguage.Value use Pointer, Value, int, ptr
 from RattleLinux.SystemCalls use exit_group, has_flag, report, starts_with
-from RattleLinux.Translation use call_with
+from RattleLinux.Translation use Kind, call_with, is_unbounded
 from RattleLinux.Vectored use at_cursor, at_offset, list_footprint, may_list, vectored
 from RattleMacos.Calls use Row, Test, rows
+from RattleCallTable.Linux.External.Signature use Result
 from RattleLinux.Messages use field_at, header_at, header_in, message
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, or-true, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
+from std.Path use refl
 
 abbrev pub has_only_the_bits : (mask flags : ℕ) → Bool
 has_only_the_bits mask flags = eqb (bit_and flags (0xffff_ffff - bit_and mask 0xffff_ffff)) 0
@@ -60,8 +62,25 @@ passes (Test.both one other) arguments = passes one arguments && passes other ar
 abbrev pub test_for : Row → (argument : ℕ → ℕ) → Bool
 test_for row argument = passes row.test (map argument [ 0, 1, 2, 3, 4, 5 ])
 
+-- **A success is never 2^64 - 1.** A call of macOS's answers -1 when it fails, and the routine that calls it takes that
+-- word for a failure. Only `lseek` and `sysconf` answer with a word that nothing else limits, and POSIX gives neither of
+-- them -1 as a success: no position is negative, and every Mac has a number of processors. `sysconf` also answers -1,
+-- with `errno` as it was, for a name that has no limit, which the one name that the table allows isn't.
+abbrev pub is_success_word : ℤ → Bool
+is_success_word (pos count) = not (eqb count 0xffff_ffff_ffff_ffff)
+is_success_word (negsuc _) = true
+
+-- `call_with`, without that one word.
+abbrev pub call_answering : (may_pass : List ℕ → Bool) → Result → List Kind → SystemCall
+call_answering may_pass result kinds =
+    record (call_with may_pass result kinds) {
+      allows = λ earlier call.
+          is_success_word call.result && (call_with may_pass result kinds).allows earlier call;
+      can_answer = λ _ _. (negsuc 0, refl, or-true (is_unbounded result kinds));
+    }
+
 abbrev pub meaning : Row → SystemCall
-meaning row = call_with (λ arguments. test_for row λ index. get_or arguments index 0) row.result row.kinds
+meaning row = call_answering (λ arguments. test_for row λ index. get_or arguments index 0) row.result row.kinds
 
 abbrev pub same_name : String → String → Bool
 same_name a b = elim (compare a b) [ eq ↦ true | _ ↦ false ]
