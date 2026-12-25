@@ -328,7 +328,7 @@ wrong |= {
 BH = "specs/Behaves.antt"
 wrong |= {
     # `IsDarwin` speaks of `pread` as of a `read` with no room, so its row can't be assumed beside it.
-    "a row of pread beside IsDarwin's word": (BH, ' || same_name row.name "pread"', "", "rows_are_alone"),
+    "a row of pread beside IsDarwin's word": (BH, '\n    && not (same_name row.name "pread" && Pread.asks (word 2) (word 3))', "", "at_call"),
     "proc_pidpath answers as an int": (BH, "| true ↦ zero_answer", "| true ↦ int_answer", "every_function_is_named"),
 }
 W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"

@@ -528,8 +528,9 @@ named above.
 (`logic/macos/calls`) that a program calls: a thread at libSystem's function, with room below SP, whose registers the
 row allows, asks for what the row says, and comes back with the result that the row says. Its `errno` after a success,
 and the registers that macOS's convention lets a function change, may hold anything. A call that the row refuses isn't
-covered: nothing is assumed of it. `read`, `write` and `pread` are not
-among them, since `IsDarwin` speaks of them. `lemmas/Behaving.antt` proves that one row at most allows a call of one
+covered: nothing is assumed of it. `read` and `write` are not among
+them, since `IsDarwin` speaks of them, and neither is a `pread` of no bytes at offset 0, which it speaks of too and
+calls a "read". `lemmas/Behaving.antt` proves that one row at most allows a call of one
 function, and `lemmas/Behaved.antt` that one kernel is as `IsDarwin` says and as this says of all the rows, so that the
 two don't contradict each other. That kernel shows nothing about macOS.
 
