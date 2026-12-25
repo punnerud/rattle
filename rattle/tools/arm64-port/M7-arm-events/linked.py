@@ -139,7 +139,7 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     # The third allocation reloads Job via FP-8, not via the ready value.
     save, = code(worker+76, 1)
     reload, job_read = code(worker+0xb0, 2)
-    cas, = code(assign+0x110, 1)
+    cas, = code(assign+0x114, 1)
     emit("reuse_code", f"ReuseCode {cas} {save} {reload} {job_read}",
          "(" + ", ".join(["refl"] * 11) + ")")
     block("runtime_barrier", reader+0x48, "F9400063 D5033BBF")
@@ -180,8 +180,8 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     block("ready_operand", top+0x140, "D2800081 D2800031 9B117C21 B1000421")
     branch("publish_ready", top+0x174, assign)
     branch("publish_field", top+0x29c, assign)
-    block("nonplain_target", assign+0xe8, """F85D83A3 F85E03A1 D2800111 9B117C21 EB010063
-          D2800001 F85E83A0 AA0103E6 D1002071 AA0603F0 C8F0FE20""")
+    block("nonplain_target", assign+0xec, """F85D83A3 F85E03A1 D2800111 9B117C21 EB010063
+          D2800001 F85E83A0 AA0103E6 D1002071 AA0603F0 C8F0FE20 D50339BF""")
     block("size_source", symbol("_table_95"), "F85F83A3 D2800001 AA0803E0 F9400400 D5033BBF")
     block("field_base", symbol("_table_88")+0xf8, "B1001421")
     branch("size_fill", symbol("_table_95")+0x34, fill)

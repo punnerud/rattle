@@ -11,16 +11,17 @@ its words, `rattle_copy`, the worker's frame and the layouts. Most of
 this folder is that. Keep running it on a new `quick.o`, since it reads
 what the compiler really wrote.
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 80
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 93
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 70
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 78
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
 `ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
 Add `--linked /path/to/quick` for the matching arm64 executable and
-twenty-two additional negative checks (172 total). This mode reads the two
-Mach-O files without executing them.
+twenty-three additional negative checks (194 total). This mode reads the two
+Mach-O files without executing them. `M5-quick/compare-std.py --atomic
+--prove-atomics`, and so `regression.sh`, runs it.
 
 The checker runs all mutations in one AnTT invocation. Each mutation
 has its own theorem and private copies of changed dependencies. A
