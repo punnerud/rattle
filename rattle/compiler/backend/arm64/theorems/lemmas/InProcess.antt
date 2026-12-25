@@ -3260,6 +3260,371 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         go _ _ (writing it _) = at_step it.n it.from it.to (no_exchange it.n to_tell
             (ap (λ (r : Registers). word_at r.pc) it.goes_on ∙ calls.creating it.caller.pc it.is_call) refl)
 
+    -- ### No race
+
+    -- **What is still missing.** The source has no two atomics on common bytes that are of different sizes, in the two cases that MIR lets
+    -- through (`MayMix`): two `SeqCst` updates, and a compare-exchange as the only one that may write. The rest follows from `IsSafe source`.
+    -- Our order counts both as races, and the axioms of our processor say nothing of accesses of different sizes.
+    mod _ (never_mixes : ¬ MayMix source) where
+      word_writes : {s : State} {now : The} → IsAt s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+          → IsInside (now.tasks t) t (s.slot t) (s.gave t) → (a v : ℕ) → next_writes turns_code ram_first t s a ≡ some v
+          → IsGone host now a → ⊥
+      word_writes {s} {now} same t can it a v writes_it =
+          writes_whole now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can it ((step turns_code ram_first t s).gave t)
+            (gave_below turns_code ram_first t s t (s.slot t) omega) (given_there s t same can it) a v
+            (sym (writes_here turns_code ram_first t s a) ∙ writes_it)
+
+      -- A word that touches a byte loads it or stores it, as its instruction says.
+      word_reaches : {s : State} {now : The} → IsAt s now → (two : ThreadId) → turns_code.can two (s.slot two) (s.gave two) ≡ true
+          → (its : IsInside (now.tasks two) two (s.slot two) (s.gave two)) → (a : ℕ) → NextTouches turns_code ram_first two s a
+          → (loads_there (access_of its.i (at two its.n (s.gave two))) a ≡ true)
+            ⊎ (puts_there (access_of its.i (at two its.n (s.gave two))) a ≡ true)
+      word_reaches {s} {now} same two other_can its a touches_it = elim touches_it [
+        | inl reads_it ↦ inl (
+            has_got its.i parts.limit (parts.offset two (s.slot two)) (parts.size two (s.slot two)) (access_of its.i S2) a (
+              sym (reads_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+                other_can its a)
+              ∙ reads_it))
+        | inr (w, writes_it) ↦ inr (
+            has_put its.i parts.limit (parts.offset two (s.slot two)) (parts.size two (s.slot two)) (access_of its.i S2) a _ _ w (
+              sym (writes_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+                other_can its ((step turns_code ram_first two s).gave two)
+                (gave_below turns_code ram_first two s two (s.slot two) omega) (given_there s two same other_can its) a)
+              ∙ sym (writes_here turns_code ram_first two s a) ∙ writes_it))
+      ]
+        where
+          S2 : Registers
+          S2 = at two its.n (s.gave two)
+
+      clash : {s : State} {now : The} → IsAt s now → (one two : ThreadId) → ¬ (one ≡ two)
+          → turns_code.can one (s.slot one) (s.gave one) ≡ true
+          → turns_code.can two (s.slot two) (s.gave two) ≡ true
+          → IsInside (now.tasks one) one (s.slot one) (s.gave one)
+          → IsInside (now.tasks two) two (s.slot two) (s.gave two)
+          → (a v : ℕ) → next_writes turns_code ram_first one s a ≡ some v
+          → NextTouches turns_code ram_first two s a
+          → Loose turns_code ram_first s one (s.slot one) two (s.slot two)
+          → ⊥
+      clash {s} {now} same one two differs can other_can it its a v puts_it touches_it loose =
+          by_update (is_updating (access_of it.i S1)) refl
+        where
+          S1 : Registers
+          S1 = at one it.n (s.gave one)
+
+          S2 : Registers
+          S2 = at two its.n (s.gave two)
+
+          D1 : Does
+          D1 = in_kind (chip it.i) (access_of it.i S1)
+
+          D2 : Does
+          D2 = in_kind (chip its.i) (access_of its.i S2)
+
+          given_1 : (b : ℕ) → (step turns_code ram_first one s).gave one (s.slot one) b
+              ≡ cond (turns_code.reads one (s.slot one) (s.gave one) b) (now.memory.ram b) 0
+          given_1 = given_there s one same can it
+
+          given_2 : (b : ℕ) → (step turns_code ram_first two s).gave two (s.slot two) b
+              ≡ cond (turns_code.reads two (s.slot two) (s.gave two) b) (now.memory.ram b) 0
+          given_2 = given_there s two same other_can its
+
+          log_1 : Log
+          log_1 = log_of it.i S1 parts one it.n (parts.first one it.n) (s.slot one - parts.first one it.n) (s.gave one)
+
+          log_2 : Log
+          log_2 = log_of its.i S2 parts two its.n (parts.first two its.n) (s.slot two - parts.first two its.n) (s.gave two)
+
+          mine_1 : ℕ → ℕ
+          mine_1 = mine now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one) can it ((step turns_code ram_first one s).gave one) (gave_below turns_code ram_first one s one (s.slot one) omega) given_1
+
+          -- What the first writes, by its instruction.
+          put_1 : puts D1 (touches parts.limit D1 (parts.offset one (s.slot one)) (parts.size one (s.slot one)) a)
+              (set_bytes it.i S1 mine_1 a) (mine_1 a) ≡ some v
+          put_1 =
+              sym (writes_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                can it ((step turns_code ram_first one s).gave one)
+                (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 a)
+              ∙ sym (writes_here turns_code ram_first one s a) ∙ puts_it
+
+          stores_1 : puts_there (access_of it.i S1) a ≡ true
+          stores_1 = has_put it.i parts.limit (parts.offset one (s.slot one)) (parts.size one (s.slot one)) (access_of it.i S1) a _ _ v put_1
+
+          touch_2 : (loads_there (access_of its.i S2) a ≡ true) ⊎ (puts_there (access_of its.i S2) a ≡ true)
+          touch_2 = word_reaches same two other_can its a touches_it
+
+          order_1 : turns_code.is_atomic one (s.slot one) (s.gave one) ≡ does_order D1
+          order_1 = atomic_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+              can it
+
+          order_2 : turns_code.is_atomic two (s.slot two) (s.gave two) ≡ does_order D2
+          order_2 = atomic_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+              other_can its
+
+          covers_1 : does_order D1 ≡ true → (b : ℕ) → turns_code.covers one (s.slot one) (s.gave one) b ≡ has_byte (access_of it.i S1) b
+          covers_1 orders b =
+              covers_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                can it b
+              ∙ sym (has_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                can it ((step turns_code ram_first one s).gave one)
+                (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders b)
+
+          covers_2 : does_order D2 ≡ true → (b : ℕ) → turns_code.covers two (s.slot two) (s.gave two) b ≡ has_byte (access_of its.i S2) b
+          covers_2 orders b =
+              covers_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+                other_can its b
+              ∙ sym (has_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
+                other_can its ((step turns_code ram_first two s).gave two)
+                (gave_below turns_code ram_first two s two (s.slot two) omega) given_2 orders b)
+
+          next_1 : IsNext host.image S1 it.i
+          next_1 = (is_next now same.from_origin same.landed one it.is_at it.is_here).0
+
+          next_2 : IsNext host.image S2 its.i
+          next_2 = (is_next now same.from_origin same.landed two its.is_at its.is_here).0
+
+          judged : (now_races : HasNoRace host now source)
+              → (is_updating (access_of it.i S1) ≡ true
+                → IsPlain (now_races.reach two S2 log_2 its.is_at).rights
+                → lets_read (now_races.reach two S2 log_2 its.is_at).rights a ≡ true
+                → ⊥)
+              → ⊥
+          judged now_races changes =
+              let first = now_races.reach one S1 log_1 it.is_at in
+              let second = now_races.reach two S2 log_2 its.is_at in
+              settle it.i its.i S1 S2 a first.rights second.rights
+                (may_be {bytes = RattleThreads.Buffers.replayed log_1 first.bytes} first.rights next_1
+                  (in_a_word S1 it.i it.is_here first.rights first.bytes first.is_alone.may_run))
+                (may_be {bytes = RattleThreads.Buffers.replayed log_2 second.bytes} second.rights next_2
+                  (in_a_word S2 its.i its.is_here second.rights second.bytes second.is_alone.may_run))
+                stores_1 touch_2
+                (λ is_plain. now_races.writes_alone one two differs S1 S2 log_1 log_2 it.is_at its.is_at is_plain a)
+                (λ is_plain. now_races.writes_alone two one (λ is. differs (sym is)) S2 S1 log_2 log_1 its.is_at it.is_at is_plain a)
+                (λ is_plain. now_races.reads_alone two one (λ is. differs (sym is)) S2 S1 log_2 log_1 its.is_at it.is_at is_plain a)
+                changes
+                (elim loose [
+                  | inl plain_1 ↦ inl (sym order_1 ∙ plain_1)
+                  | inr (inl plain_2) ↦ inr (inl (sym order_2 ∙ plain_2))
+                  | inr (inr (b, others)) ↦ inr (inr (b, λ orders_1 orders_2 is_same.
+                      others (covers_1 orders_1 b ∙ is_same ∙ sym (covers_2 orders_2 b))))
+                ])
+                (λ part other is_1 is_2 writes_a touches_a b.
+                  let same_place =
+                    now_races.atomics_match never_mixes one two differs S1 S2 log_1 log_2 it.is_at its.is_at part other is_1 is_2 a
+                      writes_a touches_a in
+                  touches_place part b ∙ ap (λ place. in_range place b) same_place ∙ sym (touches_place other b))
+
+          by_update : (b : Bool) → is_updating (access_of it.i S1) ≡ b → ⊥
+          by_update false isnt =
+              judged (races same.from_origin.0 now same.from_origin.1 same.landed.goes_on) (λ is. absurd (grind only (is, isnt)))
+          by_update true is =
+              let orders = updating_orders it.i (access_of it.i S1) is in
+              let action = in_one it.i S1 now.memory.ram in
+              let then = (execute it.i (record { registers = S1; bytes = now.memory.ram })).registers in
+              let retired : ProcessStep host now one (advancing one) (with_task (with_action now one action) one (ready then)) =
+                by_user
+                  (not_begun now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                    can it ((step turns_code ram_first one s).gave one)
+                    (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders)
+                  (retires action then
+                    (can_act host now same.landed one action
+                      (one_holds (access_of it.i S1) now.memory.ram (set_bytes it.i S1 now.memory.ram))
+                      (one_leaves (access_of it.i S1) now.memory.ram (set_bytes it.i S1 now.memory.ram)
+                        (leaves_bytes it.i S1 now.memory.ram same.bytes)))
+                    (in_one_retires more abi host (now.stable one) now.memory.ram next_1)) in
+              let (now_races, keeps) =
+                never_races.keeps_reads same.from_origin.0 now same.from_origin.1 same.landed.goes_on one _ _ retired same.landed.goes_on in
+              judged now_races λ _ is_plain reads_it.
+                let still = keeps two (λ is. differs (sym is)) S2 log_2 its.is_at is_plain a reads_it in
+                changes_byte it.i (access_of it.i S1) is now.memory two (same.landed.nothing_waits two) one
+                  (set_bytes it.i S1 now.memory.ram) (set_bytes it.i S1 mine_1) (mine_1 a) a stores_1
+                  (left_same now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                    can it ((step turns_code ram_first one s).gave one)
+                    (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders a)
+                  (mine_there now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
+                    can it ((step turns_code ram_first one s).gave one)
+                    (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders a)
+                  put_1 still
+
+      -- ### The write of a new thread's ID
+
+      -- In the turns it stores, and reads nothing.
+      id_turns : (s : State) (now : The) (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+          → (it : IsWriting (now.tasks t) t (s.slot t) (s.gave t)) → (a : ℕ) → NextTouches turns_code ram_first t s a
+          → is_id it.caller a ≡ true
+      id_turns s now t can it a touches_it = elim touches_it [
+        | inl reads_it ↦ absurd (false≢true (
+            sym (its_reads t (s.slot t) it.n (s.gave t) it.from it.to to_tell is_word (s.gave t) (λ _ _ _. refl) a) ∙ reads_it))
+        | inr (v, writes_it) ↦
+            let after = (step turns_code ram_first t s).gave t in
+            let below = gave_below turns_code ram_first t s t (s.slot t) omega in
+            let said : turns_code.writes t (s.slot t) after a ≡ some v = sym (writes_here turns_code ram_first t s a) ∙ writes_it in
+            let put_it =
+              sym (its_writes t (s.slot t) it.n (s.gave t) it.from it.to to_tell is_word after below a) ∙ said in
+            id_has_id it.caller t (s.slot t) a (
+              subst (λ (r : Registers). touches parts.limit (stores_does false (r.x 0 % 2 ^ 64) 8) (parts.offset t (s.slot t)) (parts.size t (s.slot t)) a ≡ true)
+                it.goes_on (cond_some _ _ (ap is_some put_it)))
+      ]
+        where
+          is_word : word_at (at t it.n (s.gave t)).pc ≡ to_tell
+          is_word = ap (λ (r : Registers). word_at r.pc) it.goes_on ∙ calls.creating it.caller.pc it.is_call
+
+      -- A thread that writes an ID and one that accesses a byte of it, by a word or by another ID, can't both be about to: the first writes
+      -- plainly, so the original lets no other read or write it.
+      id_clash : {s : State} {now : The} → IsAt s now → (one two : ThreadId) → ¬ (one ≡ two)
+          → (it : IsWriting (now.tasks one) one (s.slot one) (s.gave one)) → (a : ℕ) → is_id it.caller a ≡ true
+          → turns_code.can two (s.slot two) (s.gave two) ≡ true
+          → IsDoing (now.tasks two) two (s.slot two) (s.gave two) → NextTouches turns_code ram_first two s a → ⊥
+      id_clash {s} {now} same one two differs it a here other_can other touches_it = by_other other
+        where
+          by_other : IsDoing (now.tasks two) two (s.slot two) (s.gave two) → ⊥
+          by_other (inl its) =
+              let now_races = races same.from_origin.0 now same.from_origin.1 same.landed.goes_on in
+              let log_1 = id_log it.caller one (parts.first one it.n) (s.slot one - parts.first one it.n) in
+              let first = now_races.reach one it.writer log_1 it.is_at in
+              let may_1 = it.writes.may first.rights first.bytes first.is_alone.may_run in
+              let S2 = at two its.n (s.gave two) in
+              let log_2 = log_of its.i S2 parts two its.n (parts.first two its.n) (s.slot two - parts.first two its.n) (s.gave two) in
+              let second = now_races.reach two S2 log_2 its.is_at in
+              let allowed =
+                may_be {bytes = RattleThreads.Buffers.replayed log_2 second.bytes} second.rights
+                  (is_next now same.from_origin same.landed two its.is_at its.is_here).0
+                  (in_a_word S2 its.i its.is_here second.rights second.bytes second.is_alone.may_run) in
+              let apart = now_races.writes_alone one two differs it.writer S2 log_1 log_2 it.is_at its.is_at may_1.0 a (may_1.1 a here) in
+              elim (word_reaches same two other_can its a touches_it) [
+                | inl loads_it ↦ false≢true (sym apart.0 ∙ lets_load (access_of its.i S2) second.rights (allows its.i S2 second.rights allowed) a loads_it)
+                | inr stores_it ↦ false≢true (sym apart.1 ∙ lets_store (access_of its.i S2) second.rights (allows its.i S2 second.rights allowed) a stores_it)
+              ]
+          by_other (inr its) =
+              let now_races = races same.from_origin.0 now same.from_origin.1 same.landed.goes_on in
+              let log_1 = id_log it.caller one (parts.first one it.n) (s.slot one - parts.first one it.n) in
+              let first = now_races.reach one it.writer log_1 it.is_at in
+              let may_1 = it.writes.may first.rights first.bytes first.is_alone.may_run in
+              let log_2 = id_log its.caller two (parts.first two its.n) (s.slot two - parts.first two its.n) in
+              let second = now_races.reach two its.writer log_2 its.is_at in
+              let may_2 = its.writes.may second.rights second.bytes second.is_alone.may_run in
+              let apart = now_races.writes_alone one two differs it.writer its.writer log_1 log_2 it.is_at its.is_at may_1.0 a (may_1.1 a here) in
+              false≢true (sym apart.1 ∙ may_2.1 a (id_turns s now two other_can its a touches_it))
+
+      -- A word touches no byte that is gone, and none of the table.
+      word_touches : {s : State} {now : The} → IsAt s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+          → IsInside (now.tasks t) t (s.slot t) (s.gave t) → (a : ℕ) → NextTouches turns_code ram_first t s a
+          → (IsGone host now a → ⊥) × (a < 2 ^ 47)
+      word_touches {s} {now} same t can it a (inl reads_it) =
+          (reads_whole now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can it a reads_it,
+            reads_low now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can it a reads_it)
+      word_touches {s} {now} same t can it a (inr (v, writes_it)) =
+          (word_writes same t can it a v writes_it,
+            writes_low now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can it ((step turns_code ram_first t s).gave t)
+              (gave_below turns_code ram_first t s t (s.slot t) omega) (given_there s t same can it) a v
+              (sym (writes_here turns_code ram_first t s a) ∙ writes_it))
+
+      covers_too : (s : State) (t : ThreadId) (a : ℕ) → NextTouches turns_code ram_first t s a → turns_code.covers t (s.slot t) (s.gave t) a ≡ true
+      covers_too s t a (inl reads_it) = turns_code.reads_covered t (s.slot t) a (s.gave t) reads_it
+      covers_too s t a (inr (v, writes_it)) =
+          sym (turns_code.same_covers t (s.slot t) a ((step turns_code ram_first t s).gave t) (s.gave t) (gave_below turns_code ram_first t s t (s.slot t) omega))
+          ∙ turns_code.writes_covered t (s.slot t) a v ((step turns_code ram_first t s).gave t) (sym (writes_here turns_code ram_first t s a) ∙ writes_it)
+
+      -- Nor does the ID's write, and it is below the table.
+      doing_touches : {s : State} {now : The} → IsAt s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+          → IsDoing (now.tasks t) t (s.slot t) (s.gave t) → (a : ℕ) → NextTouches turns_code ram_first t s a
+          → (IsGone host now a → ⊥) × (a < 2 ^ 65)
+      doing_touches same t can (inl it) a touches_it =
+          let word = word_touches same t can it a touches_it in
+          (word.0, omega only word.1)
+      doing_touches {s} {now} same t can (inr it) a touches_it =
+          let here = id_turns s now t can it a touches_it in
+          (id_there now same.from_origin same.landed t it.writer it.caller it.writes
+              (id_log it.caller t (parts.first t it.n) (s.slot t - parts.first t it.n)) it.is_at a here,
+            id_low it.caller a here)
+
+      doing_and_system : {s : State} {now : The} → IsAt s now → (one two : ThreadId) → turns_code.can one (s.slot one) (s.gave one) ≡ true
+          → IsDoing (now.tasks one) one (s.slot one) (s.gave one) → (a : ℕ) → NextTouches turns_code ram_first one s a
+          → (owed : Owed) → ((b : ℕ) → owed.pages b ≡ true → IsGone host now b)
+          → SystemTouches (now.tasks two) owed two (s.slot two) (s.gave two) a → ⊥
+      doing_and_system same one two can it a touches_it _ _ (frees_it here _) =
+          (doing_touches same one can it a touches_it).0 (same.tabled.are_gone two a here)
+      doing_and_system same one two can it a touches_it _ are_gone (owes_it here) = (doing_touches same one can it a touches_it).0 (are_gone a here)
+      doing_and_system same one two can it a touches_it _ _ (in_the_table high _ _) =
+          omega only (high, (doing_touches same one can it a touches_it).1)
+
+      -- What two calls touch: a page is given back by one alone, is owed to one alone, and the table's accesses are atomic and have the same bytes.
+      two_systems : {s : State} {now : The} → (same : IsAt s now) → (one two : ThreadId) → ¬ (one ≡ two) → (a : ℕ)
+          → SystemTouches (now.tasks one) (same.owed one) one (s.slot one) (s.gave one) a
+          → SystemTouches (now.tasks two) (same.owed two) two (s.slot two) (s.gave two) a
+          → Loose turns_code ram_first s one (s.slot one) two (s.slot two)
+          → ⊥
+      two_systems same one two differs a (frees_it here _) (frees_it there _) _ = same.tabled.once one two differs a here there
+      two_systems same one two _ a (frees_it here _) (owes_it there) _ = same.tabled.owed_isn't_freed two one a there here
+      two_systems same one two _ a (owes_it here) (frees_it there _) _ = same.tabled.owed_isn't_freed one two a here there
+      two_systems same one two differs a (owes_it here) (owes_it there) _ = same.tabled.owed_once one two differs a here there
+      two_systems same one two _ a (frees_it _ low) (in_the_table high _ _) _ = omega only (low, high)
+      two_systems same one two _ a (in_the_table high _ _) (frees_it _ low) _ = omega only (low, high)
+      two_systems same one two _ a (owes_it here) (in_the_table high _ _) _ = omega only (same.tabled.owed_is_low one a here, high)
+      two_systems same one two _ a (in_the_table high _ _) (owes_it here) _ = omega only (same.tabled.owed_is_low two a here, high)
+      two_systems same one two _ a (in_the_table _ orders covers_1) (in_the_table _ orders_too covers_2) loose = elim loose [
+        | inl plain_1 ↦ not_both orders plain_1
+        | inr (inl plain_2) ↦ not_both orders_too plain_2
+        | inr (inr (b, others)) ↦ others (covers_1 b ∙ sym (covers_2 b))
+      ]
+
+      system_touches : {task : Task (processor_of (wider more) abi)} {owed : Owed} (t j : ℕ) (h : History) → turns_code.can t j h ≡ true
+          → IsWithin task t j h owed → (a : ℕ) → turns_code.covers t j h a ≡ true → IsDoing task t j h ⊎ SystemTouches task owed t j h a
+      system_touches t j h _ (inside it _) a _ = inl (inl it)
+      system_touches t j h _ (writing it _) a _ = inl (inr it)
+      system_touches t j h _ (calling it _) a here = inr (call_touches t j h it a here)
+      system_touches t j h can (resting it) a here = inr (rest_touches t j h can it a here)
+
+      clash_too : {s : State} {now : The} → (same : IsAt s now) → (one two : ThreadId) → ¬ (one ≡ two)
+          → turns_code.can one (s.slot one) (s.gave one) ≡ true
+          → turns_code.can two (s.slot two) (s.gave two) ≡ true
+          → IsWithin (now.tasks one) one (s.slot one) (s.gave one) (same.owed one)
+          → IsWithin (now.tasks two) two (s.slot two) (s.gave two) (same.owed two)
+          → (a v : ℕ) → next_writes turns_code ram_first one s a ≡ some v
+          → NextTouches turns_code ram_first two s a
+          → Loose turns_code ram_first s one (s.slot one) two (s.slot two)
+          → ⊥
+      clash_too {s} {now} same one two differs can other_can it its a v puts_it touches_it loose =
+          go (system_touches one (s.slot one) (s.gave one) can it a (covers_too s one a (inr (v, puts_it))))
+            (system_touches two (s.slot two) (s.gave two) other_can its a (covers_too s two a touches_it))
+        where
+          written : NextTouches turns_code ram_first one s a
+          written = inr (v, puts_it)
+
+          go : IsDoing (now.tasks one) one (s.slot one) (s.gave one) ⊎ SystemTouches (now.tasks one) (same.owed one) one (s.slot one) (s.gave one) a
+              → IsDoing (now.tasks two) two (s.slot two) (s.gave two) ⊎ SystemTouches (now.tasks two) (same.owed two) two (s.slot two) (s.gave two) a → ⊥
+          go (inl (inl word)) (inl (inl other)) = clash same one two differs can other_can word other a v puts_it touches_it loose
+          go (inl (inl word)) (inl (inr other)) =
+              id_clash same two one (λ is. differs (sym is)) other a (id_turns s now two other_can other a touches_it) can (inl word) written
+          go (inl (inr mine)) (inl other) = id_clash same one two differs mine a (id_turns s now one can mine a written) other_can other touches_it
+          go (inl doing) (inr call) = doing_and_system same one two can doing a written (same.owed two) (same.tabled.owed_is_gone two) call
+          go (inr call) (inl doing) = doing_and_system same two one other_can doing a touches_it (same.owed one) (same.tabled.owed_is_gone one) call
+          go (inr call) (inr other) = two_systems same one two differs a call other loose
+
+      -- **Two threads that stand before their accesses don't race.** The process can have both inside their steps at once.
+      pub no_race_at : {s : State} {now : The} (same : IsAt s now) (race : Races turns_code ram_first s)
+          → Stands (now.tasks race.one) race.one (s.slot race.one) (s.gave race.one) (same.owed race.one)
+          → Stands (now.tasks race.other) race.other (s.slot race.other) (s.gave race.other) (same.owed race.other)
+          → ((n : ℕ) → n ≤ parts.number race.one (s.slot race.one) → Fits (at race.one n (s.gave race.one)))
+          → ((n : ℕ) → n ≤ parts.number race.other (s.slot race.other) → Fits (at race.other n (s.gave race.other)))
+          → ⊥
+      no_race_at {s} {now} same race one_stands two_stands one_fits two_fits =
+          let first_in = come race.one same one_stands race.one_can one_fits in
+          let other_stands : Stands (first_in.next.tasks race.other) race.other (s.slot race.other) (s.gave race.other) (first_in.same_then.owed race.other) =
+            let differs : ¬ (race.other ≡ race.one) = λ is. race.differ (sym is) in
+            subst⁻¹ (λ task. Stands task race.other (s.slot race.other) (s.gave race.other) (first_in.same_then.owed race.other))
+              (first_in.there race.other (below_count now same.from_origin two_stands) differs)
+              (subst⁻¹ (λ owed. Stands (now.tasks race.other) race.other (s.slot race.other) (s.gave race.other) owed)
+                (first_in.owed_there race.other differs) two_stands) in
+          let second_in = come race.other first_in.same_then other_stands race.other_can two_fits in
+          let one_within : Stands (first_in.next.tasks race.one) race.one (s.slot race.one) (s.gave race.one) (first_in.same_then.owed race.one) =
+            within first_in.is_within in
+          clash_too second_in.same_then race.one race.other race.differ race.one_can race.other_can
+            (subst⁻¹ (λ task. IsWithin task race.one (s.slot race.one) (s.gave race.one) (second_in.same_then.owed race.one))
+              (second_in.there race.one (below_count first_in.next first_in.same_then.from_origin one_within) race.differ)
+              (subst⁻¹ (λ owed. IsWithin (first_in.next.tasks race.one) race.one (s.slot race.one) (s.gave race.one) owed)
+                (second_in.owed_there race.one race.differ) first_in.is_within))
+            second_in.is_within race.address race.value race.writes race.touches race.loose
+
     mod _ (at_origin : IsSame (begins turns_code ram_first) origin) (answers_fit : AnswersFit more abi host word_at Asks start parts ram_first)
         -- A new thread's registers are those of the code's thread with the program's number for it.
         (numbered : child_of ≡ start) where
@@ -3320,377 +3685,14 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           let run_to = same_run turns allowed in
           barrier_at t run_to.at_now (stands_of run_to t can) can (fits_asked turns allowed t can)
 
-      -- ### No race
-
-      -- **What is still missing.** The source has no two atomics on common bytes that are of different sizes, in the two cases that MIR lets
-      -- through (`MayMix`): two `SeqCst` updates, and a compare-exchange as the only one that may write. The rest follows from `IsSafe source`.
-      -- Our order counts both as races, and the axioms of our processor say nothing of accesses of different sizes.
       mod _ (never_mixes : ¬ MayMix source) where
-        word_writes : {s : State} {now : The} → IsAt s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
-            → IsInside (now.tasks t) t (s.slot t) (s.gave t) → (a v : ℕ) → next_writes turns_code ram_first t s a ≡ some v
-            → IsGone host now a → ⊥
-        word_writes {s} {now} same t can it a v writes_it =
-            writes_whole now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can it ((step turns_code ram_first t s).gave t)
-              (gave_below turns_code ram_first t s t (s.slot t) omega) (given_there s t same can it) a v
-              (sym (writes_here turns_code ram_first t s a) ∙ writes_it)
-
-        -- A word that touches a byte loads it or stores it, as its instruction says.
-        word_reaches : {s : State} {now : The} → IsAt s now → (two : ThreadId) → turns_code.can two (s.slot two) (s.gave two) ≡ true
-            → (its : IsInside (now.tasks two) two (s.slot two) (s.gave two)) → (a : ℕ) → NextTouches turns_code ram_first two s a
-            → (loads_there (access_of its.i (at two its.n (s.gave two))) a ≡ true)
-              ⊎ (puts_there (access_of its.i (at two its.n (s.gave two))) a ≡ true)
-        word_reaches {s} {now} same two other_can its a touches_it = elim touches_it [
-          | inl reads_it ↦ inl (
-              has_got its.i parts.limit (parts.offset two (s.slot two)) (parts.size two (s.slot two)) (access_of its.i S2) a (
-                sym (reads_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                  other_can its a)
-                ∙ reads_it))
-          | inr (w, writes_it) ↦ inr (
-              has_put its.i parts.limit (parts.offset two (s.slot two)) (parts.size two (s.slot two)) (access_of its.i S2) a _ _ w (
-                sym (writes_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                  other_can its ((step turns_code ram_first two s).gave two)
-                  (gave_below turns_code ram_first two s two (s.slot two) omega) (given_there s two same other_can its) a)
-                ∙ sym (writes_here turns_code ram_first two s a) ∙ writes_it))
-        ]
-          where
-            S2 : Registers
-            S2 = at two its.n (s.gave two)
-
-        clash : {s : State} {now : The} → IsAt s now → (one two : ThreadId) → ¬ (one ≡ two)
-            → turns_code.can one (s.slot one) (s.gave one) ≡ true
-            → turns_code.can two (s.slot two) (s.gave two) ≡ true
-            → IsInside (now.tasks one) one (s.slot one) (s.gave one)
-            → IsInside (now.tasks two) two (s.slot two) (s.gave two)
-            → (a v : ℕ) → next_writes turns_code ram_first one s a ≡ some v
-            → NextTouches turns_code ram_first two s a
-            → Loose turns_code ram_first s one (s.slot one) two (s.slot two)
-            → ⊥
-        clash {s} {now} same one two differs can other_can it its a v puts_it touches_it loose =
-            by_update (is_updating (access_of it.i S1)) refl
-          where
-            S1 : Registers
-            S1 = at one it.n (s.gave one)
-
-            S2 : Registers
-            S2 = at two its.n (s.gave two)
-
-            D1 : Does
-            D1 = in_kind (chip it.i) (access_of it.i S1)
-
-            D2 : Does
-            D2 = in_kind (chip its.i) (access_of its.i S2)
-
-            given_1 : (b : ℕ) → (step turns_code ram_first one s).gave one (s.slot one) b
-                ≡ cond (turns_code.reads one (s.slot one) (s.gave one) b) (now.memory.ram b) 0
-            given_1 = given_there s one same can it
-
-            given_2 : (b : ℕ) → (step turns_code ram_first two s).gave two (s.slot two) b
-                ≡ cond (turns_code.reads two (s.slot two) (s.gave two) b) (now.memory.ram b) 0
-            given_2 = given_there s two same other_can its
-
-            log_1 : Log
-            log_1 = log_of it.i S1 parts one it.n (parts.first one it.n) (s.slot one - parts.first one it.n) (s.gave one)
-
-            log_2 : Log
-            log_2 = log_of its.i S2 parts two its.n (parts.first two its.n) (s.slot two - parts.first two its.n) (s.gave two)
-
-            mine_1 : ℕ → ℕ
-            mine_1 = mine now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one) can it ((step turns_code ram_first one s).gave one) (gave_below turns_code ram_first one s one (s.slot one) omega) given_1
-
-            -- What the first writes, by its instruction.
-            put_1 : puts D1 (touches parts.limit D1 (parts.offset one (s.slot one)) (parts.size one (s.slot one)) a)
-                (set_bytes it.i S1 mine_1 a) (mine_1 a) ≡ some v
-            put_1 =
-                sym (writes_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                  can it ((step turns_code ram_first one s).gave one)
-                  (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 a)
-                ∙ sym (writes_here turns_code ram_first one s a) ∙ puts_it
-
-            stores_1 : puts_there (access_of it.i S1) a ≡ true
-            stores_1 = has_put it.i parts.limit (parts.offset one (s.slot one)) (parts.size one (s.slot one)) (access_of it.i S1) a _ _ v put_1
-
-            touch_2 : (loads_there (access_of its.i S2) a ≡ true) ⊎ (puts_there (access_of its.i S2) a ≡ true)
-            touch_2 = word_reaches same two other_can its a touches_it
-
-            order_1 : turns_code.is_atomic one (s.slot one) (s.gave one) ≡ does_order D1
-            order_1 = atomic_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                can it
-
-            order_2 : turns_code.is_atomic two (s.slot two) (s.gave two) ≡ does_order D2
-            order_2 = atomic_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                other_can its
-
-            covers_1 : does_order D1 ≡ true → (b : ℕ) → turns_code.covers one (s.slot one) (s.gave one) b ≡ has_byte (access_of it.i S1) b
-            covers_1 orders b =
-                covers_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                  can it b
-                ∙ sym (has_is now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                  can it ((step turns_code ram_first one s).gave one)
-                  (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders b)
-
-            covers_2 : does_order D2 ≡ true → (b : ℕ) → turns_code.covers two (s.slot two) (s.gave two) b ≡ has_byte (access_of its.i S2) b
-            covers_2 orders b =
-                covers_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                  other_can its b
-                ∙ sym (has_is now same.from_origin same.landed same.bytes two (s.slot two) (s.gave two)
-                  other_can its ((step turns_code ram_first two s).gave two)
-                  (gave_below turns_code ram_first two s two (s.slot two) omega) given_2 orders b)
-
-            next_1 : IsNext host.image S1 it.i
-            next_1 = (is_next now same.from_origin same.landed one it.is_at it.is_here).0
-
-            next_2 : IsNext host.image S2 its.i
-            next_2 = (is_next now same.from_origin same.landed two its.is_at its.is_here).0
-
-            judged : (now_races : HasNoRace host now source)
-                → (is_updating (access_of it.i S1) ≡ true
-                  → IsPlain (now_races.reach two S2 log_2 its.is_at).rights
-                  → lets_read (now_races.reach two S2 log_2 its.is_at).rights a ≡ true
-                  → ⊥)
-                → ⊥
-            judged now_races changes =
-                let first = now_races.reach one S1 log_1 it.is_at in
-                let second = now_races.reach two S2 log_2 its.is_at in
-                settle it.i its.i S1 S2 a first.rights second.rights
-                  (may_be {bytes = RattleThreads.Buffers.replayed log_1 first.bytes} first.rights next_1
-                    (in_a_word S1 it.i it.is_here first.rights first.bytes first.is_alone.may_run))
-                  (may_be {bytes = RattleThreads.Buffers.replayed log_2 second.bytes} second.rights next_2
-                    (in_a_word S2 its.i its.is_here second.rights second.bytes second.is_alone.may_run))
-                  stores_1 touch_2
-                  (λ is_plain. now_races.writes_alone one two differs S1 S2 log_1 log_2 it.is_at its.is_at is_plain a)
-                  (λ is_plain. now_races.writes_alone two one (λ is. differs (sym is)) S2 S1 log_2 log_1 its.is_at it.is_at is_plain a)
-                  (λ is_plain. now_races.reads_alone two one (λ is. differs (sym is)) S2 S1 log_2 log_1 its.is_at it.is_at is_plain a)
-                  changes
-                  (elim loose [
-                    | inl plain_1 ↦ inl (sym order_1 ∙ plain_1)
-                    | inr (inl plain_2) ↦ inr (inl (sym order_2 ∙ plain_2))
-                    | inr (inr (b, others)) ↦ inr (inr (b, λ orders_1 orders_2 is_same.
-                        others (covers_1 orders_1 b ∙ is_same ∙ sym (covers_2 orders_2 b))))
-                  ])
-                  (λ part other is_1 is_2 writes_a touches_a b.
-                    let same_place =
-                      now_races.atomics_match never_mixes one two differs S1 S2 log_1 log_2 it.is_at its.is_at part other is_1 is_2 a
-                        writes_a touches_a in
-                    touches_place part b ∙ ap (λ place. in_range place b) same_place ∙ sym (touches_place other b))
-
-            by_update : (b : Bool) → is_updating (access_of it.i S1) ≡ b → ⊥
-            by_update false isnt =
-                judged (races same.from_origin.0 now same.from_origin.1 same.landed.goes_on) (λ is. absurd (grind only (is, isnt)))
-            by_update true is =
-                let orders = updating_orders it.i (access_of it.i S1) is in
-                let action = in_one it.i S1 now.memory.ram in
-                let then = (execute it.i (record { registers = S1; bytes = now.memory.ram })).registers in
-                let retired : ProcessStep host now one (advancing one) (with_task (with_action now one action) one (ready then)) =
-                  by_user
-                    (not_begun now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                      can it ((step turns_code ram_first one s).gave one)
-                      (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders)
-                    (retires action then
-                      (can_act host now same.landed one action
-                        (one_holds (access_of it.i S1) now.memory.ram (set_bytes it.i S1 now.memory.ram))
-                        (one_leaves (access_of it.i S1) now.memory.ram (set_bytes it.i S1 now.memory.ram)
-                          (leaves_bytes it.i S1 now.memory.ram same.bytes)))
-                      (in_one_retires more abi host (now.stable one) now.memory.ram next_1)) in
-                let (now_races, keeps) =
-                  never_races.keeps_reads same.from_origin.0 now same.from_origin.1 same.landed.goes_on one _ _ retired same.landed.goes_on in
-                judged now_races λ _ is_plain reads_it.
-                  let still = keeps two (λ is. differs (sym is)) S2 log_2 its.is_at is_plain a reads_it in
-                  changes_byte it.i (access_of it.i S1) is now.memory two (same.landed.nothing_waits two) one
-                    (set_bytes it.i S1 now.memory.ram) (set_bytes it.i S1 mine_1) (mine_1 a) a stores_1
-                    (left_same now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                      can it ((step turns_code ram_first one s).gave one)
-                      (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders a)
-                    (mine_there now same.from_origin same.landed same.bytes one (s.slot one) (s.gave one)
-                      can it ((step turns_code ram_first one s).gave one)
-                      (gave_below turns_code ram_first one s one (s.slot one) omega) given_1 orders a)
-                    put_1 still
-
-        -- ### The write of a new thread's ID
-
-        -- In the turns it stores, and reads nothing.
-        id_turns : (s : State) (now : The) (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
-            → (it : IsWriting (now.tasks t) t (s.slot t) (s.gave t)) → (a : ℕ) → NextTouches turns_code ram_first t s a
-            → is_id it.caller a ≡ true
-        id_turns s now t can it a touches_it = elim touches_it [
-          | inl reads_it ↦ absurd (false≢true (
-              sym (its_reads t (s.slot t) it.n (s.gave t) it.from it.to to_tell is_word (s.gave t) (λ _ _ _. refl) a) ∙ reads_it))
-          | inr (v, writes_it) ↦
-              let after = (step turns_code ram_first t s).gave t in
-              let below = gave_below turns_code ram_first t s t (s.slot t) omega in
-              let said : turns_code.writes t (s.slot t) after a ≡ some v = sym (writes_here turns_code ram_first t s a) ∙ writes_it in
-              let put_it =
-                sym (its_writes t (s.slot t) it.n (s.gave t) it.from it.to to_tell is_word after below a) ∙ said in
-              id_has_id it.caller t (s.slot t) a (
-                subst (λ (r : Registers). touches parts.limit (stores_does false (r.x 0 % 2 ^ 64) 8) (parts.offset t (s.slot t)) (parts.size t (s.slot t)) a ≡ true)
-                  it.goes_on (cond_some _ _ (ap is_some put_it)))
-        ]
-          where
-            is_word : word_at (at t it.n (s.gave t)).pc ≡ to_tell
-            is_word = ap (λ (r : Registers). word_at r.pc) it.goes_on ∙ calls.creating it.caller.pc it.is_call
-
-        -- A thread that writes an ID and one that accesses a byte of it, by a word or by another ID, can't both be about to: the first writes
-        -- plainly, so the original lets no other read or write it.
-        id_clash : {s : State} {now : The} → IsAt s now → (one two : ThreadId) → ¬ (one ≡ two)
-            → (it : IsWriting (now.tasks one) one (s.slot one) (s.gave one)) → (a : ℕ) → is_id it.caller a ≡ true
-            → turns_code.can two (s.slot two) (s.gave two) ≡ true
-            → IsDoing (now.tasks two) two (s.slot two) (s.gave two) → NextTouches turns_code ram_first two s a → ⊥
-        id_clash {s} {now} same one two differs it a here other_can other touches_it = by_other other
-          where
-            by_other : IsDoing (now.tasks two) two (s.slot two) (s.gave two) → ⊥
-            by_other (inl its) =
-                let now_races = races same.from_origin.0 now same.from_origin.1 same.landed.goes_on in
-                let log_1 = id_log it.caller one (parts.first one it.n) (s.slot one - parts.first one it.n) in
-                let first = now_races.reach one it.writer log_1 it.is_at in
-                let may_1 = it.writes.may first.rights first.bytes first.is_alone.may_run in
-                let S2 = at two its.n (s.gave two) in
-                let log_2 = log_of its.i S2 parts two its.n (parts.first two its.n) (s.slot two - parts.first two its.n) (s.gave two) in
-                let second = now_races.reach two S2 log_2 its.is_at in
-                let allowed =
-                  may_be {bytes = RattleThreads.Buffers.replayed log_2 second.bytes} second.rights
-                    (is_next now same.from_origin same.landed two its.is_at its.is_here).0
-                    (in_a_word S2 its.i its.is_here second.rights second.bytes second.is_alone.may_run) in
-                let apart = now_races.writes_alone one two differs it.writer S2 log_1 log_2 it.is_at its.is_at may_1.0 a (may_1.1 a here) in
-                elim (word_reaches same two other_can its a touches_it) [
-                  | inl loads_it ↦ false≢true (sym apart.0 ∙ lets_load (access_of its.i S2) second.rights (allows its.i S2 second.rights allowed) a loads_it)
-                  | inr stores_it ↦ false≢true (sym apart.1 ∙ lets_store (access_of its.i S2) second.rights (allows its.i S2 second.rights allowed) a stores_it)
-                ]
-            by_other (inr its) =
-                let now_races = races same.from_origin.0 now same.from_origin.1 same.landed.goes_on in
-                let log_1 = id_log it.caller one (parts.first one it.n) (s.slot one - parts.first one it.n) in
-                let first = now_races.reach one it.writer log_1 it.is_at in
-                let may_1 = it.writes.may first.rights first.bytes first.is_alone.may_run in
-                let log_2 = id_log its.caller two (parts.first two its.n) (s.slot two - parts.first two its.n) in
-                let second = now_races.reach two its.writer log_2 its.is_at in
-                let may_2 = its.writes.may second.rights second.bytes second.is_alone.may_run in
-                let apart = now_races.writes_alone one two differs it.writer its.writer log_1 log_2 it.is_at its.is_at may_1.0 a (may_1.1 a here) in
-                false≢true (sym apart.1 ∙ may_2.1 a (id_turns s now two other_can its a touches_it))
-
-        -- A word touches no byte that is gone, and none of the table.
-        word_touches : {s : State} {now : The} → IsAt s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
-            → IsInside (now.tasks t) t (s.slot t) (s.gave t) → (a : ℕ) → NextTouches turns_code ram_first t s a
-            → (IsGone host now a → ⊥) × (a < 2 ^ 47)
-        word_touches {s} {now} same t can it a (inl reads_it) =
-            (reads_whole now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can it a reads_it,
-              reads_low now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can it a reads_it)
-        word_touches {s} {now} same t can it a (inr (v, writes_it)) =
-            (word_writes same t can it a v writes_it,
-              writes_low now same.from_origin same.landed same.bytes t (s.slot t) (s.gave t) can it ((step turns_code ram_first t s).gave t)
-                (gave_below turns_code ram_first t s t (s.slot t) omega) (given_there s t same can it) a v
-                (sym (writes_here turns_code ram_first t s a) ∙ writes_it))
-
-        covers_too : (s : State) (t : ThreadId) (a : ℕ) → NextTouches turns_code ram_first t s a → turns_code.covers t (s.slot t) (s.gave t) a ≡ true
-        covers_too s t a (inl reads_it) = turns_code.reads_covered t (s.slot t) a (s.gave t) reads_it
-        covers_too s t a (inr (v, writes_it)) =
-            sym (turns_code.same_covers t (s.slot t) a ((step turns_code ram_first t s).gave t) (s.gave t) (gave_below turns_code ram_first t s t (s.slot t) omega))
-            ∙ turns_code.writes_covered t (s.slot t) a v ((step turns_code ram_first t s).gave t) (sym (writes_here turns_code ram_first t s a) ∙ writes_it)
-
-        -- Nor does the ID's write, and it is below the table.
-        doing_touches : {s : State} {now : The} → IsAt s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
-            → IsDoing (now.tasks t) t (s.slot t) (s.gave t) → (a : ℕ) → NextTouches turns_code ram_first t s a
-            → (IsGone host now a → ⊥) × (a < 2 ^ 65)
-        doing_touches same t can (inl it) a touches_it =
-            let word = word_touches same t can it a touches_it in
-            (word.0, omega only word.1)
-        doing_touches {s} {now} same t can (inr it) a touches_it =
-            let here = id_turns s now t can it a touches_it in
-            (id_there now same.from_origin same.landed t it.writer it.caller it.writes
-                (id_log it.caller t (parts.first t it.n) (s.slot t - parts.first t it.n)) it.is_at a here,
-              id_low it.caller a here)
-
-        doing_and_system : {s : State} {now : The} → IsAt s now → (one two : ThreadId) → turns_code.can one (s.slot one) (s.gave one) ≡ true
-            → IsDoing (now.tasks one) one (s.slot one) (s.gave one) → (a : ℕ) → NextTouches turns_code ram_first one s a
-            → (owed : Owed) → ((b : ℕ) → owed.pages b ≡ true → IsGone host now b)
-            → SystemTouches (now.tasks two) owed two (s.slot two) (s.gave two) a → ⊥
-        doing_and_system same one two can it a touches_it _ _ (frees_it here _) =
-            (doing_touches same one can it a touches_it).0 (same.tabled.are_gone two a here)
-        doing_and_system same one two can it a touches_it _ are_gone (owes_it here) = (doing_touches same one can it a touches_it).0 (are_gone a here)
-        doing_and_system same one two can it a touches_it _ _ (in_the_table high _ _) =
-            omega only (high, (doing_touches same one can it a touches_it).1)
-
-        -- What two calls touch: a page is given back by one alone, is owed to one alone, and the table's accesses are atomic and have the same bytes.
-        two_systems : {s : State} {now : The} → (same : IsAt s now) → (one two : ThreadId) → ¬ (one ≡ two) → (a : ℕ)
-            → SystemTouches (now.tasks one) (same.owed one) one (s.slot one) (s.gave one) a
-            → SystemTouches (now.tasks two) (same.owed two) two (s.slot two) (s.gave two) a
-            → Loose turns_code ram_first s one (s.slot one) two (s.slot two)
-            → ⊥
-        two_systems same one two differs a (frees_it here _) (frees_it there _) _ = same.tabled.once one two differs a here there
-        two_systems same one two _ a (frees_it here _) (owes_it there) _ = same.tabled.owed_isn't_freed two one a there here
-        two_systems same one two _ a (owes_it here) (frees_it there _) _ = same.tabled.owed_isn't_freed one two a here there
-        two_systems same one two differs a (owes_it here) (owes_it there) _ = same.tabled.owed_once one two differs a here there
-        two_systems same one two _ a (frees_it _ low) (in_the_table high _ _) _ = omega only (low, high)
-        two_systems same one two _ a (in_the_table high _ _) (frees_it _ low) _ = omega only (low, high)
-        two_systems same one two _ a (owes_it here) (in_the_table high _ _) _ = omega only (same.tabled.owed_is_low one a here, high)
-        two_systems same one two _ a (in_the_table high _ _) (owes_it here) _ = omega only (same.tabled.owed_is_low two a here, high)
-        two_systems same one two _ a (in_the_table _ orders covers_1) (in_the_table _ orders_too covers_2) loose = elim loose [
-          | inl plain_1 ↦ not_both orders plain_1
-          | inr (inl plain_2) ↦ not_both orders_too plain_2
-          | inr (inr (b, others)) ↦ others (covers_1 b ∙ sym (covers_2 b))
-        ]
-
-        system_touches : {task : Task (processor_of (wider more) abi)} {owed : Owed} (t j : ℕ) (h : History) → turns_code.can t j h ≡ true
-            → IsWithin task t j h owed → (a : ℕ) → turns_code.covers t j h a ≡ true → IsDoing task t j h ⊎ SystemTouches task owed t j h a
-        system_touches t j h _ (inside it _) a _ = inl (inl it)
-        system_touches t j h _ (writing it _) a _ = inl (inr it)
-        system_touches t j h _ (calling it _) a here = inr (call_touches t j h it a here)
-        system_touches t j h can (resting it) a here = inr (rest_touches t j h can it a here)
-
-        clash_too : {s : State} {now : The} → (same : IsAt s now) → (one two : ThreadId) → ¬ (one ≡ two)
-            → turns_code.can one (s.slot one) (s.gave one) ≡ true
-            → turns_code.can two (s.slot two) (s.gave two) ≡ true
-            → IsWithin (now.tasks one) one (s.slot one) (s.gave one) (same.owed one)
-            → IsWithin (now.tasks two) two (s.slot two) (s.gave two) (same.owed two)
-            → (a v : ℕ) → next_writes turns_code ram_first one s a ≡ some v
-            → NextTouches turns_code ram_first two s a
-            → Loose turns_code ram_first s one (s.slot one) two (s.slot two)
-            → ⊥
-        clash_too {s} {now} same one two differs can other_can it its a v puts_it touches_it loose =
-            go (system_touches one (s.slot one) (s.gave one) can it a (covers_too s one a (inr (v, puts_it))))
-              (system_touches two (s.slot two) (s.gave two) other_can its a (covers_too s two a touches_it))
-          where
-            written : NextTouches turns_code ram_first one s a
-            written = inr (v, puts_it)
-
-            go : IsDoing (now.tasks one) one (s.slot one) (s.gave one) ⊎ SystemTouches (now.tasks one) (same.owed one) one (s.slot one) (s.gave one) a
-                → IsDoing (now.tasks two) two (s.slot two) (s.gave two) ⊎ SystemTouches (now.tasks two) (same.owed two) two (s.slot two) (s.gave two) a → ⊥
-            go (inl (inl word)) (inl (inl other)) = clash same one two differs can other_can word other a v puts_it touches_it loose
-            go (inl (inl word)) (inl (inr other)) =
-                id_clash same two one (λ is. differs (sym is)) other a (id_turns s now two other_can other a touches_it) can (inl word) written
-            go (inl (inr mine)) (inl other) = id_clash same one two differs mine a (id_turns s now one can mine a written) other_can other touches_it
-            go (inl doing) (inr call) = doing_and_system same one two can doing a written (same.owed two) (same.tabled.owed_is_gone two) call
-            go (inr call) (inl doing) = doing_and_system same two one other_can doing a touches_it (same.owed one) (same.tabled.owed_is_gone one) call
-            go (inr call) (inr other) = two_systems same one two differs a call other loose
-
-        -- **Two threads that stand before their accesses don't race.** The process can have both inside their steps at once.
-        pub no_race_at : {s : State} {now : The} (same : IsAt s now) (race : Races turns_code ram_first s)
-            → Stands (now.tasks race.one) race.one (s.slot race.one) (s.gave race.one) (same.owed race.one)
-            → Stands (now.tasks race.other) race.other (s.slot race.other) (s.gave race.other) (same.owed race.other)
-            → ((n : ℕ) → n ≤ parts.number race.one (s.slot race.one) → Fits (at race.one n (s.gave race.one)))
-            → ((n : ℕ) → n ≤ parts.number race.other (s.slot race.other) → Fits (at race.other n (s.gave race.other)))
-            → ⊥
-        no_race_at {s} {now} same race one_stands two_stands one_fits two_fits =
-            let first_in = come race.one same one_stands race.one_can one_fits in
-            let other_stands : Stands (first_in.next.tasks race.other) race.other (s.slot race.other) (s.gave race.other) (first_in.same_then.owed race.other) =
-              let differs : ¬ (race.other ≡ race.one) = λ is. race.differ (sym is) in
-              subst⁻¹ (λ task. Stands task race.other (s.slot race.other) (s.gave race.other) (first_in.same_then.owed race.other))
-                (first_in.there race.other (below_count now same.from_origin two_stands) differs)
-                (subst⁻¹ (λ owed. Stands (now.tasks race.other) race.other (s.slot race.other) (s.gave race.other) owed)
-                  (first_in.owed_there race.other differs) two_stands) in
-            let second_in = come race.other first_in.same_then other_stands race.other_can two_fits in
-            let one_within : Stands (first_in.next.tasks race.one) race.one (s.slot race.one) (s.gave race.one) (first_in.same_then.owed race.one) =
-              within first_in.is_within in
-            clash_too second_in.same_then race.one race.other race.differ race.one_can race.other_can
-              (subst⁻¹ (λ task. IsWithin task race.one (s.slot race.one) (s.gave race.one) (second_in.same_then.owed race.one))
-                (second_in.there race.one (below_count first_in.next first_in.same_then.from_origin one_within) race.differ)
-                (subst⁻¹ (λ owed. IsWithin (first_in.next.tasks race.one) race.one (s.slot race.one) (s.gave race.one) owed)
-                  (second_in.owed_there race.one race.differ) first_in.is_within))
-              second_in.is_within race.address race.value race.writes race.touches race.loose
-
         -- **No run in turns has a race**, which `order` asks for.
         pub no_races : NoRaces turns_code ram_first
         no_races turns allowed race =
             let run_to = same_run turns allowed in
-            no_race_at run_to.at_now race (stands_of run_to race.one race.one_can) (stands_of run_to race.other race.other_can)
+            no_race_at never_mixes run_to.at_now race (stands_of run_to race.one race.one_can) (stands_of run_to race.other race.other_can)
               (fits_asked turns allowed race.one race.one_can) (fits_asked turns allowed race.other race.other_can)
+
 
 -- ## Where a thread stands, under another numbering
 --

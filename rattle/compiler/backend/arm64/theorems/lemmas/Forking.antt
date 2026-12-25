@@ -11,14 +11,14 @@ from Rattle.arm64_order.specs.Lemmas.Calls use answer, is_for_call, macos, table
 from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts, nobody, one_more
 from Rattle.arm64_order.specs.Lemmas.Granting use gate_of, gates, opened_says, opens
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
-from Rattle.arm64_order.specs.Lemmas.Renamed use Alike, parts_under, renumbered, start_alike, step_alike, words_looked
+from Rattle.arm64_order.specs.Lemmas.Renamed use Alike, fenced_alike, parts_under, race_alike, race_alike_who, renumbered, start_alike, step_alike, words_looked
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, state, state_first
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Allowed, Code, History, State, and_next, at_first, begins, gave_below, put, put_other, put_same, run, step, then
 from Rattle.arm64_processor.specs.Chip use HasWord
 from Rattle.arm64_theorems.specs.Lemmas.Counting use Unborn
 from Rattle.arm64_theorems.specs.Lemmas.InProcess use
-    AnswersFit, CallsReach, FitsAt, Grants, HasPageCalls, IsAt, IsSame, NeverComes, Stands, Turned, between, can_in, below_count, ready_here, stands_moved, turn
+    AnswersFit, CallsReach, FitsAt, Grants, HasPageCalls, IsAt, IsSame, NeverComes, Stands, Turned, between, can_in, barrier_at, below_count, no_race_at, ready_here, stands_moved, turn
 from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes
 from Rattle.arm64_theorems.specs.Lemmas.Tabled use IsTabled, Owed, nothing_owed
 from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsApart
@@ -28,7 +28,9 @@ from RattleInstances.Behavior use Source
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Kernel use Service
 from RattleThreads.Machine use Host, Process, ready
+from RattleThreads.Mixing use MayMix
 from RattleThreads.Races use NeverRaces
+from Rattle.arm64_order.specs.Lemmas.Paired use Races
 from RattleThreads.Runs use IsSound
 from std.Bool use Bool, cond, false, false≢true, true
 from std.Logic use inl, inr, ◌⊎◌
@@ -834,3 +836,107 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     follows _ at_first _ = at_start
     follows _ (then {turns = turns} {thread = c} allowed can) (one_more in_order which) =
         one_turn turns c allowed can which (follows turns allowed in_order)
+
+    -- ### Barriers and races of threads that are started
+
+    -- A thread that is the first or has been started has a number, and the process's thread that runs it stands before its next access.
+    record Arrived (turns : List ℕ) (before : Followed turns) (t : ℕ) : Type 0 where
+      pub i : ℕ
+      pub is_t : before.π i ≡ t
+      pub stands : StandsUnder before.π i before.seen before.now (before.at_now.owed i)
+      pub fits : (n : ℕ) → n ≤ (parts_under before.π parts).number i (before.seen.slot i)
+          → FitsAt more abi host word_at Asks start
+              (state (arm64 word_at) (λ x. start (before.π x)) (parts_under before.π parts) i n (before.seen.gave i))
+
+    arrived : (turns : List ℕ) → Allowed base ram turns → (before : Followed turns) → (t : ℕ)
+        → (t ≡ 0) ⊎ IsStarted word_at start parts bound ram turns t
+        → base.can t ((run base ram turns).slot t) ((run base ram turns).gave t) ≡ true → Arrived turns before t
+    arrived turns allowed before t which can = go (before.name t) refl
+      where
+        with_name : (i : ℕ) → before.name t ≡ some i → Arrived turns before t
+        with_name i has =
+            let π = before.π in
+            let u = before.seen in
+            let s = run base ram turns in
+            let is_t : π i ≡ t = before.named t i has in
+            let looked = words_looked (arm64 word_at) start parts π in
+            let slot_i : u.slot i ≡ s.slot t = before.alike.slot i ∙ ap s.slot is_t in
+            let gave_i : u.gave i ≡ s.gave t = before.alike.gave i ∙ ap s.gave is_t in
+            let can_i : (under π).can i (u.slot i) (u.gave i) ≡ true =
+              looked.can i (u.slot i) (u.gave i) ∙ ap (λ x. base.can x (u.slot i) (u.gave i)) is_t
+              ∙ ap (λ j. base.can t j (u.gave i)) slot_i ∙ ap (base.can t (s.slot t)) gave_i ∙ can in
+            record {
+              i = i; is_t = is_t;
+              stands = elim (before.standing t i has) [ | inl it ↦ it | inr never ↦ absurd (never _ _ can_i) ];
+              fits = λ n low.
+                  let low_t : n ≤ parts.number t (s.slot t) =
+                    subst (λ j. n ≤ parts.number t j) slot_i (subst (λ x. n ≤ parts.number x (u.slot i)) is_t low) in
+                  let same : state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) i n (u.gave i)
+                      ≡ state (arm64 word_at) start parts t n (s.gave t) =
+                    state_under π i n (u.gave i) ∙ ap (λ x. state (arm64 word_at) start parts x n (u.gave i)) is_t
+                    ∙ ap (state (arm64 word_at) start parts t n) gave_i in
+                  subst⁻¹ (FitsAt more abi host word_at Asks start) same (answers_fit turns allowed t n can low_t);
+            }
+
+        go : (o : Option ℕ) → before.name t ≡ o → Arrived turns before t
+        go (some i) has = with_name i has
+        go none unnamed = absurd (elim which [
+          | inl is_first ↦ isn't_none 0 (sym before.first_named ∙ ap before.name (sym is_first) ∙ unnamed)
+          | inr is_started ↦ before.started_named t is_started unnamed
+        ])
+
+    -- **In a run in turns of a program that starts threads, a thread that comes to a CASAL has `DMB ISHLD` as its next word.**
+    pub keeps_barriers_started : (turns : List ℕ) → Allowed base ram turns → Starts word_at start parts bound ram turns → (t : ℕ)
+        → (t ≡ 0) ⊎ IsStarted word_at start parts bound ram turns t
+        → base.can t ((run base ram turns).slot t) ((run base ram turns).gave t) ≡ true
+        → base.is_fenced t ((run base ram turns).slot t) ((run base ram turns).gave t) ≡ true
+    keeps_barriers_started turns allowed in_order t which can =
+        let before = follows turns allowed in_order in
+        let it = arrived turns allowed before t which can in
+        let π = before.π in
+        let u = before.seen in
+        let can_i : (under π).can it.i (u.slot it.i) (u.gave it.i) ≡ true =
+          (words_looked (arm64 word_at) start parts π).can it.i (u.slot it.i) (u.gave it.i)
+          ∙ ap (λ x. base.can x (u.slot it.i) (u.gave it.i)) it.is_t
+          ∙ ap (λ j. base.can t j (u.gave it.i)) (before.alike.slot it.i ∙ ap (run base ram turns).slot it.is_t)
+          ∙ ap (base.can t ((run base ram turns).slot t)) (before.alike.gave it.i ∙ ap (run base ram turns).gave it.is_t) ∙ can in
+        let fenced =
+          barrier_at more abi host word_at is_image none_outside asks calls (λ x. start (π x)) (parts_under π parts) is_wide origin source
+            never_races sound apart writable_is_loaded Asks to_system start unborn ram it.i before.at_now it.stands can_i it.fits in
+        fenced_alike base (under π) π (words_looked (arm64 word_at) start parts π) ram (run base ram turns) u before.alike it.i t it.is_t fenced
+
+    -- **No two threads that are started race in a run in turns.**
+    pub no_races_started : ¬ MayMix source → (turns : List ℕ) → Allowed base ram turns → Starts word_at start parts bound ram turns
+        → (race : Races base ram (run base ram turns))
+        → (race.one ≡ 0) ⊎ IsStarted word_at start parts bound ram turns race.one
+        → (race.other ≡ 0) ⊎ IsStarted word_at start parts bound ram turns race.other → ⊥
+    no_races_started never_mixes turns allowed in_order race one_which other_which =
+        let before = follows turns allowed in_order in
+        let one = arrived turns allowed before race.one one_which race.one_can in
+        let other = arrived turns allowed before race.other other_which race.other_can in
+        let π = before.π in
+        let there : Races (under π) ram before.seen =
+          race_alike base (under π) π (words_looked (arm64 word_at) start parts π) ram (run base ram turns) before.seen before.alike
+            race one.i other.i one.is_t other.is_t in
+        let who =
+          race_alike_who base (under π) π (words_looked (arm64 word_at) start parts π) ram (run base ram turns) before.seen before.alike
+            race one.i other.i one.is_t other.is_t in
+        let one_there : StandsUnder π there.one before.seen before.now (before.at_now.owed there.one) =
+          subst⁻¹ (λ x. StandsUnder π x before.seen before.now (before.at_now.owed x)) who.0 one.stands in
+        let other_there : StandsUnder π there.other before.seen before.now (before.at_now.owed there.other) =
+          subst⁻¹ (λ x. StandsUnder π x before.seen before.now (before.at_now.owed x)) who.1 other.stands in
+        let one_fits : (n : ℕ) → n ≤ (parts_under π parts).number there.one (before.seen.slot there.one)
+            → FitsAt more abi host word_at Asks start
+                (state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) there.one n (before.seen.gave there.one)) =
+          subst⁻¹ (λ x. (n : ℕ) → n ≤ (parts_under π parts).number x (before.seen.slot x)
+            → FitsAt more abi host word_at Asks start (state (arm64 word_at) (λ x'. start (π x')) (parts_under π parts) x n (before.seen.gave x)))
+            who.0 one.fits in
+        let other_fits : (n : ℕ) → n ≤ (parts_under π parts).number there.other (before.seen.slot there.other)
+            → FitsAt more abi host word_at Asks start
+                (state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) there.other n (before.seen.gave there.other)) =
+          subst⁻¹ (λ x. (n : ℕ) → n ≤ (parts_under π parts).number x (before.seen.slot x)
+            → FitsAt more abi host word_at Asks start (state (arm64 word_at) (λ x'. start (π x')) (parts_under π parts) x n (before.seen.gave x)))
+            who.1 other.fits in
+        no_race_at more abi host word_at is_image none_outside asks calls (λ x. start (π x)) (parts_under π parts) is_wide origin source
+          never_races sound apart writable_is_loaded Asks to_system start unborn ram never_mixes before.at_now there one_there other_there
+          one_fits other_fits
