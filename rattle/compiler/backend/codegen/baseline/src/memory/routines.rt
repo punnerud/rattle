@@ -9,11 +9,15 @@
 //! across cache lines, and the wide comparison, which A64 emulates: `EqualWide` and `SignsWide`
 //! take 12 words, four of them moves from vector to general registers, where a block of four words
 //! takes plain loads and compares.
+//!
+//! Copies also end otherwise there. On x86-64 up to 31 bytes are left after the wide pieces, which go
+//! in turns of 8, 4 and 1 bytes. On A64 pieces that overlap take them without a loop.
 
 ghost { from Rattle.assembler.specs.Assembler use Appends, Meets };
 ghost { from Rattle.assembler.specs.Labels use IsMade, SettlesWithin };
 ghost { from Rattle.assembler.specs.Machine use byte_count };
 ghost { from Rattle.x64_backend.specs.Routines use piece_of, way_of };
+ghost { from RattleIntegers.Integer use negsuc };
 ghost { use Rattle.x64_backend.specs.Targets as targets };
 ghost { use Rattle.x64_refinement.specs.Internal.Memory.Routines as spec };
 
@@ -45,8 +49,11 @@ pub enum Piece {
 /// The code of `Runtime::Copy`, which copies from `rsi`. It goes downward if the destination starts
 /// inside the source.
 pub fn copy_routine() -> Code
-    ensures { Meets result spec.CopyRoutine }
+    ensures { Meets result targets.CopyRoutineOn }
 {
+    if is_a64() {
+        return copy_routine_a64();
+    }
     let mut asm = Assembler::new();
     let down = asm.new_label();
     let to_down = down.label();
@@ -64,6 +71,116 @@ pub fn copy_routine() -> Code
     all_bytes(&mut asm, Way::Down);
 
     asm.finish_short()
+}
+
+/// Where the two are 32 bytes apart or more, the last piece ends at the last byte, and copies some bytes
+/// again. Closer than that it could read what an earlier piece wrote, so there what is left goes the way of
+/// a short copy, which reads all before it writes. `rax` keeps the distance between the two.
+fn copy_routine_a64() -> Code
+    ensures { Meets result targets.CopyRoutineA64 }
+{
+    let mut asm = Assembler::new();
+    let start = asm.new_label();
+    let to_start = start.label();
+    let down = asm.new_label();
+    let to_down = down.label();
+    let medium = asm.new_label();
+    let to_medium = medium.label();
+    let close = asm.new_label();
+    let to_close = close.label();
+
+    asm.bind(start);
+    few_bytes(&mut asm);
+    asm.emit(Mov(Rax, Reg(Rdi)));
+    asm.emit(Alu(AluOp::Sub, Rax, Reg(Rsi)));
+    asm.emit(Alu(AluOp::Cmp, Rax, Reg(Rdx)));
+    asm.jump(RelativeOp::JumpIf(Condition::Below), to_down);
+
+    asm.emit(Alu(AluOp::Cmp, Rdx, Imm(32)));
+    asm.jump(RelativeOp::JumpIf(Condition::Below), to_medium);
+    while_fits(&mut asm, Way::Up, Piece::Wide, 32, 4);
+    while_fits(&mut asm, Way::Up, Piece::Wide, 32, 1);
+    if_close(&mut asm, to_close);
+    last_piece(&mut asm);
+
+    asm.bind(medium);
+    if_close(&mut asm, to_close);
+    two_words(&mut asm, 0);
+    to_ends(&mut asm);
+    two_words(&mut asm, -16);
+    asm.emit(Ret);
+
+    asm.bind(close);
+    half_piece(&mut asm, Way::Up);
+    asm.jump(RelativeOp::Jump, to_start);
+
+    asm.bind(down);
+    to_ends(&mut asm);
+    while_fits(&mut asm, Way::Down, Piece::Wide, 32, 4);
+    while_fits(&mut asm, Way::Down, Piece::Wide, 32, 1);
+    half_piece(&mut asm, Way::Down);
+    asm.emit(Alu(AluOp::Sub, Rdi, Reg(Rdx)));
+    asm.emit(Alu(AluOp::Sub, Rsi, Reg(Rdx)));
+    asm.jump(RelativeOp::Jump, to_start);
+
+    asm.finish_short()
+}
+
+/// Jumps if the destination starts fewer than 32 bytes before the source.
+fn if_close(asm: &mut Assembler, to: Label)
+    requires { IsMade asm.old to }
+    ensures appends { Appends asm.old asm.new (targets.IfClose to) }
+    ensures settles { SettlesWithin asm.old asm.new 120 }
+{
+    asm.emit(Alu(AluOp::Cmp, Rax, Imm(-32)));
+    asm.jump(RelativeOp::JumpIf(Condition::Above), to);
+}
+
+fn to_ends(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new targets.ToEnds }
+    ensures settles { SettlesWithin asm.old asm.new 120 }
+{
+    asm.emit(Alu(AluOp::Add, Rsi, Reg(Rdx)));
+    asm.emit(Alu(AluOp::Add, Rdi, Reg(Rdx)));
+}
+
+/// Copies the last 32 bytes and returns.
+fn last_piece(asm: &mut Assembler)
+    ensures appends { Appends asm.old asm.new targets.LastPiece }
+    ensures settles { SettlesWithin asm.old asm.new 300 }
+{
+    to_ends(asm);
+    asm.emit(LoadWide(at(Rsi, -32)));
+    asm.emit(StoreWide(at(Rdi, -32)));
+    asm.emit(Ret);
+}
+
+/// Copies the 16 bytes this far on.
+fn two_words(asm: &mut Assembler, ahead: i32)
+    requires { (ahead ≡ pos 0) ⊎ (ahead ≡ negsuc 15) }
+    ensures appends { Appends asm.old asm.new (targets.TwoWords ahead) }
+    ensures settles { SettlesWithin asm.old asm.new 240 }
+{
+    asm.emit(Load(Rax, Width::Bits64, at(Rsi, ahead)));
+    asm.emit(Load(Rcx, Width::Bits64, at(Rsi, ahead + 8)));
+    asm.emit(Store(Width::Bits64, at(Rdi, ahead), Rax));
+    asm.emit(Store(Width::Bits64, at(Rdi, ahead + 8), Rcx));
+}
+
+/// Leaves fewer than 16 of fewer than 32 bytes.
+fn half_piece(asm: &mut Assembler, way: Way)
+    ensures appends { Appends asm.old asm.new (targets.HalfPiece (way_of way)) }
+    ensures settles { SettlesWithin asm.old asm.new 540 }
+{
+    let less = asm.new_label();
+    let to_less = less.label();
+
+    asm.emit(Alu(AluOp::Cmp, Rdx, Imm(16)));
+    asm.jump(RelativeOp::JumpIf(Condition::Below), to_less);
+    step(asm, way, Piece::Narrow(Width::Bits64), 8, 0);
+    step(asm, way, Piece::Narrow(Width::Bits64), 8, 8);
+    advance(asm, way, 16);
+    asm.bind(less);
 }
 
 /// The code of `Runtime::Fill`. The byte is in `rsi`.

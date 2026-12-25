@@ -53,7 +53,7 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
         unchanged(pc, n)
     unchanged(worker, 64)
     unchanged(worker+72, 0x230)
-    unchanged(symbol("rattle_copy"), 644)
+    unchanged(symbol("rattle_copy"), 592)
     if min(const_size, sections[1][3]) < 192 or (
             exe[c_off:c_off+192] != raw[sections[1][4]:sections[1][4]+192]):
         raise ValueError("inconsistent builtin tables")
