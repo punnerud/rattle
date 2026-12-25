@@ -8,6 +8,8 @@
 #
 #   cc -arch arm64 PROG.o shim.o threads.o -o OUT && codesign -v OUT
 #
+# without shim.o and threads.o where no relocation of PROG.o names a `rattle_` function and there is no CC_ARG.
+#
 # shim.o is the Linux-over-libSystem shim (compiler/backend/runtime/darwin/shim.c), built here
 # unless SHIM_O names one. threads.o is the macOS runtime's C half (compiler/backend/runtime/darwin/
 # threads.c: rattle_darwin_start, pages, wait/wake, spawn), which the runtime's start calls, built
@@ -56,5 +58,11 @@ else
 fi
 
 rm -f "$out"
-cc -arch arm64 "$object" "$shim" "$threads" -o "$out" "$@"
+# A program whose code names nothing of the runtime's C files, as one of macOS's system that calls no C, is linked
+# without them.
+if [ "$#" = 0 ] && ! otool -r -v "$object" | grep '_rattle_' > /dev/null; then
+  cc -arch arm64 "$object" -o "$out"
+else
+  cc -arch arm64 "$object" "$shim" "$threads" -o "$out" "$@"
+fi
 codesign -v "$out" || fail "codesign -v rejects $out"
