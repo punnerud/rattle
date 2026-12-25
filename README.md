@@ -73,8 +73,8 @@ barrier after a compare-exchange, so code without it is refused, but the order b
     - [x] Baseline generator
     - [x] Quick
     - [x] O3
-  - [ ] **M7.2** From MIR to code
-  - [ ] **M7.3** Registers and calls
+  - [x] **M7.2** From MIR to code: each function's code, not yet a whole program ([what the tick covers](rattle/docs/STATUS.md))
+  - [x] **M7.3** Registers and calls between compiled functions; calls to and from C are M7.6
   - [ ] **M7.4** Memory and threads
   - [ ] **M7.5** Linking
   - [ ] **M7.6** macOS and C
@@ -100,7 +100,7 @@ We have that for two small programs on a Mac so far, built with a compiler that 
 |---|---|---|
 | Your code meets its contracts | Yes | Yes, with the same checker |
 | The machine code does what the source says | Yes | Two small programs |
-| Quick and O3 | Yes | The instructions of both, not whole programs |
+| Quick and O3 | Yes | Each function, not whole programs |
 | Threads | Yes, with x86's order of memory | Not yet. ARM64 may reorder more, so it needs a proof of its own |
 | Calls to the system | Yes, straight to Linux's kernel | Not yet. They go through Apple's library, which is one more step to describe |
 | Programs that call C | [No, an open question](rattle/docs/UPSTREAM.md) | Not yet. We need it, since every Mac program calls Apple's library |
