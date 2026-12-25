@@ -365,7 +365,7 @@ NS = "lemmas/NamedServing.antt"
 wrong |= {
     # A program that may start threads and map pages is taken for one that may not ask.
     "a program of threads with no routines for them": (NS,
-        "asks = false }) (inl o)", "asks = true }) (inl o)", "has_named_stubs"),
+        "asks = false }) (inl o)", "asks = true }) (inl o)", "serves"),
     # MIR's `read` is said to be what the table's `write` allows.
     "a read taken for a write": (NS,
         'by_row "read" operands values (meaning reading)', 'by_row "read" operands values (meaning writing)', "by_reading"),
