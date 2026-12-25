@@ -13,6 +13,7 @@ GRANTING = "Granting"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
+    ("no barrier stands before the call that starts a thread", FENCED, "pub has_barrier : word_at at ≡ 0xD5033BBF\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "pub has_barrier : word_at at ≡ 0xD503201F\n  pub is_word : word_at (at + 4) < 2 ^ 32\n  pub offset : ℕ\n  pub is_call : decode (word_at (at + 4)) ≡ some (richer (Richer.call offset))\n\n-- ## In a run", "barrier_before_call"),
     ("a turn that finds 0 at the gate opens it", STARTING, "[ | yes _ ↦ none | no _ ↦ some n ]", "[ | yes _ ↦ some n | no _ ↦ some n ]", "shut_on"),
     ("the turn that starts a thread stores 0 at its gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate gate a) (some 0) none", "opens_it"),
     ("the turn that starts a thread stores at the next one's gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate (suc gate) a) (some 1) none", "opens_it"),
