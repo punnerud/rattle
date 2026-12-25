@@ -504,7 +504,10 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         with tempfile.TemporaryDirectory() as at:
             read = lambda job: {"job": job, "kept": {"one contracts": {"reads": {"hashes-whole": "5"}}}}
             its = ci_proofs.lists_read([read("arm64-ground"), read("x86-theorems-1"), {"job": "recheck"}])
-            self.assertEqual({side: set(l) for side, l in its.items()}, {side: {f"hashes-{l}" for l in ("base", "front", "backend", "whole")} for side in ("arm64", "x86")})
+            self.assertEqual({side: {n for n in l if n.startswith("hashes-")} for side, l in its.items()}, {side: {f"hashes-{l}" for l in ("base", "front", "backend", "whole")} for side in ("arm64", "x86")})
+            # A module of a crate with modules left out is a changed copy, which the verdict writes too. Where none is left out, none is.
+            self.assertIn("linux.Lib.antt", its["arm64"])
+            self.assertNotIn("linux.Lib.antt", its["x86"])
             self.assertNotEqual(its["arm64"]["hashes-whole"], its["x86"]["hashes-whole"])  # only one has the ARM64 model
             self.assertEqual(its["arm64"]["hashes-base"], its["x86"]["hashes-base"])
             self.assertEqual(ci_proofs.lists_read([{"job": "arm64-ground", "kept": {"one contracts": {"reads": {"one.interface": "5"}}}}]), {})
