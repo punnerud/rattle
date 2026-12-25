@@ -1,0 +1,1691 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The graph with the gates' events is allowed if the graph without them is** (`Gated.antt` makes it). The events that are added give
+-- no new order between two accesses of the graph that they were added to: `no_new_order`. So the parent's stores after the call aren't
+-- seen any sooner by them.
+--
+-- What makes this so is what `pthread_create_starts` already gives: the `DMB ISH` of the parent's before the call comes before every
+-- `DMB ISH` of the new thread, which begins with one. All that reaches the gate's store is before that barrier, and all that the gate
+-- leads to is after it or after the new thread's barrier. `IsStarting` says what is asked of the graph at a start.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Accesses, Acquires, Apart, Before, Fences, Graph, In, InOneCall, IsAllowed, IsFormed, Kind, LoadFences, Loads, Misses, Ob,
+    Observed,    Overwrites, Pair, ReadsFrom, Releases, Size, Stores, acquire_load, after_acquire, after_fence, after_load_fence, after_swap,
+    before_fence, before_load_fence, before_release, depended, fence, in_one, in_the_call, initial, load_fence, missed, overwritten,
+    plain_load, plain_store, pthread_create_starts, release_acquire, release_store, same_place, seen, swap_load, swap_store, swaps,
+    then_ob, up_to, endless
+from Rattle.arm64_order.specs.Lemmas.Gated use
+    Ev, NumberOf, Starts, depends_of, ev, ev_load, ev_old, ev_store, gate_load, gate_store, gated, is_present, kind_of, location_of,
+    looks, moved, moved_apart, number_of, old, old_in, one_of, present, size_of, slot_of, source_of, system_of, thread_of,
+    version_of, was_there
+from native.Bool use ltb
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (g : Graph) (s : Starts) where
+  -- ## What is asked of a start
+  pub record IsStarting : Type 0 where
+    -- What is one single-copy atomic access has accesses alone.
+    pub one_access : (y z : ℕ) → In z g.size → g.is_one y z ≡ true → Accesses g z
+    pub low : (k : ℕ) → s.started k ≡ true → k < s.bound
+    -- The graph says who started the thread, and where.
+    pub by_parent : (k : ℕ) → s.started k ≡ true → g.started_by (suc k) ≡ suc (s.parent k)
+    pub at_step : (k : ℕ) → s.started k ≡ true → g.started_at (suc k) ≡ s.step k
+    -- The parent has `DMB ISH`, then a step with no event, and then the call.
+    pub barrier : (k : ℕ) → ℕ
+    pub is_barrier : (k : ℕ) → s.started k ≡ true
+        → Fences g (barrier k) × (g.thread (barrier k) ≡ suc (s.parent k)) × (suc (suc (g.slot (barrier k))) ≡ s.step k)
+    pub idle : (x k : ℕ) → s.started k ≡ true → In x g.size → g.thread x ≡ suc (s.parent k) → suc (g.slot x) ≡ s.step k → ⊥
+    pub only_barrier : (x k : ℕ) → s.started k ≡ true → In x g.size → g.thread x ≡ suc (s.parent k)
+        → suc (suc (g.slot x)) ≡ s.step k → g.kind x ≡ fence
+    -- What a started thread does, it does after a `DMB ISH` of its own.
+    pub begins : (x k : ℕ) → s.started k ≡ true → In x g.size → g.thread x ≡ suc k → (g.kind x ≡ fence → ⊥)
+        → (f : ℕ) × Fences g f × (g.thread f ≡ suc k) × (g.slot f < g.slot x)
+
+  abbrev old_number : Ev → ℕ
+  old_number (old a) = a
+  old_number _ = 0
+
+  abbrev IsGate : Ev → Type 0
+  IsGate (old _) = ⊥
+  IsGate _ = Unit
+
+  -- ## Kinds
+
+  abbrev IsLoadKind : Kind → Type 0
+  IsLoadKind k = (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load)
+
+  abbrev IsStoreKind : Kind → Type 0
+  IsStoreKind k = (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store)
+
+  abbrev IsOne : Kind → Type 0
+  IsOne k = IsLoadKind k ⊎ IsStoreKind k ⊎ (k ≡ fence) ⊎ (k ≡ load_fence)
+
+  one_of_them : (k : Kind) → IsOne k
+  one_of_them initial = inr (inl (inl refl))
+  one_of_them plain_load = inl (inl refl)
+  one_of_them plain_store = inr (inl (inr (inl refl)))
+  one_of_them acquire_load = inl (inr (inl refl))
+  one_of_them release_store = inr (inl (inr (inr (inl refl))))
+  one_of_them swap_load = inl (inr (inr refl))
+  one_of_them swap_store = inr (inl (inr (inr (inr refl))))
+  one_of_them fence = inr (inr (inl refl))
+  one_of_them load_fence = inr (inr (inr refl))
+
+  -- A barrier of either sort is no access.
+  abbrev IsBarrier : (x : ℕ) → Type 0
+  IsBarrier x = (g.kind x ≡ fence) ⊎ (g.kind x ≡ load_fence)
+
+  loads_aren't : (x : ℕ) → Loads g x → IsBarrier x → ⊥
+  loads_aren't x (_, is) (inl bar) = elim is [
+    | inl a ↦ grind only (a, bar)
+    | inr (inl a) ↦ grind only (a, bar)
+    | inr (inr a) ↦ grind only (a, bar)
+  ]
+  loads_aren't x (_, is) (inr bar) = elim is [
+    | inl a ↦ grind only (a, bar)
+    | inr (inl a) ↦ grind only (a, bar)
+    | inr (inr a) ↦ grind only (a, bar)
+  ]
+
+  stores_aren't : (x : ℕ) → Stores g x → IsBarrier x → ⊥
+  stores_aren't x (_, is) (inl bar) = elim is [
+    | inl a ↦ grind only (a, bar)
+    | inr (inl a) ↦ grind only (a, bar)
+    | inr (inr (inl a)) ↦ grind only (a, bar)
+    | inr (inr (inr a)) ↦ grind only (a, bar)
+  ]
+  stores_aren't x (_, is) (inr bar) = elim is [
+    | inl a ↦ grind only (a, bar)
+    | inr (inl a) ↦ grind only (a, bar)
+    | inr (inr (inl a)) ↦ grind only (a, bar)
+    | inr (inr (inr a)) ↦ grind only (a, bar)
+  ]
+
+  accesses_aren't : (x : ℕ) → Accesses g x → IsBarrier x → ⊥
+  accesses_aren't x (inl it) bar = loads_aren't x it bar
+  accesses_aren't x (inr it) bar = stores_aren't x it bar
+
+  acquires_load : (x : ℕ) → Acquires g x → Loads g x
+  acquires_load _ (low, is) = elim is [
+    | inl a ↦ (low, inr (inl a))
+    | inr a ↦ (low, inr (inr a.0))
+  ]
+
+  releases_store : (x : ℕ) → Releases g x → Stores g x
+  releases_store _ (low, is) = elim is [
+    | inl a ↦ (low, inr (inr (inl a)))
+    | inr a ↦ (low, inr (inr (inr a.0)))
+  ]
+
+  -- ## Where an order into a barrier, or out of one, comes from
+
+  mod _ (starting : IsStarting) where
+    -- What comes before a `DMB ISH` of a thread comes before its later ones.
+    fence_later : {x y : ℕ} → Ob g x y → (other : ℕ) → Fences g y → Fences g other → g.thread y ≡ g.thread other
+        → g.slot y ≤ g.slot other → Ob g x other
+    fence_later (before_fence access before _) other _ is same low =
+        before_fence access (before.0 ∙ same, omega only (before.1, low)) is
+    fence_later (pthread_create_starts it by_it early _) other _ is same _ =
+        let as_late = ap g.started_at same in
+        pthread_create_starts it (by_it ∙ ap g.started_by same) (omega only (early, as_late)) is
+    fence_later (then_ob first second) other to is same low = then_ob first (fence_later second other to is same low)
+    fence_later (seen from _) _ to _ _ _ = absurd (loads_aren't _ from.1 (inl to.1))
+    fence_later (missed miss _) _ to _ _ _ = absurd (stores_aren't _ miss.1.1 (inl to.1))
+    fence_later (overwritten over _) _ to _ _ _ = absurd (stores_aren't _ over.1 (inl to.1))
+    fence_later (in_one _ low_z one) _ to _ _ _ = absurd (accesses_aren't _ (starting.one_access _ _ low_z one) (inl to.1))
+    fence_later (same_place _ _ stores _ _ _) _ to _ _ _ = absurd (stores_aren't _ stores (inl to.1))
+    fence_later (in_the_call call) _ to _ _ _ = absurd (stores_aren't _ call.1 (inl to.1))
+    fence_later (swaps pair) _ to _ _ _ = absurd (grind only (to.1, pair.3))
+    fence_later (before_release _ _ releases) _ to _ _ _ = absurd (stores_aren't _ (releases_store _ releases) (inl to.1))
+    fence_later (after_acquire _ _ access) _ to _ _ _ = absurd (accesses_aren't _ access (inl to.1))
+    fence_later (release_acquire _ _ _ acquires) _ to _ _ _ = absurd (loads_aren't _ (acquires_load _ acquires) (inl to.1))
+    fence_later (after_swap _ _ _ access) _ to _ _ _ = absurd (accesses_aren't _ access (inl to.1))
+    fence_later (before_load_fence _ _ is_load_fence) _ to _ _ _ = absurd (grind only (to.1, is_load_fence.1))
+    fence_later (after_fence _ _ access) _ to _ _ _ = absurd (accesses_aren't _ access (inl to.1))
+    fence_later (after_load_fence _ _ access) _ to _ _ _ = absurd (accesses_aren't _ access (inl to.1))
+    fence_later (depended _ stores _ _) _ to _ _ _ = absurd (stores_aren't _ stores (inl to.1))
+
+    -- What comes after a `DMB ISH` of a thread comes after its earlier ones.
+    fence_earlier : {x y : ℕ} → Ob g x y → (other : ℕ) → Fences g x → Fences g other → g.thread other ≡ g.thread x
+        → g.slot other ≤ g.slot x → Ob g other y
+    fence_earlier (after_fence _ before access) other _ is same low =
+        after_fence is (same ∙ before.0, omega only (before.1, low)) access
+    fence_earlier (pthread_create_starts _ by_it early own) other _ is same low =
+        pthread_create_starts is (same ∙ by_it) (omega only (low, early)) own
+    fence_earlier (then_ob first second) other from is same low = then_ob (fence_earlier first other from is same low) second
+    fence_earlier (seen from_w _) _ from _ _ _ = absurd (stores_aren't _ from_w.0 (inl from.1))
+    fence_earlier (missed miss _) _ from _ _ _ = absurd (loads_aren't _ miss.0.1 (inl from.1))
+    fence_earlier (overwritten over _) _ from _ _ _ = absurd (stores_aren't _ over.0 (inl from.1))
+    fence_earlier (in_one observed _ _) _ from _ _ _ = elim observed.0 [
+      | inl reads ↦ absurd (stores_aren't _ reads.0 (inl from.1))
+      | inr (inl miss) ↦ absurd (loads_aren't _ miss.0.1 (inl from.1))
+      | inr (inr over) ↦ absurd (stores_aren't _ over.0 (inl from.1))
+    ]
+    fence_earlier (same_place access _ _ _ _ _) _ from _ _ _ = absurd (accesses_aren't _ access (inl from.1))
+    fence_earlier (in_the_call call) _ from _ _ _ = absurd (stores_aren't _ call.0 (inl from.1))
+    fence_earlier (swaps pair) _ from _ _ _ = absurd (grind only (from.1, pair.2))
+    fence_earlier (before_release access _ _) _ from _ _ _ = absurd (accesses_aren't _ access (inl from.1))
+    fence_earlier (after_acquire acquires _ _) _ from _ _ _ = absurd (loads_aren't _ (acquires_load _ acquires) (inl from.1))
+    fence_earlier (release_acquire _ is_release _ _) _ from _ _ _ = absurd (grind only (from.1, is_release))
+    fence_earlier (after_swap pair _ _ _) _ from _ _ _ = absurd (grind only (from.1, pair.3))
+    fence_earlier (before_fence access _ _) _ from _ _ _ = absurd (accesses_aren't _ access (inl from.1))
+    fence_earlier (before_load_fence loads _ _) _ from _ _ _ = absurd (loads_aren't _ loads (inl from.1))
+    fence_earlier (after_load_fence is_load_fence _ _) _ from _ _ _ = absurd (grind only (from.1, is_load_fence.1))
+    fence_earlier (depended loads _ _ _) _ from _ _ _ = absurd (loads_aren't _ loads (inl from.1))
+
+    -- What a `DMB ISHLD` orders, a `DMB ISH` before it orders too.
+    load_fence_later : {x y : ℕ} → Ob g x y → (full : ℕ) → LoadFences g x → Fences g full → g.thread full ≡ g.thread x
+        → g.slot full < g.slot x → Ob g full y
+    load_fence_later (after_load_fence _ before access) full _ is same low =
+        after_fence is (same ∙ before.0, omega only (before.1, low)) access
+    load_fence_later (then_ob first second) full from is same low = then_ob (load_fence_later first full from is same low) second
+    load_fence_later (seen from_w _) _ from _ _ _ = absurd (stores_aren't _ from_w.0 (inr from.1))
+    load_fence_later (missed miss _) _ from _ _ _ = absurd (loads_aren't _ miss.0.1 (inr from.1))
+    load_fence_later (overwritten over _) _ from _ _ _ = absurd (stores_aren't _ over.0 (inr from.1))
+    load_fence_later (in_one observed _ _) _ from _ _ _ = elim observed.0 [
+      | inl reads ↦ absurd (stores_aren't _ reads.0 (inr from.1))
+      | inr (inl miss) ↦ absurd (loads_aren't _ miss.0.1 (inr from.1))
+      | inr (inr over) ↦ absurd (stores_aren't _ over.0 (inr from.1))
+    ]
+    load_fence_later (same_place access _ _ _ _ _) _ from _ _ _ = absurd (accesses_aren't _ access (inr from.1))
+    load_fence_later (in_the_call call) _ from _ _ _ = absurd (stores_aren't _ call.0 (inr from.1))
+    load_fence_later (swaps pair) _ from _ _ _ = absurd (grind only (from.1, pair.2))
+    load_fence_later (before_release access _ _) _ from _ _ _ = absurd (accesses_aren't _ access (inr from.1))
+    load_fence_later (after_acquire acquires _ _) _ from _ _ _ = absurd (loads_aren't _ (acquires_load _ acquires) (inr from.1))
+    load_fence_later (release_acquire _ is_release _ _) _ from _ _ _ = absurd (grind only (from.1, is_release))
+    load_fence_later (after_swap pair _ _ _) _ from _ _ _ = absurd (grind only (from.1, pair.3))
+    load_fence_later (before_fence access _ _) _ from _ _ _ = absurd (accesses_aren't _ access (inr from.1))
+    load_fence_later (after_fence is_fence _ _) _ from _ _ _ = absurd (grind only (from.1, is_fence.1))
+    load_fence_later (before_load_fence loads _ _) _ from _ _ _ = absurd (loads_aren't _ loads (inr from.1))
+    load_fence_later (depended loads _ _ _) _ from _ _ _ = absurd (loads_aren't _ loads (inr from.1))
+    load_fence_later (pthread_create_starts is_fence _ _ _) _ from _ _ _ = absurd (grind only (from.1, is_fence.1))
+
+    -- What comes before a `DMB ISHLD` comes before a `DMB ISH` after it.
+    into_load_fence : {x y : ℕ} → Ob g x y → (full : ℕ) → LoadFences g y → Fences g full → g.thread y ≡ g.thread full
+        → g.slot y < g.slot full → Ob g x full
+    into_load_fence (before_load_fence loads before _) full _ is same low =
+        before_fence (inl loads) (before.0 ∙ same, omega only (before.1, low)) is
+    into_load_fence (then_ob first second) full to is same low = then_ob first (into_load_fence second full to is same low)
+    into_load_fence (seen from _) _ to _ _ _ = absurd (loads_aren't _ from.1 (inr to.1))
+    into_load_fence (missed miss _) _ to _ _ _ = absurd (stores_aren't _ miss.1.1 (inr to.1))
+    into_load_fence (overwritten over _) _ to _ _ _ = absurd (stores_aren't _ over.1 (inr to.1))
+    into_load_fence (in_one _ low_z one) _ to _ _ _ = absurd (accesses_aren't _ (starting.one_access _ _ low_z one) (inr to.1))
+    into_load_fence (same_place _ _ stores _ _ _) _ to _ _ _ = absurd (stores_aren't _ stores (inr to.1))
+    into_load_fence (in_the_call call) _ to _ _ _ = absurd (stores_aren't _ call.1 (inr to.1))
+    into_load_fence (swaps pair) _ to _ _ _ = absurd (grind only (to.1, pair.3))
+    into_load_fence (before_release _ _ releases) _ to _ _ _ = absurd (stores_aren't _ (releases_store _ releases) (inr to.1))
+    into_load_fence (after_acquire _ _ access) _ to _ _ _ = absurd (accesses_aren't _ access (inr to.1))
+    into_load_fence (release_acquire _ _ _ acquires) _ to _ _ _ = absurd (loads_aren't _ (acquires_load _ acquires) (inr to.1))
+    into_load_fence (after_swap _ _ _ access) _ to _ _ _ = absurd (accesses_aren't _ access (inr to.1))
+    into_load_fence (before_fence _ _ is_fence) _ to _ _ _ = absurd (grind only (to.1, is_fence.1))
+    into_load_fence (after_fence _ _ access) _ to _ _ _ = absurd (accesses_aren't _ access (inr to.1))
+    into_load_fence (after_load_fence _ _ access) _ to _ _ _ = absurd (accesses_aren't _ access (inr to.1))
+    into_load_fence (depended _ stores _ _) _ to _ _ _ = absurd (stores_aren't _ stores (inr to.1))
+    into_load_fence (pthread_create_starts _ _ _ is_fence) _ to _ _ _ = absurd (grind only (to.1, is_fence.1))
+
+    -- ## One start before another
+
+    abbrev full : (k : ℕ) → ℕ
+    full k = starting.barrier k
+
+    -- Its barrier comes first, or both are one thread's and its call does.
+    pub record Earlier (j k : ℕ) : Type 0 where
+      pub first : s.started j ≡ true
+      pub second : s.started k ≡ true
+      pub how : Ob g (full j) (full k) ⊎ ((s.parent j ≡ s.parent k) × (s.step j < s.step k))
+
+    earlier_twice : (j k m : ℕ) → Earlier j k → Earlier k m → Earlier j m
+    earlier_twice j k m one two = record { first = one.first; second = two.second; how = go one.how two.how; }
+      where
+        go : Ob g (full j) (full k) ⊎ ((s.parent j ≡ s.parent k) × (s.step j < s.step k))
+            → Ob g (full k) (full m) ⊎ ((s.parent k ≡ s.parent m) × (s.step k < s.step m))
+            → Ob g (full j) (full m) ⊎ ((s.parent j ≡ s.parent m) × (s.step j < s.step m))
+        go (inl a) (inl b) = inl (then_ob a b)
+        go (inl a) (inr b) =
+            let at_k = starting.is_barrier k one.second in
+            let at_m = starting.is_barrier m two.second in
+            let same : g.thread (full k) ≡ g.thread (full m) = at_k.1 ∙ ap suc b.0 ∙ sym at_m.1 in
+            let low : g.slot (full k) ≤ g.slot (full m) = omega only (at_k.2, at_m.2, b.1) in
+            inl (fence_later a (full m) at_k.0 at_m.0 same low)
+        go (inr a) (inl b) =
+            let at_j = starting.is_barrier j one.first in
+            let at_k = starting.is_barrier k one.second in
+            let same : g.thread (full j) ≡ g.thread (full k) = at_j.1 ∙ ap suc a.0 ∙ sym at_k.1 in
+            let low : g.slot (full j) ≤ g.slot (full k) = omega only (at_j.2, at_k.2, a.1) in
+            inl (fence_earlier b (full j) at_k.0 at_j.0 same low)
+        go (inr a) (inr b) = inr (a.0 ∙ b.0, omega only (a.1, b.1))
+
+    mod _ (allowed : IsAllowed g) (formed : IsFormed g) where
+      not_earlier : (k : ℕ) → Earlier k k → ⊥
+      not_earlier k it = elim it.how [
+        | inl order ↦ allowed.external (full k) order
+        | inr same ↦ absurd (omega only (same.1))
+      ]
+
+      -- A thread didn't start itself.
+      not_own_parent : (k : ℕ) → s.started k ≡ true → s.parent k ≡ k → ⊥
+      not_own_parent k is own =
+          let at = starting.is_barrier k is in
+          let by_it : g.thread (full k) ≡ g.started_by (g.thread (full k)) =
+            at.1 ∙ sym (starting.by_parent k is) ∙ ap g.started_by (sym (at.1 ∙ ap suc own)) in
+          let early : g.slot (full k) < g.started_at (g.thread (full k)) =
+            let there : g.started_at (g.thread (full k)) ≡ s.step k =
+              ap g.started_at (at.1 ∙ ap suc own) ∙ starting.at_step k is in
+            omega only (there, at.2) in
+          allowed.external (full k) (pthread_create_starts at.0 by_it early at.0)
+
+      -- The barrier of the parent's before the call comes before each of the new thread's.
+      to_child : (k f : ℕ) → s.started k ≡ true → Fences g f → g.thread f ≡ suc k → Ob g (full k) f
+      to_child k f is is_fence in_it =
+          let at = starting.is_barrier k is in
+          let by_it : g.thread (full k) ≡ g.started_by (g.thread f) =
+            at.1 ∙ sym (starting.by_parent k is) ∙ ap g.started_by (sym in_it) in
+          let early : g.slot (full k) < g.started_at (g.thread f) =
+            let there : g.started_at (g.thread f) ≡ s.step k = ap g.started_at in_it ∙ starting.at_step k is in
+            omega only (there, at.2) in
+          pthread_create_starts at.0 by_it early is_fence
+
+      -- ## What leads to a gate and what a gate leads to
+
+      -- The parent's events before the call, but for the step with none.
+      pub record Head (k a : ℕ) : Type 0 where
+        pub is : s.started k ≡ true
+        pub event : ℕ
+        pub there : In event g.size
+        pub in_parent : g.thread event ≡ suc (s.parent k)
+        pub before : suc (g.slot event) < s.step k
+        pub reach : (a ≡ event) ⊎ Ob g a event
+
+      -- The new thread's events, and the parent's after the call.
+      abbrev Base : (k u : ℕ) → Type 0
+      Base k u = (g.thread u ≡ suc k) ⊎ ((g.thread u ≡ suc (s.parent k)) × (s.step k < g.slot u))
+
+      pub record Out (k b : ℕ) : Type 0 where
+        pub is : s.started k ≡ true
+        pub event : ℕ
+        pub there : In event g.size
+        pub side : Base k event
+        pub reach : (event ≡ b) ⊎ Ob g event b
+
+      abbrev pub Later : (j k : ℕ) → Type 0
+      Later j k = ((j ≡ k) × (s.started k ≡ true)) ⊎ Earlier j k
+
+      later_twice : (j k m : ℕ) → Later j k → Later k m → Later j m
+      later_twice j k m (inl a) two = subst⁻¹ (λ x. Later x m) a.0 two
+      later_twice j k m (inr a) (inl b) = inr (subst (Earlier j) b.0 a)
+      later_twice j k m (inr a) (inr b) = inr (earlier_twice j k m a b)
+
+      -- What is after a start is no access of a thread's first barrier or before it.
+      after_base : (c u y : ℕ) → s.started c ≡ true → In u g.size → Base c u → Ob g u y → Ob g (full c) y
+      after_base c u y is there side order =
+          let at = starting.is_barrier c is in
+          elim side [
+            | inl child ↦ elim (one_of_them (g.kind u)) [
+                | inr (inr (inl is_fence)) ↦ then_ob (to_child c u is (there, is_fence) child) order
+                | inl loads ↦ then_ob (from_child child (inl (there, loads)) (λ wrong. loads_aren't u (there, loads) (inl wrong))) order
+                | inr (inl stores) ↦
+                    then_ob (from_child child (inr (there, stores)) (λ wrong. stores_aren't u (there, stores) (inl wrong))) order
+                | inr (inr (inr is_load_fence)) ↦
+                    let its = starting.begins u c is there child (λ wrong. grind only (wrong, is_load_fence)) in
+                    let its_order : Ob g its.0 y =
+                      load_fence_later order its.0 (there, is_load_fence) its.1 (its.2 ∙ sym child) its.3 in
+                    then_ob (to_child c its.0 is its.1 its.2) its_order
+              ]
+            | inr post ↦
+                let low : g.slot (full c) < g.slot u = omega only (at.2, post.1) in
+                let same : g.thread (full c) ≡ g.thread u = at.1 ∙ sym post.0 in
+                elim (one_of_them (g.kind u)) [
+                  | inr (inr (inl is_fence)) ↦
+                      fence_earlier order (full c) (there, is_fence) at.0 same (omega only (low))
+                  | inl loads ↦ then_ob (after_fence at.0 (same, low) (inl (there, loads))) order
+                  | inr (inl stores) ↦ then_ob (after_fence at.0 (same, low) (inr (there, stores))) order
+                  | inr (inr (inr is_load_fence)) ↦
+                      load_fence_later order (full c) (there, is_load_fence) at.0 same low
+                ]
+          ]
+        where
+          from_child : g.thread u ≡ suc c → Accesses g u → (g.kind u ≡ fence → ⊥) → Ob g (full c) u
+          from_child child access not_fence =
+              let its = starting.begins u c is there child not_fence in
+              then_ob (to_child c its.0 is its.1 its.2) (after_fence its.1 (its.2 ∙ sym child, its.3) access)
+
+      at_base : (c u : ℕ) → s.started c ≡ true → In u g.size → Base c u → Accesses g u → Ob g (full c) u
+      at_base c u is there side access =
+          let at = starting.is_barrier c is in
+          elim side [
+            | inl child ↦
+                let its = starting.begins u c is there child (λ wrong. accesses_aren't u access (inl wrong)) in
+                then_ob (to_child c its.0 is its.1 its.2) (after_fence its.1 (its.2 ∙ sym child, its.3) access)
+            | inr post ↦
+                after_fence at.0 (at.1 ∙ sym post.0, omega only (at.2, post.1)) access
+          ]
+
+      -- What reaches the parent's part before a call comes before that call's barrier.
+      to_barrier : (j x e : ℕ) → s.started j ≡ true → In e g.size → g.thread e ≡ suc (s.parent j)
+          → suc (g.slot e) < s.step j → Ob g x e → Ob g x (full j)
+      to_barrier j x e is there in_it early order =
+          let at = starting.is_barrier j is in
+          let same : g.thread e ≡ g.thread (full j) = in_it ∙ sym at.1 in
+          let low : g.slot e ≤ g.slot (full j) = omega only (early, at.2) in
+          elim (one_of_them (g.kind e)) [
+            | inr (inr (inl is_fence)) ↦ fence_later order (full j) (there, is_fence) at.0 same low
+            | inl loads ↦ then_ob order (before_fence (inl (there, loads)) (same, strictly (λ wrong. loads_aren't e (there, loads) (inl wrong)))
+                at.0)
+            | inr (inl stores) ↦ then_ob order
+                (before_fence (inr (there, stores)) (same, strictly (λ wrong. stores_aren't e (there, stores) (inl wrong))) at.0)
+            | inr (inr (inr is_load_fence)) ↦
+                into_load_fence order (full j) (there, is_load_fence) at.0 same
+                  (strictly (λ wrong. grind only (wrong, is_load_fence)))
+          ]
+        where
+          strictly : (g.kind e ≡ fence → ⊥) → g.slot e < g.slot (starting.barrier j)
+          strictly not_fence =
+              let at = starting.is_barrier j is in
+              elim (ℕ_discrete (suc (suc (g.slot e))) (s.step j)) [
+                | yes two ↦ absurd (not_fence (starting.only_barrier e j is there in_it two))
+                | no other ↦ omega only (early, at.2, other)
+              ]
+
+      -- **Where the two meet, one start is before the other.**
+      meet : (c j b : ℕ) → Out c b → Head j b → Earlier c j
+      meet c j b out head = record {
+          first = out.is;
+          second = head.is;
+          how = go out.reach head.reach;
+        }
+        where
+          at_one : out.event ≡ head.event → Ob g (full c) (full j) ⊎ ((s.parent c ≡ s.parent j) × (s.step c < s.step j))
+          at_one same =
+              let thread : g.thread out.event ≡ suc (s.parent j) = ap g.thread same ∙ head.in_parent in
+              elim out.side [
+                | inl child ↦
+                    let is_parent : s.parent j ≡ c = omega only (sym thread ∙ child) in
+                    let at = starting.is_barrier j head.is in
+                    inl (to_child c (full j) out.is at.0 (at.1 ∙ ap suc is_parent))
+                | inr post ↦
+                    let is_same : s.parent c ≡ s.parent j = omega only (sym post.0 ∙ thread) in
+                    let slot : g.slot out.event ≡ g.slot head.event = ap g.slot same in
+                    inr (is_same, omega only (post.1, slot, head.before))
+              ]
+
+          before_it : Ob g out.event head.event
+              → Ob g (full c) (full j) ⊎ ((s.parent c ≡ s.parent j) × (s.step c < s.step j))
+          before_it order =
+              inl (to_barrier j (full c) head.event head.is head.there head.in_parent head.before
+                (after_base c out.event head.event out.is out.there out.side order))
+
+          go : (out.event ≡ b) ⊎ Ob g out.event b → (b ≡ head.event) ⊎ Ob g b head.event
+              → Ob g (full c) (full j) ⊎ ((s.parent c ≡ s.parent j) × (s.step c < s.step j))
+          go (inl a) (inl d) = at_one (a ∙ d)
+          go (inl a) (inr d) = before_it (subst⁻¹ (λ x. Ob g x head.event) a d)
+          go (inr a) (inl d) = before_it (subst (Ob g out.event) d a)
+          go (inr a) (inr d) = before_it (then_ob a d)
+
+      -- ## The order through the gates
+
+      pub record Via (a b : ℕ) : Type 0 where
+        pub from : ℕ
+        pub to : ℕ
+        pub order : Later from to
+        pub head : Head from a
+        pub out : Out to b
+
+      pub record Into (a k : ℕ) : Type 0 where
+        pub from : ℕ
+        pub order : Later from k
+        pub head : Head from a
+
+      pub record From (k b : ℕ) : Type 0 where
+        pub to : ℕ
+        pub order : Later k to
+        pub out : Out to b
+
+      -- **Between two accesses, the gates order nothing that wasn't ordered.**
+      pub via_accesses : (a b : ℕ) → Via a b → Accesses g a → Accesses g b → Ob g a b
+      via_accesses a b via first second =
+          let j = via.from in
+          let c = via.to in
+          let head = via.head in
+          let out = via.out in
+          let at_j = starting.is_barrier j head.is in
+          let to_j : Ob g a (full j) = elim head.reach [
+              | inl same ↦
+                  let is : Accesses g head.event = subst (Accesses g) same first in
+                  let low : g.slot head.event < g.slot (full j) = elim (ℕ_discrete (suc (suc (g.slot head.event))) (s.step j)) [
+                      | yes two ↦ absurd (accesses_aren't head.event is
+                          (inl (starting.only_barrier head.event j head.is head.there head.in_parent two)))
+                      | no other ↦ omega only (head.before, at_j.2, other)
+                    ] in
+                  subst⁻¹ (λ x. Ob g x (full j)) same (before_fence is (head.in_parent ∙ sym at_j.1, low) at_j.0)
+              | inr order ↦ to_barrier j a head.event head.is head.there head.in_parent head.before order
+            ] in
+          let to_c : Ob g a (full c) = elim via.order [
+              | inl same ↦ subst (λ x. Ob g a (full x)) same.0 to_j
+              | inr earlier ↦ elim earlier.how [
+                  | inl order ↦ then_ob to_j order
+                  | inr one ↦
+                      let at_c = starting.is_barrier c out.is in
+                      let same : g.thread (full j) ≡ g.thread (full c) = at_j.1 ∙ ap suc one.0 ∙ sym at_c.1 in
+                      fence_later to_j (full c) at_j.0 at_c.0 same (omega only (at_j.2, at_c.2, one.1))
+                ]
+            ] in
+          let from_c : Ob g (full c) b = elim out.reach [
+              | inl same ↦
+                  let is : Accesses g out.event = subst⁻¹ (Accesses g) same second in
+                  subst (Ob g (full c)) same (at_base c out.event out.is out.there out.side is)
+              | inr order ↦ after_base c out.event b out.is out.there out.side order
+            ] in
+          then_ob to_c from_c
+
+      -- Nothing leads through the gates back to where it was.
+      not_via_itself : (a : ℕ) → Via a a → ⊥
+      not_via_itself a via =
+          let back = meet via.to via.from a via.out via.head in
+          elim via.order [
+            | inl same ↦ not_earlier via.to (subst (Earlier via.to) same.0 back)
+            | inr order ↦ not_earlier via.to (earlier_twice via.to via.from via.to back order)
+          ]
+
+      -- An order of `g`'s goes on through them.
+      head_before : (a b j : ℕ) → Ob g a b → Head j b → Head j a
+      head_before a b j order head = record {
+          is = head.is;
+          event = head.event;
+          there = head.there;
+          in_parent = head.in_parent;
+          before = head.before;
+          reach = inr (elim head.reach [
+              | inl same ↦ subst (Ob g a) same order
+              | inr more ↦ then_ob order more
+            ]);
+        }
+
+      out_after : (c a b : ℕ) → Out c a → Ob g a b → Out c b
+      out_after c a b out order = record {
+          is = out.is;
+          event = out.event;
+          there = out.there;
+          side = out.side;
+          reach = inr (elim out.reach [
+              | inl same ↦ subst⁻¹ (λ x. Ob g x b) same order
+              | inr more ↦ then_ob more order
+            ]);
+        }
+
+      -- ## One relation on all the events, which has `Ob` of the graph with the gates
+
+      abbrev Old : (a b : ℕ) → Type 0
+      Old a b = Ob g a b ⊎ Via a b
+
+      abbrev pub R : Ev → Ev → Type 0
+      R (old a) (old b) = Old a b
+      R (old a) (gate_store k) = Into a k
+      R (old a) (gate_load k) = Into a k
+      R (gate_store k) (old b) = From k b
+      R (gate_load k) (old b) = From k b
+      R (gate_store j) (gate_store k) = Earlier j k
+      R (gate_load j) (gate_load k) = Earlier j k
+      R (gate_load j) (gate_store k) = Earlier j k
+      R (gate_store j) (gate_load k) = Earlier j k ⊎ ((j ≡ k) × (s.started k ≡ true))
+
+      old_old_old : (a b c : ℕ) → Old a b → Old b c → Old a c
+      old_old_old a b c (inl one) (inl two) = inl (then_ob one two)
+      old_old_old a b c (inl one) (inr two) =
+          inr record { from = two.from; to = two.to; order = two.order; head = head_before a b two.from one two.head; out = two.out; }
+      old_old_old a b c (inr one) (inl two) =
+          inr record { from = one.from; to = one.to; order = one.order; head = one.head; out = out_after one.to b c one.out two; }
+      old_old_old a b c (inr one) (inr two) =
+          let middle : Earlier one.to two.from = meet one.to two.from b one.out two.head in
+          inr record {
+            from = one.from;
+            to = two.to;
+            order = later_twice one.from one.to two.to one.order (later_twice one.to two.from two.to (inr middle) two.order);
+            head = one.head;
+            out = two.out;
+          }
+
+      old_old_gate : (a b k : ℕ) → Old a b → Into b k → Into a k
+      old_old_gate a b k (inl one) two =
+          record { from = two.from; order = two.order; head = head_before a b two.from one two.head; }
+      old_old_gate a b k (inr one) two =
+          let middle : Earlier one.to two.from = meet one.to two.from b one.out two.head in
+          record {
+            from = one.from;
+            order = later_twice one.from one.to k one.order (later_twice one.to two.from k (inr middle) two.order);
+            head = one.head;
+          }
+
+      old_gate_old : (a k b : ℕ) → Into a k → From k b → Old a b
+      old_gate_old a k b one two =
+          inr record {
+            from = one.from;
+            to = two.to;
+            order = later_twice one.from k two.to one.order two.order;
+            head = one.head;
+            out = two.out;
+          }
+
+      old_gate_gate : (a j k : ℕ) → Into a j → Later j k → Into a k
+      old_gate_gate a j k one two = record { from = one.from; order = later_twice one.from j k one.order two; head = one.head; }
+
+      gate_old_old : (k a b : ℕ) → From k a → Old a b → From k b
+      gate_old_old k a b one (inl two) = record { to = one.to; order = one.order; out = out_after one.to a b one.out two; }
+      gate_old_old k a b one (inr two) =
+          let middle : Earlier one.to two.from = meet one.to two.from a one.out two.head in
+          record {
+            to = two.to;
+            order = later_twice k one.to two.to one.order (later_twice one.to two.from two.to (inr middle) two.order);
+            out = two.out;
+          }
+
+      gate_old_gate : (k a m : ℕ) → From k a → Into a m → Earlier k m
+      gate_old_gate k a m one two =
+          let middle : Earlier one.to two.from = meet one.to two.from a one.out two.head in
+          let so : Later k m = later_twice k one.to m one.order (later_twice one.to two.from m (inr middle) two.order) in
+          let start : Earlier k two.from = elim one.order [
+              | inl same ↦ subst⁻¹ (λ x. Earlier x two.from) same.0 middle
+              | inr more ↦ earlier_twice k one.to two.from more middle
+            ] in
+          elim two.order [
+            | inl same ↦ subst (Earlier k) same.0 start
+            | inr more ↦ earlier_twice k two.from m start more
+          ]
+
+      gate_gate_old : (j k b : ℕ) → Earlier j k → From k b → From j b
+      gate_gate_old j k b one two = record { to = two.to; order = later_twice j k two.to (inr one) two.order; out = two.out; }
+
+      pub twice : (x y z : Ev) → R x y → R y z → R x z
+      twice (old a) (old b) (old c) one two = old_old_old a b c one two
+      twice (old a) (old b) (gate_store k) one two = old_old_gate a b k one two
+      twice (old a) (old b) (gate_load k) one two = old_old_gate a b k one two
+      twice (old a) (gate_store k) (old c) one two = old_gate_old a k c one two
+      twice (old a) (gate_load k) (old c) one two = old_gate_old a k c one two
+      twice (old a) (gate_store j) (gate_store k) one two = old_gate_gate a j k one (inr two)
+      twice (old a) (gate_load j) (gate_store k) one two = old_gate_gate a j k one (inr two)
+      twice (old a) (gate_load j) (gate_load k) one two = old_gate_gate a j k one (inr two)
+      twice (old a) (gate_store j) (gate_load k) one two = old_gate_gate a j k one (elim two [
+        | inl more ↦ inr more
+        | inr same ↦ inl same
+      ])
+      twice (gate_store k) (old a) (old b) one two = gate_old_old k a b one two
+      twice (gate_load k) (old a) (old b) one two = gate_old_old k a b one two
+      twice (gate_store k) (old a) (gate_store m) one two = gate_old_gate k a m one two
+      twice (gate_store k) (old a) (gate_load m) one two = inl (gate_old_gate k a m one two)
+      twice (gate_load k) (old a) (gate_store m) one two = gate_old_gate k a m one two
+      twice (gate_load k) (old a) (gate_load m) one two = gate_old_gate k a m one two
+      twice (gate_store j) (gate_store k) (old b) one two = gate_gate_old j k b one two
+      twice (gate_load j) (gate_store k) (old b) one two = gate_gate_old j k b one two
+      twice (gate_load j) (gate_load k) (old b) one two = gate_gate_old j k b one two
+      twice (gate_store j) (gate_load k) (old b) one two = elim one [
+        | inl more ↦ gate_gate_old j k b more two
+        | inr same ↦ subst⁻¹ (λ x. From x b) same.0 two
+      ]
+      twice (gate_store j) (gate_store k) (gate_store m) one two = earlier_twice j k m one two
+      twice (gate_store j) (gate_store k) (gate_load m) one two = inl (gate_two j k m one two)
+        where
+          gate_two : (j k m : ℕ) → Earlier j k → R (gate_store k) (gate_load m) → Earlier j m
+          gate_two j k m one two = elim two [
+            | inl more ↦ earlier_twice j k m one more
+            | inr same ↦ subst (Earlier j) same.0 one
+          ]
+      twice (gate_store j) (gate_load k) (gate_store m) one two = elim one [
+        | inl more ↦ earlier_twice j k m more two
+        | inr same ↦ subst⁻¹ (λ x. Earlier x m) same.0 two
+      ]
+      twice (gate_store j) (gate_load k) (gate_load m) one two = inl (elim one [
+        | inl more ↦ earlier_twice j k m more two
+        | inr same ↦ subst⁻¹ (λ x. Earlier x m) same.0 two
+      ])
+      twice (gate_load j) (gate_store k) (gate_store m) one two = earlier_twice j k m one two
+      twice (gate_load j) (gate_store k) (gate_load m) one two = elim two [
+        | inl more ↦ earlier_twice j k m one more
+        | inr same ↦ subst (Earlier j) same.0 one
+      ]
+      twice (gate_load j) (gate_load k) (gate_store m) one two = earlier_twice j k m one two
+      twice (gate_load j) (gate_load k) (gate_load m) one two = earlier_twice j k m one two
+
+      pub never_itself : (x : Ev) → R x x → ⊥
+      never_itself (old a) it = elim it [
+        | inl order ↦ allowed.external a order
+        | inr via ↦ not_via_itself a via
+      ]
+      never_itself (gate_store k) it = not_earlier k it
+      never_itself (gate_load k) it = not_earlier k it
+
+      -- ## What an event of the graph with the gates is
+
+      abbrev g' : Graph
+      g' = gated g s
+
+      -- An event of `g`, a gate's store, a gate's load, or none of them: then it is a first value of a byte that nothing else is at.
+      abbrev Real : (x a : ℕ) → Type 0
+      Real x a = (ev x ≡ old a) × In a g.size
+
+      abbrev Opens : (x k : ℕ) → Type 0
+      Opens x k = (ev x ≡ gate_store k) × (s.started k ≡ true)
+
+      abbrev Looks : (x k : ℕ) → Type 0
+      Looks x k = (ev x ≡ gate_load k) × (looks g s k ≡ true)
+
+      pub record Filler (x : ℕ) : Type 0 where
+        pub kind_is : g'.kind x ≡ initial
+        pub thread_is : g'.thread x ≡ 0
+        pub slot_is : g'.slot x ≡ 0
+        pub system_is : g'.by_system x ≡ false
+        pub alone : (y : ℕ) → g'.location y ≡ g'.location x → y ≡ x
+
+      abbrev What : (x : ℕ) → Type 0
+      What x =
+          ((a : ℕ) × Real x a) ⊎ (((k : ℕ) × Opens x k) ⊎ (((k : ℕ) × Looks x k) ⊎ Filler x))
+
+      looks_started : (k : ℕ) → looks g s k ≡ true → s.started k ≡ true
+      looks_started k it = go (s.started k) refl
+        where
+          go : (b : Bool) → s.started k ≡ b → s.started k ≡ true
+          go true is = is
+          go false is =
+              let no_look : looks g s k ≡ false = rw is refl in
+              absurd (false≢true (sym no_look ∙ it))
+
+      same_number : (x y : ℕ) → ev x ≡ ev y → x ≡ y
+      same_number x y same = sym (number_of x) ∙ ap NumberOf same ∙ number_of y
+
+      -- A moved location is one that the program reaches, or four times some number up from the limit.
+      moved_is : (l : ℕ) → (moved g s l < s.limit) ⊎ ((m : ℕ) × (moved g s l ≡ s.limit + 4 * m))
+      moved_is l = go (ltb l s.limit) refl
+        where
+          go : (b : Bool) → ltb l s.limit ≡ b → (moved g s l < s.limit) ⊎ ((m : ℕ) × (moved g s l ≡ s.limit + 4 * m))
+          go true is =
+              let same : moved g s l ≡ l = rw is refl in
+              let low : l < s.limit = grind_qf only is in
+              inl (omega only (same, low))
+          go false is =
+              let other : moved g s l ≡ s.limit + 4 * (l - s.limit) = rw is refl in
+              inr (l - s.limit, other)
+
+      -- Where each sort of event lies.
+      abbrev Lies : (e : Ev) → (l : ℕ) → Type 0
+      Lies (old a) l =
+          ((present g s a ≡ true) × ((l < s.limit) ⊎ ((m : ℕ) × (l ≡ s.limit + 4 * m))))
+          ⊎ ((present g s a ≡ false) × (l ≡ s.limit + (4 * a + 2)))
+      Lies (gate_store k) l = l ≡ s.limit + (4 * k + 1)
+      Lies (gate_load k) l =
+          ((looks g s k ≡ true) × (l ≡ s.limit + (4 * k + 1))) ⊎ ((looks g s k ≡ false) × (l ≡ s.limit + (4 * k + 3)))
+
+      lies : (e : Ev) → Lies e (location_of g s e)
+      lies (old a) = go (present g s a) refl
+        where
+          go : (p : Bool) → present g s a ≡ p → Lies (old a) (location_of g s (old a))
+          go true is =
+              let at : location_of g s (old a) ≡ moved g s (g.location a) = rw is refl in
+              inl (is, subst⁻¹ (λ l. (l < s.limit) ⊎ ((m : ℕ) × (l ≡ s.limit + 4 * m))) at (moved_is (g.location a)))
+          go false is =
+              let at : location_of g s (old a) ≡ s.limit + (4 * a + 2) = rw is refl in
+              inr (is, at)
+      lies (gate_store _) = refl
+      lies (gate_load k) = go (looks g s k) refl
+        where
+          go : (p : Bool) → looks g s k ≡ p → Lies (gate_load k) (location_of g s (gate_load k))
+          go true is =
+              let at : location_of g s (gate_load k) ≡ s.limit + (4 * k + 1) = rw is refl in
+              inl (is, at)
+          go false is =
+              let at : location_of g s (gate_load k) ≡ s.limit + (4 * k + 3) = rw is refl in
+              inr (is, at)
+
+      lies_at : (y : ℕ) (e : Ev) → ev y ≡ e → Lies e (g'.location y)
+      lies_at y e is =
+          let same : g'.location y ≡ location_of g s e = ap (location_of g s) is in
+          subst⁻¹ (Lies e) same (lies e)
+
+      not_both_bools : {b : Bool} → b ≡ true → b ≡ false → ⊥
+      not_both_bools one two = false≢true (sym two ∙ one)
+
+      -- Nothing else is where an event that isn't there is.
+      old_alone : (a y : ℕ) → present g s a ≡ false → g'.location y ≡ s.limit + (4 * a + 2) → ev y ≡ old a
+      old_alone a y absent same = go (ev y) refl
+        where
+          go : (e : Ev) → ev y ≡ e → ev y ≡ old a
+          go (old b) is = elim (lies_at y (old b) is) [
+            | inl there ↦ elim there.1 [
+                | inl low ↦ absurd (omega only (low, same))
+                | inr four ↦ absurd (omega only (four.1, same))
+              ]
+            | inr gone ↦
+                let is_a : b ≡ a = omega only (gone.1, same) in
+                is ∙ ap Ev.old is_a
+          ]
+          go (gate_store k) is =
+              let at = lies_at y (gate_store k) is in
+              absurd (omega only (at, same))
+          go (gate_load k) is = elim (lies_at y (gate_load k) is) [
+            | inl one ↦ absurd (omega only (one.1, same))
+            | inr two ↦ absurd (omega only (two.1, same))
+          ]
+
+      store_alone : (k y : ℕ) → s.started k ≡ false → g'.location y ≡ s.limit + (4 * k + 1) → ev y ≡ gate_store k
+      store_alone k y never same = go (ev y) refl
+        where
+          go : (e : Ev) → ev y ≡ e → ev y ≡ gate_store k
+          go (old b) is = elim (lies_at y (old b) is) [
+            | inl there ↦ elim there.1 [
+                | inl low ↦ absurd (omega only (low, same))
+                | inr four ↦ absurd (omega only (four.1, same))
+              ]
+            | inr gone ↦ absurd (omega only (gone.1, same))
+          ]
+          go (gate_store j) is =
+              let at = lies_at y (gate_store j) is in
+              let is_k : j ≡ k = omega only (at, same) in
+              is ∙ ap Ev.gate_store is_k
+          go (gate_load j) is = elim (lies_at y (gate_load j) is) [
+            | inl one ↦
+                let is_k : j ≡ k = omega only (one.1, same) in
+                absurd (not_both_bools (looks_started j one.0) (subst⁻¹ (λ i. s.started i ≡ false) is_k never))
+            | inr two ↦ absurd (omega only (two.1, same))
+          ]
+
+      load_alone : (k y : ℕ) → looks g s k ≡ false → g'.location y ≡ s.limit + (4 * k + 3) → ev y ≡ gate_load k
+      load_alone k y never same = go (ev y) refl
+        where
+          go : (e : Ev) → ev y ≡ e → ev y ≡ gate_load k
+          go (old b) is = elim (lies_at y (old b) is) [
+            | inl there ↦ elim there.1 [
+                | inl low ↦ absurd (omega only (low, same))
+                | inr four ↦ absurd (omega only (four.1, same))
+              ]
+            | inr gone ↦ absurd (omega only (gone.1, same))
+          ]
+          go (gate_store j) is =
+              let at = lies_at y (gate_store j) is in
+              absurd (omega only (at, same))
+          go (gate_load j) is = elim (lies_at y (gate_load j) is) [
+            | inl one ↦ absurd (omega only (one.1, same))
+            | inr two ↦
+                let is_k : j ≡ k = omega only (two.1, same) in
+                is ∙ ap Ev.gate_load is_k
+          ]
+
+      view : (x : ℕ) → What x
+      view x = go (ev x) refl
+        where
+          go : (e : Ev) → ev x ≡ e → What x
+          go (old a) is = old_case (present g s a) refl
+            where
+              old_case : (p : Bool) → present g s a ≡ p → What x
+              old_case true there = inl (a, (is, was_there g s a there))
+              old_case false absent =
+                  let kind_is : g'.kind x ≡ initial = ap (kind_of g s) is ∙ rw absent refl in
+                  let thread_is : g'.thread x ≡ 0 = ap (thread_of g s) is ∙ rw absent refl in
+                  let slot_is : g'.slot x ≡ 0 = ap (slot_of g s) is ∙ rw absent refl in
+                  let system_is : g'.by_system x ≡ false = ap (system_of g s) is ∙ rw absent refl in
+                  let here : g'.location x ≡ s.limit + (4 * a + 2) = ap (location_of g s) is ∙ rw absent refl in
+                  inr (inr (inr record {
+                    kind_is = kind_is;
+                    thread_is = thread_is;
+                    slot_is = slot_is;
+                    system_is = system_is;
+                    alone = λ y same. same_number y x (old_alone a y absent (same ∙ here) ∙ sym is);
+                  }))
+          go (gate_store k) is = store_case (s.started k) refl
+            where
+              store_case : (p : Bool) → s.started k ≡ p → What x
+              store_case true does = inr (inl (k, (is, does)))
+              store_case false never =
+                  let kind_is : g'.kind x ≡ initial = ap (kind_of g s) is ∙ rw never refl in
+                  let thread_is : g'.thread x ≡ 0 = ap (thread_of g s) is ∙ rw never refl in
+                  let slot_is : g'.slot x ≡ 0 = ap (slot_of g s) is ∙ rw never refl in
+                  let system_is : g'.by_system x ≡ false = ap (system_of g s) is in
+                  let here : g'.location x ≡ s.limit + (4 * k + 1) = ap (location_of g s) is in
+                  inr (inr (inr record {
+                    kind_is = kind_is;
+                    thread_is = thread_is;
+                    slot_is = slot_is;
+                    system_is = system_is;
+                    alone = λ y same. same_number y x (store_alone k y never (same ∙ here) ∙ sym is);
+                  }))
+          go (gate_load k) is = load_case (looks g s k) refl
+            where
+              load_case : (p : Bool) → looks g s k ≡ p → What x
+              load_case true does = inr (inr (inl (k, (is, does))))
+              load_case false never =
+                  let kind_is : g'.kind x ≡ initial = ap (kind_of g s) is ∙ rw never refl in
+                  let thread_is : g'.thread x ≡ 0 = ap (thread_of g s) is ∙ rw never refl in
+                  let slot_is : g'.slot x ≡ 0 = ap (slot_of g s) is in
+                  let system_is : g'.by_system x ≡ false = ap (system_of g s) is in
+                  let here : g'.location x ≡ s.limit + (4 * k + 3) = ap (location_of g s) is ∙ rw never refl in
+                  inr (inr (inr record {
+                    kind_is = kind_is;
+                    thread_is = thread_is;
+                    slot_is = slot_is;
+                    system_is = system_is;
+                    alone = λ y same. same_number y x (load_alone k y never (same ∙ here) ∙ sym is);
+                  }))
+
+      -- ## The fields of each
+
+      real_kind : (x a : ℕ) → Real x a → g'.kind x ≡ g.kind a
+      real_kind x a it = ap (kind_of g s) it.0 ∙ ap (λ p. cond p (g.kind a) initial) (is_present g s a it.1)
+
+      real_thread : (x a : ℕ) → Real x a → g'.thread x ≡ g.thread a
+      real_thread x a it = ap (thread_of g s) it.0 ∙ ap (λ p. cond p (g.thread a) 0) (is_present g s a it.1)
+
+      real_slot : (x a : ℕ) → Real x a → g'.slot x ≡ suc (g.slot a)
+      real_slot x a it = ap (slot_of g s) it.0 ∙ ap (λ p. cond p (suc (g.slot a)) 0) (is_present g s a it.1)
+
+      real_location : (x a : ℕ) → Real x a → g'.location x ≡ moved g s (g.location a)
+      real_location x a it =
+          ap (location_of g s) it.0 ∙ ap (λ p. cond p (moved g s (g.location a)) (s.limit + (4 * a + 2))) (is_present g s a it.1)
+
+      real_system : (x a : ℕ) → Real x a → g'.by_system x ≡ g.by_system a
+      real_system x a it = ap (system_of g s) it.0 ∙ ap (λ p. cond p (g.by_system a) false) (is_present g s a it.1)
+
+      real_version : (x a : ℕ) → Real x a → g'.version x ≡ g.version a
+      real_version x a it = ap (version_of g s) it.0
+
+      real_source : (x a : ℕ) → Real x a → g'.source x ≡ 3 * g.source a
+      real_source x a it = ap (source_of g s) it.0
+
+      same_byte : (x y a b : ℕ) → Real x a → Real y b → g'.location x ≡ g'.location y → g.location a ≡ g.location b
+      same_byte x y a b one two same =
+          moved_apart g s (g.location a) (g.location b) (sym (real_location x a one) ∙ same ∙ real_location y b two)
+
+      byte_same : (x y a b : ℕ) → Real x a → Real y b → g.location a ≡ g.location b → g'.location x ≡ g'.location y
+      byte_same x y a b one two same = real_location x a one ∙ ap (moved g s) same ∙ sym (real_location y b two)
+
+      is_real : (a : ℕ) → In a g.size → Real (3 * a) a
+      is_real a it = (ev_old a, it)
+
+      opens_kind : (x k : ℕ) → Opens x k → g'.kind x ≡ release_store
+      opens_kind x k it = ap (kind_of g s) it.0 ∙ rw it.1 refl
+
+      opens_thread : (x k : ℕ) → Opens x k → g'.thread x ≡ suc (s.parent k)
+      opens_thread x k it = ap (thread_of g s) it.0 ∙ rw it.1 refl
+
+      opens_slot : (x k : ℕ) → Opens x k → g'.slot x ≡ suc (s.step k)
+      opens_slot x k it = ap (slot_of g s) it.0 ∙ rw it.1 refl
+
+      opens_location : (x k : ℕ) → Opens x k → g'.location x ≡ s.limit + (4 * k + 1)
+      opens_location x k it = ap (location_of g s) it.0
+
+      opens_system : (x k : ℕ) → Opens x k → g'.by_system x ≡ false
+      opens_system x k it = ap (system_of g s) it.0
+
+      looks_kind : (x k : ℕ) → Looks x k → g'.kind x ≡ acquire_load
+      looks_kind x k it = ap (kind_of g s) it.0 ∙ rw it.1 refl
+
+      looks_thread : (x k : ℕ) → Looks x k → g'.thread x ≡ suc k
+      looks_thread x k it = ap (thread_of g s) it.0 ∙ rw it.1 refl
+
+      looks_slot : (x k : ℕ) → Looks x k → g'.slot x ≡ 0
+      looks_slot x k it = ap (slot_of g s) it.0
+
+      looks_location : (x k : ℕ) → Looks x k → g'.location x ≡ s.limit + (4 * k + 1)
+      looks_location x k it = ap (location_of g s) it.0 ∙ rw it.1 refl
+
+      -- What is at a started thread's gate is its store or its load.
+      at_gate : (k y : ℕ) → s.started k ≡ true → g'.location y ≡ s.limit + (4 * k + 1) → Opens y k ⊎ Looks y k
+      at_gate k y does same = elim (view y) [
+        | inl real ↦
+            let it = lies_at y (old real.0) real.1.0 in
+            elim it [
+              | inl there ↦ elim there.1 [
+                  | inl low ↦ absurd (omega only (low, same))
+                  | inr four ↦ absurd (omega only (four.1, same))
+                ]
+              | inr gone ↦ absurd (not_both_bools (is_present g s real.0 real.1.1) gone.0)
+            ]
+        | inr (inl opens) ↦
+            let at = opens_location y opens.0 opens.1 in
+            let is_k : opens.0 ≡ k = omega only (at, same) in
+            inl (subst (Opens y) is_k opens.1)
+        | inr (inr (inl seen_by)) ↦
+            let at = looks_location y seen_by.0 seen_by.1 in
+            let is_k : seen_by.0 ≡ k = omega only (at, same) in
+            inr (subst (Looks y) is_k seen_by.1)
+        | inr (inr (inr filler)) ↦
+            let other : ev (3 * k + 1) ≡ gate_store k = ev_store k in
+            let there : g'.location (3 * k + 1) ≡ s.limit + (4 * k + 1) = ap (location_of g s) other in
+            let is_it : 3 * k + 1 ≡ y = filler.alone (3 * k + 1) (there ∙ sym same) in
+            inl (ap ev (sym is_it) ∙ other, does)
+      ]
+
+      -- ## The kinds of each
+
+      initial_is_store : (x : ℕ) → In x g'.size → g'.kind x ≡ initial → Stores g' x
+      initial_is_store x low is = (low, inl is)
+
+      filler_not_load : (x : ℕ) → Filler x → Loads g' x → ⊥
+      filler_not_load x filler loads = elim loads.1 [
+        | inl a ↦ grind only (a, filler.kind_is)
+        | inr (inl a) ↦ grind only (a, filler.kind_is)
+        | inr (inr a) ↦ grind only (a, filler.kind_is)
+      ]
+
+      opens_not_load : (x k : ℕ) → Opens x k → Loads g' x → ⊥
+      opens_not_load x k opens loads =
+          let is = opens_kind x k opens in
+          elim loads.1 [
+            | inl a ↦ grind only (a, is)
+            | inr (inl a) ↦ grind only (a, is)
+            | inr (inr a) ↦ grind only (a, is)
+          ]
+
+      looks_not_store : (x k : ℕ) → Looks x k → Stores g' x → ⊥
+      looks_not_store x k seen_by stores =
+          let is = looks_kind x k seen_by in
+          elim stores.1 [
+            | inl a ↦ grind only (a, is)
+            | inr (inl a) ↦ grind only (a, is)
+            | inr (inr (inl a)) ↦ grind only (a, is)
+            | inr (inr (inr a)) ↦ grind only (a, is)
+          ]
+
+      real_loads : (x a : ℕ) → Real x a → Loads g' x → Loads g a
+      real_loads x a real loads =
+          (real.1, subst (λ k. (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load)) (real_kind x a real) loads.1)
+
+      real_stores : (x a : ℕ) → Real x a → Stores g' x → Stores g a
+      real_stores x a real stores =
+          (real.1, subst (λ k. (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store))
+            (real_kind x a real) stores.1)
+
+      stores_real : (a : ℕ) → Stores g a → Stores g' (3 * a)
+      stores_real a stores =
+          (old_in g s a stores.0,
+            subst⁻¹ (λ k. (k ≡ initial) ⊎ (k ≡ plain_store) ⊎ (k ≡ release_store) ⊎ (k ≡ swap_store))
+              (real_kind (3 * a) a (is_real a stores.0)) stores.1)
+
+      loads_real : (a : ℕ) → Loads g a → Loads g' (3 * a)
+      loads_real a loads =
+          (old_in g s a loads.0,
+            subst⁻¹ (λ k. (k ≡ plain_load) ⊎ (k ≡ acquire_load) ⊎ (k ≡ swap_load))
+              (real_kind (3 * a) a (is_real a loads.0)) loads.1)
+
+      real_accesses : (x a : ℕ) → Real x a → Accesses g' x → Accesses g a
+      real_accesses x a real (inl loads) = inl (real_loads x a real loads)
+      real_accesses x a real (inr stores) = inr (real_stores x a real stores)
+
+      real_releases : (x a : ℕ) → Real x a → Releases g' x → Releases g a
+      real_releases x a real releases = (real.1, elim releases.1 [
+        | inl is ↦ inl (sym (real_kind x a real) ∙ is)
+        | inr is ↦ inr (sym (real_kind x a real) ∙ is.0, sym (real_system x a real) ∙ is.1)
+      ])
+
+      real_acquires : (x a : ℕ) → Real x a → Acquires g' x → Acquires g a
+      real_acquires x a real acquires = (real.1, elim acquires.1 [
+        | inl is ↦ inl (sym (real_kind x a real) ∙ is)
+        | inr is ↦ inr (sym (real_kind x a real) ∙ is.0, sym (real_system x a real) ∙ is.1)
+      ])
+
+      real_before : (x y a b : ℕ) → Real x a → Real y b → Before g' x y → Before g a b
+      real_before x y a b one two before =
+          let threads = sym (real_thread x a one) ∙ before.0 ∙ real_thread y b two in
+          let first = real_slot x a one in
+          let second = real_slot y b two in
+          (threads, omega only (before.1, first, second))
+
+      real_apart : (x y a b : ℕ) → Real x a → Real y b → Apart g' x y → Apart g a b
+      real_apart x y a b one two apart same = apart (real_thread x a one ∙ same ∙ sym (real_thread y b two))
+
+      real_pair : (r w a b : ℕ) → Real r a → Real w b → Pair g' r w → Pair g a b
+      real_pair r w a b one two pair =
+          let threads = sym (real_thread r a one) ∙ pair.4 ∙ real_thread w b two in
+          let first = real_slot r a one in
+          let second = real_slot w b two in
+          let slots = pair.5 in
+          (one.1, two.1, sym (real_kind r a one) ∙ pair.2, sym (real_kind w b two) ∙ pair.3, threads,
+            omega only (slots, first, second), same_byte r w a b one two pair.6)
+
+      -- ## Orders of the graph with the gates
+
+      between : (x y : ℕ) (ex ey : Ev) → ev x ≡ ex → ev y ≡ ey → R ex ey → R (ev x) (ev y)
+      between x y ex ey one two it =
+          let second : R ex (ev y) = subst⁻¹ (λ e. R ex e) two it in
+          subst⁻¹ (λ e. R e (ev y)) one second
+
+      reads_from : (w r : ℕ) → ReadsFrom g' w r
+          → ((b : ℕ) × (a : ℕ) × Real w b × Real r a × ReadsFrom g b a) ⊎ ((k : ℕ) × Opens w k × Looks r k)
+      reads_from w r reads = elim (view r) [
+        | inl real ↦
+            let a = real.0 in
+            let loads : Loads g a = real_loads r a real.1 reads.1 in
+            let source : w ≡ 3 * g.source a = sym reads.2 ∙ real_source r a real.1 in
+            let its = formed.has_source a loads in
+            let is_w : Real w (g.source a) = subst⁻¹ (λ x. Real x (g.source a)) source (is_real (g.source a) its.0.0) in
+            inl (g.source a, a, is_w, real.1, its)
+        | inr (inl opens) ↦ absurd (opens_not_load r opens.0 opens.1 reads.1)
+        | inr (inr (inl seen_by)) ↦
+            let k = seen_by.0 in
+            let source : w ≡ 3 * k + 1 = sym reads.2 ∙ ap (source_of g s) seen_by.1.0 in
+            let its : ev w ≡ gate_store k = ap ev source ∙ ev_store k in
+            inr (k, (its, looks_started k seen_by.1.1), seen_by.1)
+        | inr (inr (inr filler)) ↦ absurd (filler_not_load r filler reads.1)
+      ]
+
+      -- Two stores to one byte are events of `g`, or one and the same.
+      stores_to_one : (v w : ℕ) → Stores g' v → Stores g' w → g'.location v ≡ g'.location w
+          → ((b : ℕ) × (c : ℕ) × Real v b × Real w c) ⊎ (v ≡ w)
+      stores_to_one v w one two same = elim (view w) [
+        | inr (inr (inr filler)) ↦ inr (filler.alone v same)
+        | inr (inr (inl seen_by)) ↦ absurd (looks_not_store w seen_by.0 seen_by.1 two)
+        | inr (inl opens) ↦
+            let k = opens.0 in
+            elim (at_gate k v opens.1.1 (same ∙ opens_location w k opens.1)) [
+              | inl also ↦ inr (same_number v w (also.0 ∙ sym opens.1.0))
+              | inr seen_by ↦ absurd (looks_not_store v k seen_by one)
+            ]
+        | inl real ↦ elim (view v) [
+            | inl other ↦ inl (other.0, real.0, other.1, real.1)
+            | inr (inr (inr filler)) ↦ inr (sym (filler.alone w (sym same)))
+            | inr (inr (inl seen_by)) ↦ absurd (looks_not_store v seen_by.0 seen_by.1 one)
+            | inr (inl opens) ↦
+                let k = opens.0 in
+                elim (at_gate k w opens.1.1 (sym same ∙ opens_location v k opens.1)) [
+                  | inl also ↦ inr (same_number v w (opens.1.0 ∙ sym also.0))
+                  | inr seen_by ↦ absurd (looks_not_store w k seen_by two)
+                ]
+          ]
+      ]
+
+      over : (v w : ℕ) → Overwrites g' v w → (b : ℕ) × (c : ℕ) × Real v b × Real w c × Overwrites g b c
+      over v w it = elim (stores_to_one v w it.0 it.1 it.2) [
+        | inl two ↦
+            let b = two.0 in
+            let c = two.1 in
+            let first = real_version v b two.2 in
+            let second = real_version w c two.3 in
+            (b, c, two.2, two.3, (real_stores v b two.2 it.0, real_stores w c two.3 it.1,
+              same_byte v w b c two.2 two.3 it.2, omega only (it.3, first, second)))
+        | inr same ↦
+            let equal : g'.version v ≡ g'.version w = ap g'.version same in
+            absurd (omega only (it.3, equal))
+      ]
+
+      filler_before : (x y : ℕ) → Filler x → Before g' x y → (b : ℕ) × Real y b × (g.kind b ≡ initial)
+      filler_before x y filler before =
+          let zero_thread : g'.thread y ≡ 0 = sym before.0 ∙ filler.thread_is in
+          let x_slot = filler.slot_is in
+          elim (view y) [
+            | inl real ↦
+                let thread : g.thread real.0 ≡ 0 = sym (real_thread y real.0 real.1) ∙ zero_thread in
+                (real.0, real.1, (formed.initial_apart real.0 real.1.1).1 thread)
+            | inr (inl opens) ↦
+                let thread = opens_thread y opens.0 opens.1 in
+                absurd (omega only (thread, zero_thread))
+            | inr (inr (inl seen_by)) ↦
+                let thread = looks_thread y seen_by.0 seen_by.1 in
+                absurd (omega only (thread, zero_thread))
+            | inr (inr (inr other)) ↦
+                let y_slot = other.slot_is in
+                absurd (omega only (before.1, x_slot, y_slot))
+          ]
+
+      -- An order of one thread's: of `g`'s, or one through a gate.
+      in_thread : (x y : ℕ) → Before g' x y → (Filler x → ⊥)
+          → ((a b : ℕ) → Real x a → Real y b → Before g a b → R (old a) (old b))
+          → R (ev x) (ev y)
+      in_thread x y before not_filler of_g = elim (view y) [
+        | inr (inr (inr filler)) ↦
+            let slot = filler.slot_is in
+            absurd (omega only (before.1, slot))
+        | inr (inr (inl seen_by)) ↦
+            let slot = looks_slot y seen_by.0 seen_by.1 in
+            absurd (omega only (before.1, slot))
+        | inr (inl opens) ↦ to_store opens.0 opens.1
+        | inl real ↦ to_real real.0 real.1
+      ]
+        where
+          to_real : (b : ℕ) → Real y b → R (ev x) (ev y)
+          to_real b real = elim (view x) [
+            | inr (inr (inr filler)) ↦ absurd (not_filler filler)
+            | inl first ↦
+                between x y (old first.0) (old b) first.1.0 real.0 (of_g first.0 b first.1 real (real_before x y first.0 b first.1 real before))
+            | inr (inl opens) ↦
+                let k = opens.0 in
+                let thread = sym (opens_thread x k opens.1) ∙ before.0 ∙ real_thread y b real in
+                let first = opens_slot x k opens.1 in
+                let second = real_slot y b real in
+                let later : s.step k < g.slot b = omega only (before.1, first, second) in
+                let post : Base k b = inr (sym thread, later) in
+                between x y (gate_store k) (old b) opens.1.0 real.0 record {
+                  to = k;
+                  order = inl (refl, opens.1.1);
+                  out = record { is = opens.1.1; event = b; there = real.1; side = post; reach = inl refl; };
+                }
+            | inr (inr (inl seen_by)) ↦
+                let k = seen_by.0 in
+                let thread = sym (looks_thread x k seen_by.1) ∙ before.0 ∙ real_thread y b real in
+                let does = looks_started k seen_by.1.1 in
+                let child : Base k b = inl (sym thread) in
+                between x y (gate_load k) (old b) seen_by.1.0 real.0 record {
+                  to = k;
+                  order = inl (refl, does);
+                  out = record { is = does; event = b; there = real.1; side = child; reach = inl refl; };
+                }
+          ]
+
+          to_store : (k : ℕ) → Opens y k → R (ev x) (ev y)
+          to_store k opens = elim (view x) [
+            | inr (inr (inr filler)) ↦ absurd (not_filler filler)
+            | inl real ↦
+                let a = real.0 in
+                let thread : g.thread a ≡ suc (s.parent k) =
+                  sym (real_thread x a real.1) ∙ before.0 ∙ opens_thread y k opens in
+                let first = real_slot x a real.1 in
+                let second = opens_slot y k opens in
+                let low : g.slot a < s.step k = omega only (before.1, first, second) in
+                let early : suc (g.slot a) < s.step k = elim (ℕ_discrete (suc (g.slot a)) (s.step k)) [
+                    | yes at_call ↦ absurd (starting.idle a k opens.1 real.1.1 thread at_call)
+                    | no other ↦ omega only (low, other)
+                  ] in
+                between x y (old a) (gate_store k) real.1.0 opens.0 record {
+                  from = k;
+                  order = inl (refl, opens.1);
+                  head = record { is = opens.1; event = a; there = real.1.1; in_parent = thread; before = early; reach = inl refl; };
+                }
+            | inr (inl other) ↦
+                let j = other.0 in
+                let threads : suc (s.parent j) ≡ suc (s.parent k) =
+                  sym (opens_thread x j other.1) ∙ before.0 ∙ opens_thread y k opens in
+                let same : s.parent j ≡ s.parent k = omega only (threads) in
+                let first = opens_slot x j other.1 in
+                let second = opens_slot y k opens in
+                let earlier : Earlier j k = record {
+                    first = other.1.1;
+                    second = opens.1;
+                    how = inr (same, omega only (before.1, first, second));
+                  } in
+                between x y (gate_store j) (gate_store k) other.1.0 opens.0 earlier
+            | inr (inr (inl seen_by)) ↦
+                let j = seen_by.0 in
+                let does = looks_started j seen_by.1.1 in
+                let threads : suc j ≡ suc (s.parent k) =
+                  sym (looks_thread x j seen_by.1) ∙ before.0 ∙ opens_thread y k opens in
+                let at = starting.is_barrier k opens.1 in
+                let order : Ob g (full j) (full k) = to_child j (full k) does at.0 (at.1 ∙ sym threads) in
+                let earlier : Earlier j k = record { first = does; second = opens.1; how = inl order; } in
+                between x y (gate_load j) (gate_store k) seen_by.1.0 opens.0 earlier
+          ]
+
+      -- A thread didn't open its own gate, so its load of it and the store are of two threads.
+      not_one_thread : (k w r : ℕ) → Opens w k → Looks r k → g'.thread w ≡ g'.thread r → ⊥
+      not_one_thread k w r opens seen_by same =
+          let threads : suc (s.parent k) ≡ suc k = sym (opens_thread w k opens) ∙ same ∙ looks_thread r k seen_by in
+          not_own_parent k opens.1 (omega only (threads))
+
+      from_ob : (a b x y : ℕ) → Real x a → Real y b → Ob g a b → R (ev x) (ev y)
+      from_ob a b x y one two order = between x y (old a) (old b) one.0 two.0 (inl order)
+
+      one_parts : (y z : ℕ) → g'.is_one y z ≡ true
+          → (b : ℕ) × (c : ℕ) × Real y b × Real z c × (g.is_one b c ≡ true)
+      one_parts y z it = go (ev y) (ev z) refl refl
+        where
+          Parts_of : Type 0
+          Parts_of = (b : ℕ) × (c : ℕ) × Real y b × Real z c × (g.is_one b c ≡ true)
+
+          never : (e f : Ev) → ev y ≡ e → ev z ≡ f → one_of g s e f ≡ false → Parts_of
+          never e f one two is =
+              let same : g'.is_one y z ≡ one_of g s e f =
+                ap (λ u. one_of g s u (ev z)) one ∙ ap (λ u. one_of g s e u) two in
+              absurd (false≢true (sym (same ∙ is) ∙ it))
+
+          go : (e f : Ev) → ev y ≡ e → ev z ≡ f → Parts_of
+          go (old b) (old c) one two = there (present g s b) (present g s c) refl refl
+            where
+              there : (p q : Bool) → present g s b ≡ p → present g s c ≡ q → Parts_of
+              there true true first second =
+                  let same : g'.is_one y z ≡ g.is_one b c =
+                    ap (λ u. one_of g s u (ev z)) one ∙ ap (λ u. one_of g s (old b) u) two
+                    ∙ rw (first, second) refl in
+                  (b, c, (one, was_there g s b first), (two, was_there g s c second), sym same ∙ it)
+              there true false first second = never (old b) (old c) one two (rw (first, second) refl)
+              there false _ first _ = never (old b) (old c) one two (rw first refl)
+          go (old b) (gate_store k) one two = never (old b) (gate_store k) one two refl
+          go (old b) (gate_load k) one two = never (old b) (gate_load k) one two refl
+          go (gate_store j) f one two = never (gate_store j) f one two refl
+          go (gate_load j) f one two = never (gate_load j) f one two refl
+
+      old_inj : {a b : ℕ} → Ev.old a ≡ Ev.old b → a ≡ b
+      old_inj same = ap old_number same
+
+      not_gate : (k a : ℕ) → Ev.gate_store k ≡ Ev.old a → ⊥
+      not_gate _ _ wrong = subst IsGate wrong tt
+
+      not_load_gate : (k a : ℕ) → Ev.gate_load k ≡ Ev.old a → ⊥
+      not_load_gate _ _ wrong = subst IsGate wrong tt
+
+      -- An event of `g` has 3 times its number.
+      is_three : (x a : ℕ) → Real x a → 3 * a ≡ x
+      is_three x a real = same_number (3 * a) x (ev_old a ∙ sym real.0)
+
+      misses_real : (r w : ℕ) → Misses g' r w → (a : ℕ) × (b : ℕ) × Real r a × Real w b × Misses g a b
+      misses_real r w miss =
+          let its = over (g'.source r) w miss.1 in
+          elim (reads_from (g'.source r) r miss.0) [
+            | inl two ↦
+                let a = two.1 in
+                let is_v : its.0 ≡ two.0 = old_inj (sym its.2.0 ∙ two.2.0) in
+                let older : Overwrites g two.0 its.1 = subst (λ v. Overwrites g v its.1) is_v its.4 in
+                let source : g.source two.1 ≡ two.0 = two.4.2 in
+                (a, its.1, two.3, its.3,
+                  (subst⁻¹ (λ v. ReadsFrom g v two.1) source two.4, subst⁻¹ (λ v. Overwrites g v its.1) source older))
+            | inr gates ↦ absurd (not_gate gates.0 its.0 (sym gates.1.0 ∙ its.2.0))
+          ]
+
+      -- What one thread sees another do. With an event of `g` seen, the one that sees is of `g` too.
+      observed_real : (x y b : ℕ) → Real y b → Observed g' x y → (a : ℕ) × Real x a × Observed g a b
+      observed_real x y b real it = elim it.0 [
+        | inl reads ↦ elim (reads_from x y reads) [
+            | inl two ↦
+                let is_b : two.1 ≡ b = old_inj (sym two.3.0 ∙ real.0) in
+                let its : ReadsFrom g two.0 b = subst (ReadsFrom g two.0) is_b two.4 in
+                let second : Real y b = real in
+                (two.0, two.2, (inl its, real_apart x y two.0 b two.2 second it.1))
+            | inr gates ↦ absurd (not_load_gate gates.0 b (sym gates.2.0 ∙ real.0))
+          ]
+        | inr (inl miss) ↦
+            let its = misses_real x y miss in
+            let is_b : its.1 ≡ b = old_inj (sym its.3.0 ∙ real.0) in
+            let missed_it : Misses g its.0 b = subst (Misses g its.0) is_b its.4 in
+            (its.0, its.2, (inr (inl missed_it), real_apart x y its.0 b its.2 real it.1))
+        | inr (inr overwrites) ↦
+            let its = over x y overwrites in
+            let is_b : its.1 ≡ b = old_inj (sym its.3.0 ∙ real.0) in
+            let older : Overwrites g its.0 b = subst (λ c. Overwrites g its.0 c) is_b its.4 in
+            (its.0, its.2, (inr (inr older), real_apart x y its.0 b its.2 real it.1))
+      ]
+
+      -- ## Each rule
+
+      system_real : (x : ℕ) → g'.by_system x ≡ true → (a : ℕ) × Real x a
+      system_real x it = elim (view x) [
+        | inl real ↦ real
+        | inr (inl opens) ↦ absurd (false≢true (sym (opens_system x opens.0 opens.1) ∙ it))
+        | inr (inr (inl seen_by)) ↦
+            let not_one : g'.by_system x ≡ false = ap (system_of g s) seen_by.1.0 in
+            absurd (false≢true (sym not_one ∙ it))
+        | inr (inr (inr filler)) ↦ absurd (false≢true (sym filler.system_is ∙ it))
+      ]
+
+      -- No gate's event is of this kind.
+      kind_real : (x : ℕ) (k : Kind) → g'.kind x ≡ k → ¬ (k ≡ initial) → ¬ (k ≡ release_store) → ¬ (k ≡ acquire_load)
+          → (a : ℕ) × Real x a
+      kind_real x k is one two three = elim (view x) [
+        | inl real ↦ real
+        | inr (inl opens) ↦ absurd (two (sym is ∙ opens_kind x opens.0 opens.1))
+        | inr (inr (inl seen_by)) ↦ absurd (three (sym is ∙ looks_kind x seen_by.0 seen_by.1))
+        | inr (inr (inr filler)) ↦ absurd (one (sym is ∙ filler.kind_is))
+      ]
+
+      swap_load_real : (x : ℕ) → g'.kind x ≡ swap_load → (a : ℕ) × Real x a
+      swap_load_real x is = kind_real x swap_load is (λ w. grind only w) (λ w. grind only w) (λ w. grind only w)
+
+      swap_store_real : (x : ℕ) → g'.kind x ≡ swap_store → (a : ℕ) × Real x a
+      swap_store_real x is = kind_real x swap_store is (λ w. grind only w) (λ w. grind only w) (λ w. grind only w)
+
+      fence_real : (x : ℕ) → Fences g' x → (a : ℕ) × Real x a × Fences g a
+      fence_real x it =
+          let real = kind_real x fence it.1 (λ w. grind only w) (λ w. grind only w) (λ w. grind only w) in
+          (real.0, real.1, (real.1.1, sym (real_kind x real.0 real.1) ∙ it.1))
+
+      load_fence_real : (x : ℕ) → LoadFences g' x → (a : ℕ) × Real x a × LoadFences g a
+      load_fence_real x it =
+          let real = kind_real x load_fence it.1 (λ w. grind only w) (λ w. grind only w) (λ w. grind only w) in
+          (real.0, real.1, (real.1.1, sym (real_kind x real.0 real.1) ∙ it.1))
+
+      -- A first value of `g` releases nothing, and is no barrier.
+      initial_releases : (b : ℕ) → g.kind b ≡ initial → Releases g b → ⊥
+      initial_releases b is releases = elim releases.1 [
+        | inl it ↦ grind only (it, is)
+        | inr it ↦ grind only (it.0, is)
+      ]
+
+      filler_acquires : (x : ℕ) → Filler x → Acquires g' x → ⊥
+      filler_acquires x filler acquires = elim acquires.1 [
+        | inl it ↦ grind only (it, filler.kind_is)
+        | inr it ↦ grind only (it.0, filler.kind_is)
+      ]
+
+      real_depends : (x y a b : ℕ) → Real x a → Real y b → g'.depends x y ≡ g.depends a b
+      real_depends x y a b one two =
+          ap (λ e. depends_of g s e (ev y)) one.0 ∙ ap (λ e. depends_of g s (old a) e) two.0
+          ∙ rw (is_present g s a one.1, is_present g s b two.1) refl
+
+      started_late : (slot when : ℕ) → suc slot < cond (ltb 0 when) (suc when) 0 → slot < when
+      started_late slot when low = go (ltb 0 when) refl
+        where
+          go : (b : Bool) → ltb 0 when ≡ b → slot < when
+          go true is =
+              let so : cond (ltb 0 when) (suc when) 0 ≡ suc when = rw is refl in
+              omega only (low, so)
+          go false is =
+              let so : cond (ltb 0 when) (suc when) 0 ≡ 0 = rw is refl in
+              absurd (omega only (low, so))
+
+      pub ob_in : {x y : ℕ} → Ob g' x y → R (ev x) (ev y)
+      ob_in (then_ob {x = x} {y = y} {z = z} first second) = twice (ev x) (ev y) (ev z) (ob_in first) (ob_in second)
+      ob_in (seen {w = w} {r = r} reads apart) = elim (reads_from w r reads) [
+        | inl two ↦ from_ob two.0 two.1 w r two.2 two.3 (seen two.4 (real_apart w r two.0 two.1 two.2 two.3 apart))
+        | inr gates ↦ between w r (gate_store gates.0) (gate_load gates.0) gates.1.0 gates.2.0 (inr (refl, gates.1.1))
+      ]
+      ob_in (missed {r = r} {w = w} miss apart) =
+          let its = misses_real r w miss in
+          from_ob its.0 its.1 r w its.2 its.3 (missed its.4 (real_apart r w its.0 its.1 its.2 its.3 apart))
+      ob_in (overwritten {v = v} {w = w} it apart) =
+          let its = over v w it in
+          from_ob its.0 its.1 v w its.2 its.3 (overwritten its.4 (real_apart v w its.0 its.1 its.2 its.3 apart))
+      ob_in (in_one {x = x} {y = y} {z = z} observed _ one) =
+          let parts = one_parts y z one in
+          let seen_it = observed_real x y parts.0 parts.2 observed in
+          from_ob seen_it.0 parts.1 x z seen_it.1 parts.3 (in_one seen_it.2 parts.3.1 parts.4)
+      ob_in (same_place {x = x} {w = w} accesses before stores same one two) =
+          in_thread x w before
+            (λ filler.
+              let is_x : w ≡ x = filler.alone w (sym same) in
+              let slots : g'.slot w ≡ g'.slot x = ap g'.slot is_x in
+              omega only (before.1, slots))
+            (λ a b first second its. inl (same_place (real_accesses x a first accesses) its (real_stores w b second stores)
+              (same_byte x w a b first second same) (sym (real_system x a first) ∙ one) (sym (real_system w b second) ∙ two)))
+      ob_in (in_the_call {x = x} {y = y} call) =
+          let first = system_real x call.2 in
+          let second = system_real y call.3 in
+          let a = first.0 in
+          let b = second.0 in
+          let threads = sym (real_thread x a first.1) ∙ call.4 ∙ real_thread y b second.1 in
+          let slots : g.slot b ≡ suc (g.slot a) =
+            let one = real_slot x a first.1 in
+            let two = real_slot y b second.1 in
+            let next = call.5 in
+            omega only (one, two, next) in
+          let kinds : ((g.kind a ≡ swap_store) × (g.kind b ≡ plain_store)) ⊎ ((g.kind a ≡ plain_store) × (g.kind b ≡ swap_store)) =
+            elim call.6 [
+              | inl it ↦ inl (sym (real_kind x a first.1) ∙ it.0, sym (real_kind y b second.1) ∙ it.1)
+              | inr it ↦ inr (sym (real_kind x a first.1) ∙ it.0, sym (real_kind y b second.1) ∙ it.1)
+            ] in
+          from_ob a b x y first.1 second.1 (in_the_call (real_stores x a first.1 call.0, real_stores y b second.1 call.1,
+            sym (real_system x a first.1) ∙ call.2, sym (real_system y b second.1) ∙ call.3, threads, slots, kinds))
+      ob_in (swaps {r = r} {w = w} pair) =
+          let first = swap_load_real r pair.2 in
+          let second = swap_store_real w pair.3 in
+          from_ob first.0 second.0 r w first.1 second.1 (swaps (real_pair r w first.0 second.0 first.1 second.1 pair))
+      ob_in (before_release {x = x} {w = w} accesses before releases) =
+          in_thread x w before
+            (λ filler.
+              let its = filler_before x w filler before in
+              initial_releases its.0 its.2 (real_releases w its.0 its.1 releases))
+            (λ a b first second its. inl (before_release (real_accesses x a first accesses) its (real_releases w b second releases)))
+      ob_in (after_acquire {r = r} {y = y} acquires before access) =
+          in_thread r y before (λ filler. filler_acquires r filler acquires)
+            (λ a b first second its. inl (after_acquire (real_acquires r a first acquires) its (real_accesses y b second access)))
+      ob_in (release_acquire {w = w} {r = r} low is_release before acquires) =
+          in_thread w r before (λ filler. grind only (is_release, filler.kind_is))
+            (λ a b first second its. inl (release_acquire first.1 (sym (real_kind w a first) ∙ is_release) its
+              (real_acquires r b second acquires)))
+      ob_in (after_swap {r = r} {w = w} {y = y} pair by_word before access) =
+          let loaded = swap_load_real r pair.2 in
+          in_thread w y before (λ filler. grind only (pair.3, filler.kind_is))
+            (λ a b first second its. inl (after_swap (real_pair r w loaded.0 a loaded.1 first pair)
+              (sym (real_system w a first) ∙ by_word) its (real_accesses y b second access)))
+      ob_in (before_fence {x = x} {f = f} access before is_fence) =
+          let its_fence = fence_real f is_fence in
+          in_thread x f before
+            (λ filler.
+              let its = filler_before x f filler before in
+              let wrong : g'.kind f ≡ initial = real_kind f its.0 its.1 ∙ its.2 in
+              grind only (wrong, is_fence.1))
+            (λ a b first second its. inl (before_fence (real_accesses x a first access) its
+              (second.1, sym (real_kind f b second) ∙ is_fence.1)))
+      ob_in (after_fence {f = f} {y = y} is_fence before access) =
+          in_thread f y before (λ filler. grind only (is_fence.1, filler.kind_is))
+            (λ a b first second its. inl (after_fence (first.1, sym (real_kind f a first) ∙ is_fence.1) its
+              (real_accesses y b second access)))
+      ob_in (before_load_fence {r = r} {f = f} loads before is_load_fence) =
+          in_thread r f before (λ filler. filler_not_load r filler loads)
+            (λ a b first second its. inl (before_load_fence (real_loads r a first loads) its
+              (second.1, sym (real_kind f b second) ∙ is_load_fence.1)))
+      ob_in (after_load_fence {f = f} {y = y} is_load_fence before access) =
+          in_thread f y before (λ filler. grind only (is_load_fence.1, filler.kind_is))
+            (λ a b first second its. inl (after_load_fence (first.1, sym (real_kind f a first) ∙ is_load_fence.1) its
+              (real_accesses y b second access)))
+      ob_in (depended {r = r} {w = w} loads stores before does) =
+          in_thread r w before (λ filler. filler_not_load r filler loads)
+            (λ a b first second its. inl (depended (real_loads r a first loads) (real_stores w b second stores) its
+              (sym (real_depends r w a b first second) ∙ does)))
+      ob_in (pthread_create_starts {f = f} {own = own} is_fence by_it early its_own) =
+          let first = fence_real f is_fence in
+          let second = fence_real own its_own in
+          let a = first.0 in
+          let b = second.0 in
+          let thread : g'.thread own ≡ g.thread b = real_thread own b second.1 in
+          let who : g.thread a ≡ g.started_by (g.thread b) =
+            sym (real_thread f a first.1) ∙ by_it ∙ ap g.started_by thread in
+          let low : g.slot a < g.started_at (g.thread b) =
+            let slot = real_slot f a first.1 in
+            let late : g'.started_at (g'.thread own) ≡ g'.started_at (g.thread b) = ap g'.started_at thread in
+            started_late (g.slot a) (g.started_at (g.thread b)) (omega only (early, slot, late)) in
+          from_ob a b f own first.1 second.1 (pthread_create_starts first.2 who low second.2)
+
+      -- **The gates order nothing between two accesses of `g` that wasn't ordered.**
+      pub no_new_order : (a b : ℕ) → Accesses g a → Accesses g b → Ob g' (3 * a) (3 * b) → Ob g a b
+      no_new_order a b first second order =
+          let one : ev (3 * a) ≡ old a = ev_old a in
+          let two : ev (3 * b) ≡ old b = ev_old b in
+          let it : R (ev (3 * a)) (ev (3 * b)) = ob_in order in
+          let at_two : R (ev (3 * a)) (old b) = subst (λ e. R (ev (3 * a)) e) two it in
+          let at_both : R (old a) (old b) = subst (λ e. R e (old b)) one at_two in
+          elim at_both [
+            | inl already ↦ already
+            | inr via ↦ via_accesses a b via first second
+          ]
+
+      -- ## The graph with the gates is formed, and allowed
+
+      store_in : (k : ℕ) → s.started k ≡ true → In (3 * k + 1) g'.size
+      store_in k does = go g.size refl
+        where
+          go : (z : Size) → g.size ≡ z → In (3 * k + 1) (size_of g s)
+          go endless is = rw is tt
+          go (up_to n) is =
+              let low : k < s.bound = starting.low k does in
+              let most_low : s.bound ≤ cond (ltb n s.bound) s.bound n = above (ltb n s.bound) refl in
+              let under : 3 * k + 1 < 3 * cond (ltb n s.bound) s.bound n = omega only (low, most_low) in
+              rw is under
+            where
+              above : (p : Bool) → ltb n s.bound ≡ p → s.bound ≤ cond (ltb n s.bound) s.bound n
+              above true is =
+                  let so : cond (ltb n s.bound) s.bound n ≡ s.bound = rw is refl in
+                  omega only (so)
+              above false is =
+                  let so : cond (ltb n s.bound) s.bound n ≡ n = rw is refl in
+                  let not_low : s.bound ≤ n = grind_qf only is in
+                  omega only (so, not_low)
+
+      reads_gated : (a b : ℕ) → ReadsFrom g a b → ReadsFrom g' (3 * a) (3 * b)
+      reads_gated a b it =
+          let first = is_real a it.0.0 in
+          let second = is_real b it.1.0 in
+          (stores_real a it.0, loads_real b it.1,
+            real_source (3 * b) b second ∙ ap (λ v. 3 * v) it.2,
+            byte_same (3 * a) (3 * b) a b first second it.3)
+
+      overwrites_gated : (a b : ℕ) → Overwrites g a b → Overwrites g' (3 * a) (3 * b)
+      overwrites_gated a b it =
+          let first = is_real a it.0.0 in
+          let second = is_real b it.1.0 in
+          let low = it.3 in
+          let one = real_version (3 * a) a first in
+          let two = real_version (3 * b) b second in
+          (stores_real a it.0, stores_real b it.1, byte_same (3 * a) (3 * b) a b first second it.2,
+            omega only (low, one, two))
+
+      misses_gated : (a b : ℕ) → Misses g a b → Misses g' (3 * a) (3 * b)
+      misses_gated a b it =
+          let source : g'.source (3 * a) ≡ 3 * g.source a = real_source (3 * a) a (is_real a it.0.1.0) in
+          (subst⁻¹ (λ v. ReadsFrom g' v (3 * a)) source (reads_gated (g.source a) a it.0),
+            subst⁻¹ (λ v. Overwrites g' v (3 * b)) source (overwrites_gated (g.source a) b it.1))
+
+      pair_gated : (r w a b : ℕ) → Real r a → Real w b → In r g'.size → In w g'.size → Pair g a b → Pair g' r w
+      pair_gated r w a b one two in_r in_w pair =
+          let threads = real_thread r a one ∙ pair.4 ∙ sym (real_thread w b two) in
+          let first = real_slot r a one in
+          let second = real_slot w b two in
+          let slots = pair.5 in
+          (in_r, in_w, real_kind r a one ∙ pair.2, real_kind w b two ∙ pair.3, threads,
+            omega only (slots, first, second), byte_same r w a b one two pair.6)
+
+      pub still_allowed : IsAllowed g'
+      still_allowed = record {
+        external = λ x it. never_itself (ev x) (ob_in it);
+        not_later = λ r w reads same low. elim (reads_from w r reads) [
+          | inl two ↦
+              let a = two.1 in
+              let b = two.0 in
+              let threads = sym (real_thread r a two.3) ∙ same ∙ real_thread w b two.2 in
+              let first = real_slot r a two.3 in
+              let second = real_slot w b two.2 in
+              allowed.not_later a b two.4 threads (omega only (low, first, second))
+          | inr gates ↦ not_one_thread gates.0 w r gates.1 gates.2 (sym same)
+        ];
+        not_missed = λ w r before miss.
+            let its = misses_real r w miss in
+            allowed.not_missed its.1 its.0 (real_before w r its.1 its.0 its.3 its.2 before) its.4;
+        not_reversed = λ v w before older.
+            let its = over w v older in
+            allowed.not_reversed its.1 its.0 (real_before v w its.1 its.0 its.3 its.2 before) its.4;
+        atomic = λ r v w pair miss older own_ones.
+            let loaded = swap_load_real r pair.2 in
+            let stored = swap_store_real w pair.3 in
+            let a = loaded.0 in
+            let c = stored.0 in
+            let missing = misses_real r v miss in
+            let is_a : missing.0 ≡ a = old_inj (sym missing.2.0 ∙ loaded.1.0) in
+            let later_one = over v w older in
+            let is_c : later_one.1 ≡ c = old_inj (sym later_one.3.0 ∙ stored.1.0) in
+            let is_b : later_one.0 ≡ missing.1 = old_inj (sym later_one.2.0 ∙ missing.3.0) in
+            let misses : Misses g a missing.1 = subst (λ x. Misses g x missing.1) is_a missing.4 in
+            let overwrites : Overwrites g missing.1 c =
+              subst (λ x. Overwrites g missing.1 x) is_c (subst (λ x. Overwrites g x later_one.1) is_b later_one.4) in
+            allowed.atomic a missing.1 c (real_pair r w a c loaded.1 stored.1 pair) misses overwrites (λ own its_miss its_over.
+              let mine = is_real own its_over.0.0 in
+              let at_r = is_three r a loaded.1 in
+              let at_w = is_three w c stored.1 in
+              let missed_too : Misses g' r (3 * own) = subst (λ x. Misses g' x (3 * own)) at_r (misses_gated a own its_miss) in
+              let over_too : Overwrites g' (3 * own) w =
+                subst (λ x. Overwrites g' (3 * own) x) at_w (overwrites_gated own c its_over) in
+              let apart = own_ones (3 * own) missed_too over_too in
+              λ same. apart (real_thread r a loaded.1 ∙ same ∙ sym (real_thread (3 * own) own mine)));
+      }
+
+      pub still_formed : IsFormed g'
+      still_formed = record {
+        initial_apart = λ x low. elim (view x) [
+          | inl real ↦
+              let a = real.0 in
+              let its = formed.initial_apart a real.1.1 in
+              (λ is. real_thread x a real.1 ∙ its.0 (sym (real_kind x a real.1) ∙ is),
+                λ zero_thread. real_kind x a real.1 ∙ its.1 (sym (real_thread x a real.1) ∙ zero_thread))
+          | inr (inl opens) ↦
+              let kind = opens_kind x opens.0 opens.1 in
+              let thread = opens_thread x opens.0 opens.1 in
+              (λ is. grind only (is, kind), λ zero_thread. absurd (omega only (thread, zero_thread)))
+          | inr (inr (inl seen_by)) ↦
+              let kind = looks_kind x seen_by.0 seen_by.1 in
+              let thread = looks_thread x seen_by.0 seen_by.1 in
+              (λ is. grind only (is, kind), λ zero_thread. absurd (omega only (thread, zero_thread)))
+          | inr (inr (inr filler)) ↦ (λ _. filler.thread_is, λ _. filler.kind_is)
+        ];
+        initial_first = λ x y stores is older.
+            let its = over y x older in
+            formed.initial_first its.1 its.0 (real_stores x its.1 its.3 stores) (sym (real_kind x its.1 its.3) ∙ is) its.4;
+        has_source = λ r loads. elim (view r) [
+          | inl real ↦
+              let a = real.0 in
+              let its = formed.has_source a (real_loads r a real.1 loads) in
+              let source : g'.source r ≡ 3 * g.source a = real_source r a real.1 in
+              let from = is_real (g.source a) its.0.0 in
+              subst⁻¹ (λ w. ReadsFrom g' w r) source
+                (stores_real (g.source a) its.0, loads, source,
+                  byte_same (3 * g.source a) r (g.source a) a from real.1 its.3)
+          | inr (inl opens) ↦ absurd (opens_not_load r opens.0 opens.1 loads)
+          | inr (inr (inl seen_by)) ↦
+              let k = seen_by.0 in
+              let does = looks_started k seen_by.1.1 in
+              let source : g'.source r ≡ 3 * k + 1 = ap (source_of g s) seen_by.1.0 in
+              let opens : Opens (3 * k + 1) k = (ev_store k, does) in
+              let stored : Stores g' (3 * k + 1) =
+                (store_in k does, inr (inr (inl (opens_kind (3 * k + 1) k opens)))) in
+              let same : g'.location (3 * k + 1) ≡ g'.location r =
+                opens_location (3 * k + 1) k opens ∙ sym (looks_location r k seen_by.1) in
+              subst⁻¹ (λ w. ReadsFrom g' w r) source (stored, loads, source, same)
+          | inr (inr (inr filler)) ↦ absurd (filler_not_load r filler loads)
+        ];
+        are_distinct = λ v w one two same version. elim (stores_to_one v w one two same) [
+          | inl its ↦
+              let b = its.0 in
+              let c = its.1 in
+              let first = real_version v b its.2 in
+              let second = real_version w c its.3 in
+              let equal : b ≡ c = formed.are_distinct b c (real_stores v b its.2 one) (real_stores w c its.3 two)
+                  (same_byte v w b c its.2 its.3 same) (sym first ∙ version ∙ second) in
+              same_number v w (its.2.0 ∙ ap Ev.old equal ∙ sym its.3.0)
+          | inr equal ↦ equal
+        ];
+        are_paired = λ r w loads stores threads slots same. elim (view r) [
+          | inl real ↦ elim (view w) [
+              | inl other ↦
+                  let a = real.0 in
+                  let b = other.0 in
+                  let ones = sym (real_slot r a real.1) ∙ slots ∙ real_slot w b other.1 in
+                  let its = formed.are_paired a b (real_loads r a real.1 loads) (real_stores w b other.1 stores)
+                      (sym (real_thread r a real.1) ∙ threads ∙ real_thread w b other.1) (omega only (ones))
+                      (same_byte r w a b real.1 other.1 same) in
+                  pair_gated r w a b real.1 other.1 loads.0 stores.0 its
+              | inr (inl opens) ↦
+                  let k = opens.0 in
+                  elim (at_gate k r opens.1.1 (same ∙ opens_location w k opens.1)) [
+                    | inl also ↦ absurd (opens_not_load r k also loads)
+                    | inr seen_by ↦ absurd (not_load_gate k real.0 (sym seen_by.0 ∙ real.1.0))
+                  ]
+              | inr (inr (inl seen_by)) ↦ absurd (looks_not_store w seen_by.0 seen_by.1 stores)
+              | inr (inr (inr filler)) ↦
+                  let equal : r ≡ w = filler.alone r same in
+                  absurd (filler_not_load w filler (subst (Loads g') equal loads))
+            ]
+          | inr (inl opens) ↦ absurd (opens_not_load r opens.0 opens.1 loads)
+          | inr (inr (inl seen_by)) ↦
+              let k = seen_by.0 in
+              let does = looks_started k seen_by.1.1 in
+              elim (at_gate k w does (sym same ∙ looks_location r k seen_by.1)) [
+                | inl opens ↦
+                    let first = looks_slot r k seen_by.1 in
+                    let second = opens_slot w k opens in
+                    absurd (omega only (slots, first, second))
+                | inr also ↦ absurd (looks_not_store w k also stores)
+              ]
+          | inr (inr (inr filler)) ↦ absurd (filler_not_load r filler loads)
+        ];
+        has_load = λ w low is.
+            let stored = swap_store_real w is in
+            let b = stored.0 in
+            let its = formed.has_load b stored.1.1 (sym (real_kind w b stored.1) ∙ is) in
+            let a = its.0 in
+            let loaded = is_real a its.1.0 in
+            (3 * a, pair_gated (3 * a) w a b loaded stored.1 (old_in g s a its.1.0) low its.1);
+        stores_once = λ v w one two not_first threads slots same. elim (stores_to_one v w one two same) [
+          | inl its ↦
+              let b = its.0 in
+              let c = its.1 in
+              let ones = sym (real_slot v b its.2) ∙ slots ∙ real_slot w c its.3 in
+              let equal : b ≡ c = formed.stores_once b c (real_stores v b its.2 one) (real_stores w c its.3 two)
+                  (λ is. not_first (real_kind v b its.2 ∙ is))
+                  (sym (real_thread v b its.2) ∙ threads ∙ real_thread w c its.3) (omega only (ones))
+                  (same_byte v w b c its.2 its.3 same) in
+              same_number v w (its.2.0 ∙ ap Ev.old equal ∙ sym its.3.0)
+          | inr equal ↦ equal
+        ];
+      }
