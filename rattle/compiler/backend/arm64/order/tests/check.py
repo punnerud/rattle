@@ -12,6 +12,7 @@ STARTING = "Starting"
 GRANTING = "Granting"
 GATED_RUN = "GatedRun"
 PLACING, STARTED, LIFTED, SPAWNED, HANDED, LATE = "Placing", "Started", "Lifted", "Spawned", "Handed", "Late"
+CLEARED = "Cleared"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -314,6 +315,13 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
      "pub bytes : (a : ℕ) → a < parts.limit →", "pub bytes : (a : ℕ) → a < parts.limit + 10 →", "gives_same"),
     ("a thread past its gate has had one turn more than it was at it", "Dropped",
      "→ (run gated ram turns).slot t ≡ k + (run plain ram kept).slot t", "→ (run gated ram turns).slot t ≡ suc k + (run plain ram kept).slot t", "further"),
+    ("an address from the limit on may be moved below it", CLEARED, "(limit + 4 * (a - limit))", "(4 * (a - limit))", "moved_high"),
+    ("the addresses between the moved ones hold what a moved one did", CLEARED, "(cond (ltb 0 ((a - limit) % 4)) 0", "(cond (ltb 1 ((a - limit) % 4)) 0", "cleared_free"),
+    ("a new thread finds 0 at the gate that it's past", LIFTED, "asked (suc u)) ≡ 1\n", "asked (suc u)) ≡ 0\n", "lifted_gate"),
+    ("a started thread has had no turn at its gate", SPAWNED, "≡ runs (skip word_at start parts its_graph its_run its_is_run ram its_events formed size is_size asked t)", "≡ runs 0", "threads_in_turns"),
+    ("the parent of the example has no barrier before its call", HANDED, "(cond (eqb pc 4) 0xD5033BBF", "(cond (eqb pc 4) 0xD503201F", "barrier_p"),
+    ("the call of the example asks for another routine", HANDED, "(cond (eqb n 2) 20", "(cond (eqb n 2) 24", "asks_routine"),
+    ("the call of the example passes another argument", HANDED, "(cond (eqb n 3) 64", "(cond (eqb n 3) 72", "asks_argument"),
 ]
 
 

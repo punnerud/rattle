@@ -138,19 +138,38 @@ the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
 | `no_attributes` in `FromRun` | each call of `pthread_create` passes no attributes: X1 is null | the runtime's words (`start_pthread` in `pushed.rt` passes NULL, and darwin's `PthreadCreate` accepts nothing else), which aren't joined to a run yet |
 | `never_first` in `FromRun` | no start gives the number of the first thread | an assumption about macOS |
 | `all_started` | each thread but the first was started by a call of the run | an assumption about macOS and the program |
-| `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from the source, which is still to be done |
+| `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from a safe source, by the theorem below |
 
 That no two calls give the same number follows from `HasEvents` (`one_call_per_number` in `GatedRun`), so it is taken there, and is
 an assumption about macOS too.
+
+### From a safe source, on macOS
+
+**The theorem** is `source_theorem` in [`Sourced.antt`](../darwin/lemmas/Sourced.antt). It takes a safe source, linked and started as
+the original asks, `IsDarwin`, and a run of the words that Arm's rules allow, with an end, in which calls of the program start
+threads. It gives turns of the words as they lie, **without gates**, each thread after a call that started it, in which every load
+gets what the run has for it and memory ends as the run's newest stores left it. The process of the source comes to where those turns
+are, and no turns of that kind have a data race. Of the process it takes that the first thread's task is where the run begins
+(`IsBegun`); the other threads have none before the calls that start them. No premise says `NoRaces` or `KeepsBarriers`, and none says what memory holds from
+`parts.limit` on: the run is first moved to a graph in which those addresses are out of the way of the gates
+([`Cleared.antt`](lemmas/Cleared.antt)). The order of the atomic accesses that `threads_in_turns` states is of the turns with gates
+and isn't said of these.
+
+**An assumption that is made openly: `StartsAsAsked`** ([`Starts.antt`](../darwin/specs/Starts.antt)). The thread that the run calls
+`k` begins as `pthread_create` was asked to begin it: at the routine in X2, with the argument in X3, on a stack with room. It follows
+from `HasThreads` and `IsDarwin` where the kernel started the threads with the registers that the run has for them
+(`starts_as_the_kernel_gave` in [`Starting.antt`](../darwin/lemmas/Starting.antt)).
+
+**What is met together by one program.** Every premise about the run of the words, and `StartsAsAsked`, by the program of
+`Handed` ([`HandedStarts.antt`](../darwin/lemmas/HandedStarts.antt)). **No program is yet shown to meet every premise of
+`source_theorem` at once:** what it takes of a source program that starts a thread, and of its process, is met by none.
 
 **Not covered:**
 - A run without an end, such as a server's. `runs_in_turns` in [`Safe.antt`](../theorems/lemmas/Safe.antt) covers those, on the premise
   that the events have an order (`ordered`), but it takes that no thread is started.
 - A thread that isn't made by a call of the run, such as one that C code makes and that calls back into Rattle: `all_started` rules it out.
-- A thread's end.
-- A program that starts a thread, from the source: `threads_in_turns` covers it on the side of the machine code, and the theorem about a
-  process in [`InProcess.antt`](../theorems/lemmas/InProcess.antt) takes that no place stands for a step of `pthread_create` (`no_starts` of
-  `HasPageCalls`).
+- A thread's end, and so a join.
+- That the call that starts a thread has the form that `FromRun` asks in the words of a whole program.
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access

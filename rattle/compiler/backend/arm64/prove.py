@@ -113,7 +113,7 @@ THEOREMS = {
     "o3_graph": ["its functions meet their contracts"],
     "codegen": ["whole programs have code that does what their MIR says"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks"],
+    "arm64_darwin": ["source_theorem", "handed_starts", "does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -1245,6 +1245,17 @@ WRONG_MACOS = [
     ("`Safe` asks that the first thread has its stack and has none", "theorems/lemmas/Safe.antt", [
         ("(has_stack : is_some given ≡ true)\n", "(has_stack : (is_some given ≡ true) × (is_some given ≡ false))\n"),
         ("(starts.has_pages a has_stack).0", "(starts.has_pages a has_stack.0).0")], "Turns"),
+    ("the new thread's argument is taken from X2", "darwin/lemmas/Starting.antt", [
+        ("has_argument = of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 3 omega);",
+         "has_argument = of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 2 omega);")], "Starting"),
+    ("a started thread's turn at its gate isn't counted", "darwin/lemmas/Sourced.antt", [("skip_of (suc _) = 1", "skip_of (suc _) = 0")], "Sourced"),
+    ("a load is looked for at its slot among the given pieces", "darwin/lemmas/Sourced.antt", [
+        ("wide_slot t s = s + more_of word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency cl_formed cl_allowed\n        size is_size cl_asked all_started t (suc (parts.number t s))",
+         "wide_slot t s = s")], "Sourced"),
+    ("a byte that no store wrote ends as 0", "darwin/lemmas/Sourced.antt", [
+        ("→ (run its_words ram turns).memory a ≡ ram a", "→ (run its_words ram turns).memory a ≡ 0")], "Sourced"),
+    ("the example's new thread begins at its argument", "darwin/lemmas/HandedStarts.antt", [
+        ("at_routine = sym (ap (λ x. x % 2 ^ 64) asks_routine);", "at_routine = sym (ap (λ x. x % 2 ^ 64) asks_argument);")], "HandedStarts"),
 ]
 
 
