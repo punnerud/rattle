@@ -204,6 +204,15 @@ if [ -n "$objects_list" ] || [ $no_link = 1 ]; then
 fi
 limit_words=()
 [ -z "$max_type_depth" ] || limit_words=(--max-type-depth "$max_type_depth")
+# Only the baseline generator has a promise about a Mac program. Say so before any proof is checked. `--fuel` and
+# `--no-fallback` are for the other two.
+if [ "$target" = aarch64-macos ] && [ $prove_only = 0 ] && ! contains --mir "${verdict_options[*]-}"; then
+  for it in ${verdict_options[@]+"${verdict_options[@]}"}; do
+    case $it in -O3 | --fuel | --no-fallback)
+      usage_error "$it isn't available with a proof for aarch64-macos yet: leave it out to get the baseline generator" ;;
+    esac
+  done
+fi
 
 # ---------------------------------------------------------------------------------------------------- steps
 
@@ -221,6 +230,24 @@ run() {
     exit 1
   fi
   [ $verbose = 0 ] || say "  $step of $crate: $(($(date +%s) - start)) s"
+}
+
+# ---------------------------------------------------------------------------------------------------- the record
+
+# record: writes $output.sha256 beside a finished Mac program, so that `shasum -a 256 -c` shows a later change. The
+# verdict is named by the SHA-256 of the SHA-256s of the theorems that it was given, in order.
+record() {
+  local hash verdict it
+  hash=$(sha256_of "$output") || die "can't read $output"
+  verdict=$(for it in "${theorems[@]}"; do sha256_of "$it"; done | sha256_stdin)
+  {
+    echo "# The SHA-256 of the program that rattle-prove made. It shows that the file is the one made then."
+    echo "# It says nothing of whether the linker or the C start of the runtime did right."
+    echo "# compiler $rattle_sum"
+    echo "# verdict $verdict"
+    echo "$hash  $(basename "$output")"
+  } > "$output.sha256" || die "can't write $output.sha256"
+  say "$program: SHA-256 of the program: $hash (in $output.sha256; it shows a later change, not that the linker or the C start did right)"
 }
 
 # ---------------------------------------------------------------------------------------------------- the logic
@@ -702,9 +729,6 @@ compile_runtime() {
 # With --objects or --no-link it only writes that MIR, and the sources are compiled after it.
 verdict_output=$output
 if [ "$target" = aarch64-macos ] && ! contains --mir "${verdict_options[*]-}"; then
-  for it in ${verdict_options[@]+"${verdict_options[@]}"}; do
-    case $it in -O3 | --fuel | --no-fallback) usage_error "aarch64-macos has only the baseline generator, so $it doesn't apply" ;; esac
-  done
   if [ -n "$objects_list" ] || [ $no_link = 1 ]; then
     verdict_output=$output.mir
     verdict_options+=(--mir)
@@ -714,12 +738,15 @@ if [ "$target" = aarch64-macos ] && ! contains --mir "${verdict_options[*]-}"; t
     verdict_options+=(--executable --native-object "$c_dir/shim.o" --native-object "$c_dir/threads.o")
   fi
 fi
-rm -rf "$verdict_output" "$verdict_output.cache"
+rm -rf "$verdict_output" "$verdict_output.cache" "$output.sha256"
 run "$program" verdict --crate-name "$program" ${libraries[@]+"${libraries[@]}"} --output "$verdict_output" \
   --threads "$threads" "${target_words[@]}" ${axioms[@]+"${axioms[@]}"} "${logic_words[@]}" --checked-logic "$logic_dir/checked" \
   "${limit_words[@]}" ${verdict_options[@]+"${verdict_options[@]}"} ${processor[@]+"${processor[@]}"} "${theorems[@]}"
 if [ "$verdict_output" = "$output" ]; then
   say "$program: the verdict holds; wrote $output"
+  [ "$target" != aarch64-macos ] || [ "$output" = /dev/null ] || contains --mir "${verdict_options[*]-}" ||
+    say "$program: the baseline generator made this program"
+  [ "$target" != aarch64-macos ] || [ "$output" = /dev/null ] || contains --mir "${verdict_options[*]-}" || record
   exit 0
 fi
 say "$program: the verdict holds; wrote the MIR that it verified to $verdict_output"
@@ -792,3 +819,4 @@ else
     die "cc or codesign failed on $work/$program.o"
 fi
 say "$program: wrote $output, compiled for aarch64-macos by the baseline generator from the sources that the verdict holds for"
+record

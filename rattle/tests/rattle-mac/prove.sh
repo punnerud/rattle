@@ -99,11 +99,31 @@ END
       if [ $way = mir ]; then
         check changed/mir "$st" "the driver exits $st ($d/$way.log)"
         s=$(run "$d/app-$way"); [ "$s" = 42 ]; check changed/mir-runs $? "the program is the proved one and exits $s"
+        grep -qF 'app: the baseline generator made this program' "$d/mir.log"
+        check changed/mir-says-generator $? "the driver says which generator made the program"
+        (cd "$d" && shasum -a 256 -c "app-$way.sha256" > /dev/null) && grep -q '^# compiler [0-9a-f]\{64\}$' "$d/app-$way.sha256" &&
+          grep -q '^# verdict [0-9a-f]\{64\}$' "$d/app-$way.sha256"
+        check changed/mir-sha256 $? "$d/app-$way.sha256 fits the program"
       else
         [ "$st" != 0 ] && [ ! -e "$d/app-$way" ] && grep -q 'low: a source changed after the proofs began' "$d/$way.log"
         check changed/objects $? "the driver refuses with exit $st, and there is no program"
       fi
     done
+    # Only the baseline generator has a promise about a Mac program. The options of the other two are refused at once.
+    for way in -O3 "--fuel 3" --no-fallback; do
+      tag=${way%% *}
+      # shellcheck disable=SC2086
+      "$driver" $way --rattle "$d/rattle" --work "$d/refused$tag" --output "$d/app$tag" low="$d/low.rt" app="$d/app.rt",low \
+        > "$d/refused$tag.log" 2>&1
+      st=$?
+      [ "$st" = 2 ] && [ ! -e "$d/app$tag" ] && grep -qF -- "$tag isn't available with a proof for aarch64-macos yet" "$d/refused$tag.log" &&
+        ! grep -qF -- ': contracts' "$d/refused$tag.log"
+      check "changed/refuses$tag" $? "exit $st, with no proof checked and no program ($d/refused$tag.log)"
+    done
+    "$build" "$here/prove-std.crates" -o "$d/app-quick" --prove --quick > "$d/refused-quick.log" 2>&1
+    st=$?
+    [ "$st" != 0 ] && [ ! -e "$d/app-quick" ] && grep -qF -- '--quick cannot be combined with --prove' "$d/refused-quick.log"
+    check changed/refuses--quick $? "exit $st, and no program ($d/refused-quick.log)"
     ;;
   std)
     d=$work/std

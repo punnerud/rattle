@@ -308,7 +308,7 @@ if [ $prove = 1 ]; then
   done < <(q 'print("\n".join("%s\t%s\t%s" % (r["name"], r["root"], ",".join(r["direct"])) for r in p["rattle"] if not r["library"]))')
   # The driver writes the executable in the work folder, under OUT's name, since an ad hoc signature names the file. OUT is removed first: a refused proof leaves none.
   proved=$pdir/$(basename "$out") proved_objects=$pdir/objects.tsv
-  rm -f "$out" "$proved" "$proved_objects"
+  rm -f "$out" "$out.sha256" "$proved" "$proved.sha256" "$proved_objects"
   if [ "$validate" = 1 ]; then
     rm -f "$proved.mir" || fail_prove "cannot clear the previous verdict"
   fi
@@ -404,6 +404,8 @@ with open(sys.argv[1]) as report, open(sys.argv[2], "rb") as image, open(sys.arg
     else
       cp "$proved" "$out" && codesign -v "$out" 2> "$work/codesign.log" || { cat "$work/codesign.log" >&2; die "codesign -v rejects $out"; }
     fi
+    # The record of the program's SHA-256, which `shasum -a 256 -c` reads from the program's folder.
+    [ ! -e "$proved.sha256" ] || cp "$proved.sha256" "$out.sha256" || die "can't write $out.sha256"
     if [ "$validate" = 1 ]; then
       say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for$std_note;" \
         "its objects: $proved_objects"
