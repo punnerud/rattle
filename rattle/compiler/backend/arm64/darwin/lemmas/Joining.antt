@@ -1,0 +1,2033 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The parts of the start, joined: from what `dyld` gives a program to the first instruction of `main`, and from `main`'s
+-- return to C's `exit`.
+--
+-- What is asked of the linked program is what a linker gives: the start is loaded, each call of the start goes by a stub
+-- to the function that it names, and the pair of words that makes the settings' address points there.
+--
+-- The start here fills no tables, as the start of a program without table ids.
+--
+-- Where each premise is to come from:
+--   the compiler     `is_start` (words and order), with no table ids
+--   the linker       `loaded_start`, `IsLinked`, the settings and the bounds outside the image, and the image's code as
+--                    the process has it (`image_is_there`, with `IsLoaded`)
+--   `IsLoaded`       `loaded`; with `stack_is_apart`, that the image is off the stack
+--   `counting_stack` `counts` and `counts_writable`
+--   macOS            `is_darwin`, `is_started`, `closes_pages`
+--   the environment  `may` (what `quiet` asks) and `may_room`: every room for a call follows from `may_room` and
+--                    `IsLoaded.has_stack`
+
+use Rattle.arm64_darwin.specs.Dyld
+use Rattle.runtime.specs.Begin as begin
+use Rattle.runtime.specs.Darwin as parts
+from Rattle.runtime.types use
+    AdrpAdd, Branch26, Foreign, Overflow, Settings, macos_arm64-words-Field as Field,
+    macos_arm64-words-Reference as Reference, macos_arm64-words-Target as Target
+from RattleLemmas.Text use codes
+use Rattle.assembler.specs.Lemmas.Running
+use RattleDarwin.Mprotect
+from Arm64.Decode use decode, decode_more
+from Arm64.Richer use decode_richer
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌/◌, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.Early use Early, Within, cpu_in, view
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+from Rattle.arm64_darwin.specs.Lemmas.Exiting use ends_with
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear
+from Rattle.arm64_darwin.specs.Lemmas.Kickoff use running, takes
+from Rattle.arm64_darwin.specs.Lemmas.Launching use a_page_at_least, keeps_measures, page_words
+from Rattle.arm64_darwin.specs.Lemmas.Measuring use
+    copies_strings, measures_strings, records_bounds, within
+from Rattle.arm64_darwin.specs.Lemmas.Moving use moves_make_room
+from Rattle.arm64_darwin.specs.Lemmas.Sizing use
+    cap_words, choose_words, count_words, gives_back, limit_of, limit_words, lower,
+    main_size, memory_of, picks_sizes, thread_size
+from Rattle.arm64_runtime_words.specs.Lemmas.Others use is_number, is_part
+from Rattle.arm64_darwin.specs.Lemmas.Strings use
+    copy_are, copy_keeps, has_list, stored_are, words_are, words_beside
+from Rattle.arm64_darwin.specs.Lemmas.Invoking use reaches_main
+from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
+from Rattle.runtime_theory.specs.Lemmas.Bounds use with_words
+from Rattle.arm64_darwin.specs.Lemmas.Listed use passes
+from Rattle.arm64_darwin.specs.Lemmas.Setting use digits, moved_variables, picked, reads_setting, setting_of
+use Rattle.arm64_darwin.specs.Lemmas.Setting
+use Rattle.arm64_darwin.specs.Lemmas.Sizing
+use Rattle.arm64_darwin.specs.Lemmas.Stacking
+from Rattle.arm64_darwin.specs.Lemmas.Stacking use copy_room, main_room, maps_stack
+from Rattle.arm64_darwin.specs.Lemmas.Raising use near_moves
+from Rattle.arm64_darwin.specs.Lemmas.Refusing use
+    IsJump, IsRefusal, number_refusal, number_words, refused, refuses, signal_refusal,
+    signal_words, stack_refusal, stack_words, write_row
+from Rattle.arm64_theory.specs.Lemmas.Steps use word_at
+from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
+from Rattle.runtime_theory.specs.Lemmas.Copying use HasList, copy_bytes, list_bytes, text_bytes, variables_at, with_copy
+from Rattle.assembler.specs.Follows use arrives
+from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
+from Rattle.arm64_darwin.specs.Lemmas.Tying use words_at
+from Rattle.arm64_darwin.specs.MachO use File, Name
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.StartCalls use
+    IsStarted, count_symbol, ignore_symbol, leave_symbol, limits_symbol
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, Returns, argument, maps_pages, on_stack as has_library_room, service_for, symbol_of,
+    break_word, writes_file
+from Rattle.arm64_darwin.specs.Threads use close_symbol
+from Rattle.arm64_darwin.specs.Turning use start_moves, starting_chip
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.assembler.specs.Assembler use HasFragment
+from Rattle.assembler.specs.Assembler use Placement, RefersToAddress
+from Rattle.assembler.types use Call
+from Rattle.assembler.specs.Follows use AllPass, HasCode, Runs
+from Rattle.arm64_darwin.specs.Dyld use strings_size, user_end
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked
+from Rattle.assembler.specs.Machine use stored
+from Rattle.object.specs.Code use Code
+from Rattle.object.types use symbol-Runtime as Runtimes, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Inputs use bounds_symbol
+from Rattle.runtime.specs.Made use IsStart
+from RattleBehavior.Behavior use exited
+from RattleDarwin.Exit use code_of
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use Range, end_of, in_range, range
+use RattleDarwin.Mmap
+from RattleLanguage.Options use is_some, only_if
+from RattleThreads.Kernel use
+    Kernel, Service, closes, ends_process, finds_transfer, maps, memory_size, reads_size
+from RattleThreads.Machine use Host, Process, code_bytes
+from RattleFunction.Proofs.Blocks use by_test
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Where the words of the start's pieces go, in each that calls or branches out of itself. `IsLinked`'s premises on those places are about these: a
+-- start whose refusal branched elsewhere, or called something else, would not be the one that they speak of.
+abbrev pub to : (offset : ℕ) (field : Field) (target : Target) → Reference
+to offset field target = record { offset = offset; field = field; target = target }
+
+abbrev pub c : List ℕ → Target
+c name = Foreign (record { now = name })
+
+pub takes_goes_to :
+    begin.takes.references
+    ≡ [ to 16 Branch26 (c (codes "signal")), to 144 Branch26 (c (codes "write")),
+        to 148 Branch26 Overflow ]
+takes_goes_to = refl
+
+pub reads_setting_goes_to :
+    begin.reads_setting.references
+    ≡ [ to 380 Branch26 (c (codes "write")), to 384 Branch26 Overflow ]
+reads_setting_goes_to = refl
+
+pub maps_stack_goes_to : (tables reserve tables_offset : ℕ)
+    → (begin.maps_stack tables reserve tables_offset).references
+      ≡ [ to 96 Branch26 (c (codes "mmap")), to 120 Branch26 (c (codes "mprotect")),
+          to 268 Branch26 (c (codes "write")), to 272 Branch26 Overflow,
+          to 276 AdrpAdd Settings ]
+maps_stack_goes_to _ _ _ = refl
+
+pub picks_sizes_goes_to : (default : ℕ)
+    → (begin.picks_sizes default).references
+      ≡ [ to 12 Branch26 (c (codes "getrlimit")), to 36 Branch26 (c (codes "sysconf")) ]
+picks_sizes_goes_to _ = refl
+
+pub ends_goes_to :
+    begin.ends.references ≡ [ to 4 Branch26 (c (codes "exit")), to 8 Branch26 Overflow ]
+ends_goes_to = refl
+
+mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
+    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
+    (loaded_start : IsLoaded linked base start) where
+  -- The linked start, part by part.
+  abbrev pub found :
+      HasFragment linked base
+        (begin.starts [] [] main (begin.default_of stack) tables (parts.reserved reserve) 128)
+  found = is_start.meets linked base loaded_start
+
+  -- Where the parts begin, of those whose place depends on the forms that the linker picked.
+  abbrev pub sizes_at : ℕ
+  sizes_at = found.meets.rest.rest.middle
+
+  abbrev pub setting_at : ℕ
+  setting_at = found.meets.rest.rest.rest.middle
+
+  abbrev pub page_at : ℕ
+  page_at = found.meets.rest.rest.rest.rest.middle
+
+  abbrev pub stack_at : ℕ
+  stack_at = found.meets.rest.rest.rest.rest.rest.middle
+
+  abbrev pub keeps_at : ℕ
+  keeps_at = found.meets.rest.middle
+
+  -- The word after the call of `main`.
+  abbrev pub ends_at : ℕ
+  ends_at = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle
+
+  -- Where the six words point, with the copy at `new`.
+  abbrev pub bounds_words : (arguments variables : List (List ℕ)) (new : ℕ) → List ℕ
+  bounds_words arguments variables new =
+      let start = new + list_bytes arguments variables in
+      [ start, start + text_bytes arguments,
+        start + text_bytes arguments + text_bytes variables, new,
+        new + 8 * length arguments + 8, start ]
+
+  abbrev pub copies_from : ℕ
+  copies_from = found.meets.rest.rest.rest.rest.rest.rest.middle
+
+  abbrev pub moves : (address from to : ℕ) → Bool
+  moves = start_moves base sizes_at page_at setting_at stack_at
+
+  -- What the linker has to give, besides the loading of the start. `ram` is the memory at the start.
+  pub record IsLinked (image : Image) (ram : ℕ → ℕ) (address_of : Name → ℕ) : Type 0 where
+    pub has_code : HasCode image linked
+    pub is_low : linked.end + 4096 ≤ 2 ^ 47
+    pub ignores : IsNear image ram (base + 16) (address_of ignore_symbol)
+    pub limits : IsNear image ram (sizes_at + 12) (address_of limits_symbol)
+    pub counts : IsNear image ram (sizes_at + 36) (address_of count_symbol)
+    pub maps : IsNear image ram (stack_at + 96) (address_of (symbol_of maps_pages))
+    pub closes : IsNear image ram (stack_at + 120) (address_of close_symbol)
+    pub leaves : IsNear image ram (ends_at + 4) (address_of leave_symbol)
+    pub settings : Points image (stack_at + 276) 9 (linked.address (Symbol.Runtime Runtimes.Settings))
+    pub settings_low : linked.address (Symbol.Runtime Runtimes.Settings) + 4096 + 24 < 2 ^ 47
+    pub bounds_low : linked.address bounds_symbol + 48 < 2 ^ 47
+    pub main_low : linked.address main < 2 ^ 47
+    -- The refusals: their `write`, and their branch to the runtime's trap.
+    pub writes_signal : IsNear image ram (base + 144) (address_of (symbol_of writes_file))
+    pub writes_number : IsNear image ram (setting_at + 380) (address_of (symbol_of writes_file))
+    pub writes_stack : IsNear image ram (stack_at + 268) (address_of (symbol_of writes_file))
+    pub jumps_signal : IsJump image (base + 148) (linked.address (Symbol.Runtime Runtimes.Overflow))
+    pub jumps_number :
+        IsJump image (setting_at + 384) (linked.address (Symbol.Runtime Runtimes.Overflow))
+    pub jumps_stack :
+        IsJump image (stack_at + 272) (linked.address (Symbol.Runtime Runtimes.Overflow))
+    pub has_trap : HasWord image (linked.address (Symbol.Runtime Runtimes.Overflow)) break_word
+
+  -- `mprotect`, which only `HasThreads` has a row for (`serves_close` and `returns`). A program without threads is to
+  -- assume no more of threads than this.
+  pub record ClosesPages (darwin_abi : Running.Abi (darwin_chip quiet))
+      (kernel : Kernel (processor_of (darwin_chip quiet) darwin_abi)) (address_of : Name → ℕ)
+      (may_call : Name → (sp : ℕ) → Bool) : Type 0 where
+    pub serves_close : (registers : Registers)
+        → registers.pc ≡ address_of close_symbol
+        → may_call close_symbol registers.sp ≡ true
+        → let x = argument registers in
+          Mprotect.asks (x 0) (x 1) (x 2) ≡ true
+          → kernel.service_at registers ≡ some (closes (range (x 0) (x 1)))
+    pub comes_back : (before after : Registers) (bytes : Range) (result : ℤ)
+        → before.pc ≡ address_of close_symbol
+        → may_call close_symbol before.sp ≡ true
+        → kernel.service_at before ≡ some (closes bytes)
+        → kernel.Resumes before result after
+        → Returns (closes bytes) before result after
+
+  none_is_not_some : is_some {A = ℕ} none ≡ true → ⊥
+  none_is_not_some never = absurd (false≢true never)
+
+  some_byte : (byte : Option ℕ) → is_some byte ≡ true → (n : ℕ) × (byte ≡ some n)
+  some_byte (some n) _ = (n, refl)
+  some_byte none never = absurd (false≢true never)
+
+  -- What the two calls of `maps_stack` ask, as macOS's rows read their arguments.
+  mmap_asks : (image : Image) (total : ℕ) → 0 < total → (x : ℕ → ℕ)
+      → x 0 ≡ 0 → x 1 ≡ total → x 2 ≡ 3 → x 3 ≡ 4098 → x 4 ≡ 4294967295 → x 5 ≡ 0
+      → service_for image maps_pages x ≡ some (maps total)
+  mmap_asks image total positive x first second third fourth fifth sixth =
+      let asked : Mmap.asks 0 total 3 4098 4294967295 0 ≡ true = grind_qf only (positive) in
+      ap (λ (ok : Bool). only_if ok (maps (x 1)))
+        (ap (λ (a : ℕ). Mmap.asks a (x 1) (x 2) (x 3) (x 4) (x 5)) first
+          ∙ ap (λ (a : ℕ). Mmap.asks 0 a (x 2) (x 3) (x 4) (x 5)) second
+          ∙ ap (λ (a : ℕ). Mmap.asks 0 total a (x 3) (x 4) (x 5)) third
+          ∙ ap (λ (a : ℕ). Mmap.asks 0 total 3 a (x 4) (x 5)) fourth
+          ∙ ap (λ (a : ℕ). Mmap.asks 0 total 3 4098 a (x 5)) fifth
+          ∙ ap (λ (a : ℕ). Mmap.asks 0 total 3 4098 4294967295 a) sixth
+          ∙ asked)
+      ∙ ap (λ (a : ℕ). some (maps a)) second
+
+  mprotect_asks : (a b c start : ℕ) → a ≡ start → b ≡ 16384 → c ≡ 0 → start % 16384 ≡ 0
+      → Mprotect.asks a b c ≡ true
+  mprotect_asks a b c start first second third aligned =
+      let asked : Mprotect.asks start 16384 0 ≡ true = grind_qf only (aligned) in
+      ap (λ (v : ℕ). Mprotect.asks v b c) first
+      ∙ ap (λ (v : ℕ). Mprotect.asks start v c) second
+      ∙ ap (λ (v : ℕ). Mprotect.asks start 16384 v) third
+      ∙ asked
+
+  none_is_not_some_of : {n : ℕ} → none ≡ some n → ⊥
+  none_is_not_some_of never = absurd (false≢true (ap (λ (o : Option ℕ). is_some o) never))
+
+  within_of : (low high address : ℕ) → within low high address ≡ true
+      → (low ≤ address) × (address < high)
+  within_of low high address is = (grind_qf only (is, within), grind_qf only (is, within))
+
+  lower_most : (a b : ℕ) → lower a b ≤ b
+  lower_most a b =
+      by_test (ltb b a) (λ yes. grind_qf only (yes)) (λ no. grind_qf only (no))
+
+  -- The setting's number is no more than 2^40, as the size that the start would take without it.
+  digits_small : (so_far : ℕ) (value : List ℕ) → so_far ≤ 2 ^ 40
+      → (k : ℕ) → digits so_far value ≡ some k → k ≤ 2 ^ 40
+  digits_small so_far [] most k is = grind_qf only (is, most)
+  digits_small so_far (byte ∷ rest) most k is =
+      by_test (ltb byte 48 || ltb 57 byte || ltb (2 ^ 40) (so_far * 10 + (byte - 48)))
+        (λ yes. grind_qf only (is, yes))
+        (λ no.
+          digits_small (so_far * 10 + (byte - 48)) rest (grind_qf only (no)) k
+            (grind_qf only (is, no)))
+
+  picked_small : (main_s : ℕ) (setting : Option (List ℕ)) → main_s ≤ 2 ^ 40
+      → (k : ℕ) → picked main_s setting ≡ some k → k ≤ 2 ^ 40
+  picked_small main_s none most k is = grind_qf only (is, most)
+  picked_small main_s (some []) most k is = grind_qf only (is, most)
+  picked_small main_s (some (byte ∷ rest)) _ k is =
+      digits_small 0 (byte ∷ rest) (omega only) k is
+
+  no_byte : (byte : Option ℕ) → ((n : ℕ) → byte ≡ some n → ⊥) → byte ≡ none
+  no_byte none _ = refl
+  no_byte (some n) never = absurd (never n refl)
+
+  moved_words : {image : Image} {a b : ℕ} {words : List ℕ}
+      → a ≡ b → HasWords image a words → HasWords image b words
+  moved_words {image} {words = words} same there =
+      subst (λ (at : ℕ). HasWords image at words) same there
+
+  mod _ (abi : Running.Abi (starting_chip moves quiet))
+      (darwin_abi : Running.Abi (darwin_chip quiet))
+      (kernel : Kernel (processor_of (darwin_chip quiet) darwin_abi)) where
+    -- The start's processor differs from `darwin_chip`'s only in the moves of SP, so a kernel of one is a kernel of
+    -- the other.
+    abbrev pub carried : Kernel (processor_of (starting_chip moves quiet) abi)
+    carried = record {
+      service_at = kernel.service_at;
+      Resumes = kernel.Resumes;
+      Forks = kernel.Forks;
+    }
+
+    mod _ (file : File) (process : Dyld.Process) (loaded : Dyld.IsLoaded file process)
+        (host : Host (processor_of (starting_chip moves quiet) abi))
+        (is_carried : host.kernel ≡ carried)
+        (memory writable_memory : (address : ℕ) → Bool)
+        (counts : host.is_loaded ≡ Dyld.counting_stack process memory)
+        (counts_writable :
+          host.is_loaded_writable ≡ Dyld.counting_stack process writable_memory)
+        (linking : IsLinked host.image process.bytes process.address_of)
+        (may_call : Name → (sp : ℕ) → Bool)
+        (is_darwin : IsDarwin darwin_abi kernel host.image process.address_of may_call)
+        (is_started : IsStarted darwin_abi kernel process.address_of may_call)
+        (closes_pages : ClosesPages darwin_abi kernel process.address_of may_call)
+        -- What the image has to be to `dyld`'s memory: its bytes are the process's, loaded, and not on the stack.
+        (image_is_there : (address n : ℕ) → host.image.bytes address ≡ some n
+          → (process.bytes address ≡ n) × (memory address ≡ true)
+            × (in_range process.stack address ≡ false))
+        (settings_are_writable : (address : ℕ)
+          → in_range (range (linked.address (Symbol.Runtime Runtimes.Settings)) 24) address ≡ true
+          → (writable_memory address ≡ true) × (host.image.bytes address ≡ none)
+            × (in_range process.stack address ≡ false))
+        (bounds_are_writable : (address : ℕ)
+          → in_range (range (linked.address bounds_symbol) 48) address ≡ true
+          → (writable_memory address ≡ true) × (host.image.bytes address ≡ none))
+        (enters : process.registers.pc ≡ base)
+        -- What the host counts as writable it counts as loaded.
+        (writable_is_read : (address : ℕ)
+          → writable_memory address ≡ true → memory address ≡ true)
+        -- What the object's specification bounds: the reserve, and the tables' space.
+        (sizes_fit : (reserve < 2 ^ 31) × (tables < 2 ^ 64))
+        (may : MayCall quiet may_call process.registers.sp)
+        -- A function of libSystem may be called where there is room for it, as `Correct.antt` has it.
+        (may_room : (name : Name) (at : ℕ) → has_library_room process.stack name at ≡ true
+          → may_call name at ≡ true) where
+      -- The state at `main`'s first instruction: its stack is mapped, and the word after the call is pushed.
+      pub record AtMain (mapped : (address : ℕ) → Bool) (cpu : Cpu Registers) : Type 0 where
+        -- The main stack's end, where the copy of the arguments and the environment begins.
+        pub floor : ℕ
+        pub size : ℕ
+        pub ram : ℕ → ℕ
+        pub is_whole : floor % 16 ≡ 0
+        pub is_low : floor < 2 ^ 47
+        pub has_room : (16384 ≤ size) × (size ≤ floor)
+        pub is_mapped : (address : ℕ)
+            → in_range (range (floor - size) size) address ≡ true → mapped address ≡ true
+        pub image_kept : (address n : ℕ) → host.image.bytes address ≡ some n → ram address ≡ n
+        -- The copy, and the six words that point into it.
+        pub before : ℕ → ℕ
+        pub copied : ram
+            ≡ with_words
+                (bounds_words process.arguments process.environment floor)
+                (linked.address bounds_symbol)
+                (with_copy process.arguments process.environment floor before)
+        pub state :
+            Knows (linked.address main) process.registers.sp
+              [ (4, floor - 8), (14, 0), (15, floor - size + parts.reserved reserve) ]
+              (stored 8 (floor - 8) ends_at ram) cpu
+
+      -- The image is loaded memory, and so is all that the start may write.
+      image_is_loaded : (address : ℕ) → is_some (host.image.bytes address) ≡ true
+          → host.is_loaded address ≡ true
+      image_is_loaded address is =
+          let found = some_byte (host.image.bytes address) is in
+          ap (λ (f : ℕ → Bool). f address) counts
+          ∙ ap (λ (b : Bool). b || in_range process.stack address)
+              (image_is_there address found.0 found.1).1
+
+      writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true
+          → host.is_loaded address ≡ true
+      writable_is_loaded address may =
+          let written : Dyld.counting_stack process writable_memory address ≡ true =
+            sym (ap (λ (f : ℕ → Bool). f address) counts_writable) ∙ may in
+          ap (λ (f : ℕ → Bool). f address) counts
+          ∙ by_test (writable_memory address)
+              (λ yes. ap (λ (b : Bool). b || in_range process.stack address)
+                  (writable_is_read address yes))
+              (λ no.
+                let on_stack : in_range process.stack address ≡ true =
+                  grind_qf only (written, no) in
+                grind_qf only (on_stack))
+
+      within_loaded : (mapped : ℕ → Bool) (writable : (address : ℕ) → Bool)
+          → ((address : ℕ) → writable address ≡ true → host.is_loaded_writable address ≡ true)
+          → Within host mapped (plain host.is_loaded writable)
+      within_loaded mapped writable fewer = record {
+        reads = λ address may. ap (λ (b : Bool). b || mapped address) may;
+        writes = λ address may. ap (λ (b : Bool). b || mapped address) (fewer address may);
+        reads_enough = λ address _ either.
+            by_test (writable address)
+              (λ yes. writable_is_loaded address (fewer address yes))
+              (λ no.
+                let is_code : is_some (code_bytes host.image address) ≡ true =
+                  grind_qf only (either, no) in
+                image_is_loaded address
+                  (by_test (in_range host.image.code address)
+                    (λ inside.
+                      sym (ap (λ (b : Bool). is_some (cond b (host.image.bytes address) none))
+                          inside)
+                      ∙ is_code)
+                    (λ outside.
+                      absurd (none_is_not_some (
+                        sym (ap (λ (b : Bool). is_some (cond b (host.image.bytes address) none))
+                            outside)
+                        ∙ is_code)))));
+      }
+
+      within_mapped : (mapped : ℕ → Bool) (writable : (address : ℕ) → Bool)
+          → ((address : ℕ) → writable address ≡ true → mapped address ≡ true)
+          → Within host mapped (plain (λ address. host.is_loaded address || mapped address) writable)
+      within_mapped mapped writable inside = record {
+        reads = λ address may. may;
+        writes = λ address may.
+            ap (λ (b : Bool). host.is_loaded_writable address || b) (inside address may)
+            ∙ grind_qf only;
+        reads_enough = λ address _ either.
+            by_test (writable address)
+              (λ yes.
+                ap (λ (b : Bool). host.is_loaded address || b) (inside address yes)
+                ∙ grind_qf only)
+              (λ no.
+                let is_code : is_some (code_bytes host.image address) ≡ true =
+                  grind_qf only (either, no) in
+                ap (λ (b : Bool). b || mapped address)
+                  (image_is_loaded address
+                    (by_test (in_range host.image.code address)
+                      (λ inside_code.
+                        sym (ap (λ (b : Bool). is_some (cond b (host.image.bytes address) none))
+                            inside_code)
+                        ∙ is_code)
+                      (λ outside_code.
+                        absurd (none_is_not_some (
+                          sym (ap (λ (b : Bool). is_some (cond b (host.image.bytes address) none))
+                              outside_code)
+                          ∙ is_code))))));
+      }
+
+      -- Where `reads_setting` leaves the start: with the main stack's size, or about to refuse the setting.
+      abbrev pub Settled : (ram : ℕ → ℕ) (main_s other : ℕ) → Cpu Registers → Type 0
+      Settled ram main_s other last =
+          ((k : ℕ) × (new : ℕ → ℕ)
+              × (picked main_s (setting_of process.environment) ≡ some k)
+              × (((address : ℕ) → (address < process.registers.sp - 128)
+                    ⊎ (process.registers.sp - 128 + 24 ≤ address) → new address ≡ ram address))
+              × Knows (setting_at + 4 * 97) (process.registers.sp - 128)
+                  [ (24, k), (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                    (21, list_bytes process.arguments process.environment),
+                    (22, copy_bytes process.arguments process.environment), (25, other) ]
+                  new last)
+          ⊎ ((new : ℕ → ℕ)
+              × (picked main_s (setting_of process.environment) ≡ none)
+              × (((address : ℕ) → (address < process.registers.sp - 128)
+                    ⊎ (process.registers.sp - 128 + 24 ≤ address) → new address ≡ ram address))
+              × Knows (setting_at + 4 * 46) (process.registers.sp - 128)
+                  [ (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                    (21, list_bytes process.arguments process.environment),
+                    (22, copy_bytes process.arguments process.environment), (25, other) ]
+                  new last)
+
+      -- The arguments and the environment, as the parts take them.
+      stack_holds : (address : ℕ) → in_range process.stack address ≡ true
+          → host.is_loaded address ≡ true
+      stack_holds address is =
+          ap (λ (f : ℕ → Bool). f address) counts
+          ∙ ap (λ (b : Bool). memory address || b) is
+          ∙ grind_qf only
+
+      are_bytes : AreBytes process.bytes
+      are_bytes = loaded.are_bytes
+
+      -- Down to what `IsLoaded.has_stack` keeps for the start.
+      room_at : (name : Name) (at : ℕ) → process.registers.sp - 208 ≤ at → at ≤ process.registers.sp
+          → at % 16 ≡ 0 → may_call name at ≡ true
+      room_at name at above below square =
+          let stack_is = loaded.has_stack in
+          may_room name at
+            (grind_qf only (above, below, square, stack_is.3, stack_is.4))
+
+      -- At the start's SP and 128 below it.
+      may_start : (may_call ignore_symbol process.registers.sp ≡ true)
+          × (may_call leave_symbol process.registers.sp ≡ true)
+          × (may_call limits_symbol (process.registers.sp - 128) ≡ true)
+          × (may_call count_symbol (process.registers.sp - 128) ≡ true)
+          × (may_call close_symbol process.registers.sp ≡ true)
+      may_start =
+          let top = process.registers.sp in
+          let stack_is = loaded.has_stack in
+          let near : top - 208 ≤ top = omega only in
+          let same : top ≤ top = omega only in
+          let low : top - 208 ≤ top - 128 = omega only in
+          let high : top - 128 ≤ top = omega only in
+          let down : (top - 128) % 16 ≡ 0 = omega only (stack_is.1, stack_is.3) in
+          (room_at ignore_symbol top near same stack_is.1,
+            room_at leave_symbol top near same stack_is.1,
+            room_at limits_symbol (top - 128) low high down,
+            room_at count_symbol (top - 128) low high down,
+            room_at close_symbol top near same stack_is.1)
+
+      -- A refusal's `write`: the deepest is that of a bad setting, 128 bytes of the start's and 80 of the message.
+      may_write : (may_call (symbol_of writes_file) (process.registers.sp - 80) ≡ true)
+          × (may_call (symbol_of writes_file) (process.registers.sp - 208) ≡ true)
+      may_write =
+          let top = process.registers.sp in
+          let stack_is = loaded.has_stack in
+          (room_at (symbol_of writes_file) (top - 80) (omega only) (omega only)
+              (omega only (stack_is.1, stack_is.3)),
+            room_at (symbol_of writes_file) (top - 208) (omega only) (omega only)
+              (omega only (stack_is.1, stack_is.3)))
+
+      -- Where the two lists and the strings lie.
+      places : (process.registers.sp + 8 ≤ process.registers.x 1)
+          × (process.registers.x 2
+              ≡ process.registers.x 1 + 8 * suc (length process.arguments))
+          × (process.registers.x 2 + 8 * suc (length process.environment) ≤ process.strings)
+          × (process.strings + strings_size process.arguments
+                + strings_size process.environment < end_of process.stack)
+          × (end_of process.stack ≤ user_end)
+          × (process.stack.start + 65536 ≤ process.registers.sp)
+      places =
+          let arguments_are = loaded.has_arguments in
+          let stack_is = loaded.has_stack in
+          (arguments_are.5, arguments_are.4, arguments_are.7,
+            arguments_are.8, stack_is.5, omega only (stack_is.3))
+
+      on_stack : (address : ℕ) → (process.registers.x 1 ≤ address)
+          → (address < end_of process.stack) → in_range process.stack address ≡ true
+      on_stack address above below = grind_qf only (places, above, below)
+
+      -- A refusal, from its first word: SP is the start's, or 128 below it, as it is while the setting is read.
+      refusal : (next : Process (processor_of (starting_chip moves quiet) abi)) (cpu : Cpu Registers)
+          {text : List ℕ} {bytes at sp : ℕ} {ram : ℕ → ℕ}
+          → IsRefusal host.image ram at (process.address_of (symbol_of writes_file)) text bytes
+          → (sp ≡ process.registers.sp) ⊎ (sp ≡ process.registers.sp - 128)
+          → moves at sp (sp - 80) ≡ true
+          → view host next ≡ cpu.bytes
+          → Knows at sp [] ram cpu
+          → Early host AtMain next cpu.registers
+      refusal next cpu {text} {bytes} {at} {sp} {ram} it where_is allowed seen knows =
+          let top = process.registers.sp in
+          let stack_is = loaded.has_stack in
+          let sp_is : (top - 128 ≤ sp) × (sp ≤ top) × (sp % 16 ≡ 0) =
+            elim where_is [
+              | inl same ↦ (omega only (same), omega only (same), omega only (same, stack_is.1))
+              | inr lower ↦ (omega only (lower), omega only (lower),
+                  omega only (lower, stack_is.1, stack_is.3))
+            ] in
+          let room : (80 ≤ sp) × (sp < 2 ^ 47) =
+            (omega only (sp_is.0, stack_is.3), grind_qf only (sp_is.1, stack_is.4, stack_is.5, user_end)) in
+          let below : (address : ℕ) → sp - 80 ≤ address → address < sp
+                → in_range process.stack address ≡ true =
+            λ address above under. grind_qf only (above, under, sp_is.0, sp_is.1, stack_is.3, stack_is.4) in
+          let apart : (address : ℕ) → is_some (host.image.bytes address) ≡ true
+                → (address < sp - 80) ⊎ (sp ≤ address) =
+            λ address is.
+              let found_byte = some_byte (host.image.bytes address) is in
+              let off : in_range process.stack address ≡ false =
+                (image_is_there address found_byte.0 found_byte.1).2 in
+              by_test (ltb address (sp - 80))
+                (λ yes. inl (grind_qf only (yes)))
+                λ no. by_test (ltb address sp)
+                  (λ inside. absurd (false≢true (sym off ∙ below address
+                    (grind_qf only (no)) (grind_qf only (inside)))))
+                  λ over. inr (grind_qf only (over)) in
+          let can_write : AllPass host.is_loaded_writable (range (sp - 80) 80) =
+            passes host.is_loaded_writable (sp - 80) 80 (omega only (room))
+              (λ i few.
+                ap (λ (f : ℕ → Bool). f (sp - 80 + i)) counts_writable
+                ∙ ap (λ (b : Bool). writable_memory (sp - 80 + i) || b)
+                    (below (sp - 80 + i) (omega only) (omega only (few, room)))
+                ∙ grind_qf only) in
+          let within : (mapped : ℕ → Bool)
+                → Within host mapped (plain host.is_loaded host.is_loaded_writable) =
+            λ mapped. within_loaded mapped host.is_loaded_writable (λ _ may. may) in
+          let may_at : may_call (symbol_of writes_file) (sp - 80) ≡ true =
+            elim where_is [
+              | inl same ↦ rw same may_write.0
+              | inr lower ↦
+                  let further : sp - 80 ≡ top - 208 = omega only (lower) in
+                  rw further may_write.1
+            ] in
+          refused quiet moves abi host AtMain {readable = host.is_loaded}
+            {writable = host.is_loaded_writable} {text = text} {bytes = bytes} {now = next}
+            {registers = cpu.registers} image_is_loaded within
+            (λ last trapped. ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  k.service_at last) is_carried
+              ∙ is_darwin.overflows last trapped)
+            (refuses quiet moves abi host {readable = host.is_loaded}
+              {writable = host.is_loaded_writable} {text = text} {bytes = bytes} {base = at}
+              {sp = sp} {write = process.address_of (symbol_of writes_file)} {ram = ram}
+              {now = next} {cpu = cpu} it image_is_loaded apart (sp_is.2, room.0, room.1) can_write
+              (within next.mapped) seen knows allowed
+              (λ before there same_sp.
+                ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                    k.service_at before) is_carried
+                ∙ is_darwin.serves before writes_file
+                    (finds_transfer λ _. some (write_row λ n. before.x n % 2 ^ 64)) there
+                    (subst⁻¹ (λ (n : ℕ). may_call (symbol_of writes_file) n ≡ true) same_sp may_at) refl)
+              λ before after result there same_sp resumed.
+                (is_darwin.resumes before after writes_file
+                  (finds_transfer λ _. some (write_row λ n. before.x n % 2 ^ 64)) result there
+                  refl
+                  (subst
+                    (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                      k.Resumes before result after)
+                    is_carried resumed)).to_caller)
+
+      -- The image is wholly off the stack that the refusals write on.
+      image_apart : (address : ℕ) → is_some (host.image.bytes address) ≡ true
+          → (address < process.registers.sp - 208) ⊎ (process.registers.sp ≤ address)
+      image_apart address is =
+          let top = process.registers.sp in
+          let stack_is = loaded.has_stack in
+          let found_byte = some_byte (host.image.bytes address) is in
+          let off : in_range process.stack address ≡ false =
+            (image_is_there address found_byte.0 found_byte.1).2 in
+          by_test (ltb address (top - 208))
+            (λ yes. inl (grind_qf only (yes)))
+            λ no. by_test (ltb address top)
+              (λ inside.
+                  let on : in_range process.stack address ≡ true =
+                    grind_qf only (no, inside, stack_is.3, stack_is.4) in
+                  absurd (false≢true (sym off ∙ on)))
+              λ over. inr (grind_qf only (over))
+
+      argument_list : HasList (in_range process.stack) process.bytes process.arguments
+            (process.registers.x 1)
+      argument_list =
+          let arguments_are = loaded.has_arguments in
+          has_list (in_range process.stack) process.bytes are_bytes process.arguments
+            (process.registers.x 1) process.strings arguments_are.2
+            (omega only (places), grind_qf only (places, user_end),
+              grind_qf only (places, user_end))
+            (λ address inside. on_stack address (omega only inside) (omega only (inside, places)))
+            λ address inside.
+              on_stack address (omega only (inside, places)) (omega only (inside, places))
+
+      variable_list : HasList (in_range process.stack) process.bytes process.environment
+            (process.registers.x 2)
+      variable_list =
+          let arguments_are = loaded.has_arguments in
+          has_list (in_range process.stack) process.bytes are_bytes process.environment
+            (process.registers.x 2) (process.strings + strings_size process.arguments)
+            arguments_are.3
+            (omega only (places), grind_qf only (places, user_end),
+              grind_qf only (places, user_end))
+            (λ address inside.
+              on_stack address (omega only (inside, places)) (omega only (inside, places)))
+            λ address inside.
+              on_stack address (omega only (inside, places)) (omega only (inside, places))
+
+      texts_size : (strings : List (List ℕ)) → text_bytes strings ≡ strings_size strings
+      texts_size [] = refl
+      texts_size (first ∷ rest) = ap (λ (n : ℕ). length first + 1 + n) (texts_size rest)
+
+      -- With no word of its own for the environment, the start takes the end of the arguments.
+      variables_are : variables_at (process.registers.x 1 - 8) (length process.arguments)
+              (process.registers.x 2)
+          ≡ process.registers.x 2
+      variables_are =
+          let nonzero : eqb (process.registers.x 2) 0 ≡ false = grind_qf only (places) in
+          ap (λ (b : Bool). cond b
+                (process.registers.x 1 - 8 + 8 + 8 * length process.arguments)
+                (process.registers.x 2))
+            nonzero
+
+      copy_is_small : copy_bytes process.arguments process.environment < 2 ^ 47
+      copy_is_small =
+          let end_of_user : user_end ≡ 2 ^ 47 - 16384 = refl in
+          omega only (places, texts_size process.arguments, texts_size process.environment,
+            end_of_user)
+
+      stack_has_no_image : (address : ℕ) → in_range process.stack address ≡ true
+          → host.image.bytes address ≡ none
+      stack_has_no_image address on =
+          no_byte (host.image.bytes address)
+            (λ n is.
+              absurd (false≢true (sym (image_is_there address n is).2 ∙ on)))
+
+      default_is_small : begin.default_of stack < 2 ^ 64
+      default_is_small =
+          by_test (eqb stack 0 || ltb (2 ^ 40) stack)
+            (λ yes. grind_qf only (yes))
+            (λ no. grind_qf only (no))
+
+      -- What a call of `getrlimit` or of `sysconf` keeps.
+      sizes_came_back : (before after : Registers) (result : ℤ) (service : Service)
+          → (before.pc ≡ process.address_of limits_symbol)
+              ⊎ (before.pc ≡ process.address_of count_symbol)
+          → host.kernel.service_at before ≡ some service
+          → host.kernel.Resumes before result after
+          → Returns service before result after
+      sizes_came_back before after result service which served resumed =
+          let served' : kernel.service_at before ≡ some service =
+            sym (ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  k.service_at before) is_carried)
+            ∙ served in
+          let resumed' : kernel.Resumes before result after =
+            subst
+              (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                k.Resumes before result after)
+              is_carried resumed in
+          came before after result service which served' resumed'
+        where
+          came : (before after : Registers) (result : ℤ) (service : Service)
+              → (before.pc ≡ process.address_of limits_symbol)
+                  ⊎ (before.pc ≡ process.address_of count_symbol)
+              → kernel.service_at before ≡ some service
+              → kernel.Resumes before result after
+              → Returns service before result after
+          came before after result service (inl at) served resumed =
+              is_started.comes_back before after limits_symbol service result (inl refl) at served
+                resumed
+          came before after result service (inr at) served resumed =
+              is_started.comes_back before after count_symbol service result (inr refl) at served
+                resumed
+
+      -- From `RecordsBounds`'s first instruction: the six words, and the call of `main`.
+      recording : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers) (before : ℕ → ℕ) (new floor_size : ℕ) (words : List ℕ)
+          → words ≡ bounds_words process.arguments process.environment new
+          → view host next ≡ after.bytes
+          → after.bytes
+              ≡ with_words words (linked.address bounds_symbol)
+                  (with_copy process.arguments process.environment new before)
+          → after.registers.pc ≡ found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle
+          → after.registers.sp ≡ process.registers.sp
+          → (after.registers.x 4 % 2 ^ 64 ≡ new) × (after.registers.x 14 % 2 ^ 64 ≡ 0)
+            × (after.registers.x 15 % 2 ^ 64 ≡ new - floor_size + parts.reserved reserve)
+          → (new % 16 ≡ 0) × (new < 2 ^ 47) × (16384 ≤ floor_size)
+            × (floor_size + 16384 ≤ new) × (parts.reserved reserve ≤ floor_size)
+          → ((address : ℕ) → in_range (range (new - floor_size) floor_size) address ≡ true
+              → next.mapped address ≡ true)
+          → ((address n : ℕ) → host.image.bytes address ≡ some n → after.bytes address ≡ n)
+          → ((address n : ℕ) → host.image.bytes address ≡ some n
+              → (address < new - 8) ⊎ (new ≤ address))
+          → AreBytes after.bytes
+          → Early host AtMain next after.registers
+      unfolding replicate
+      recording next after before new floor_size words are_words seen holds at_call at_sp has sizes
+            stack_mapped image_kept image_outside are_bytes =
+          let loaded_call = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.first in
+          let sp = process.registers.sp in
+          let reserved = parts.reserved reserve in
+          let readable : ℕ → Bool = λ address. host.is_loaded address || next.mapped address in
+          let writable : ℕ → Bool = within (new - 8) new in
+          let size = new - (new - floor_size + reserved) + 4112 in
+          let placement : Placement = record {
+            image = linked;
+            base = base;
+            offset = found.offset;
+            has_label = found.has_label;
+          } in
+          running quiet moves abi host AtMain {readable = readable} {writable = writable}
+            {Then = Knows (linked.address main) sp
+              [ (4, new - 8), (14, 0), (15, new - size + 4112) ]
+              (stored 8 (new - 8) ends_at after.bytes)}
+            {now = next} {cpu = after}
+            (within_mapped next.mapped writable
+              (λ address may.
+                stack_mapped address
+                  (grind_qf only (within_of (new - 8) new address may, sizes))))
+            seen
+            (reaches_main host.image placement linking.has_code
+              (λ address n is. omega only (image_kept address n is, are_bytes address))
+              (linked.address main) ends_at new size sp after.bytes sizes.1 linking.main_low
+              (omega only (sizes)) image_outside are_bytes image_kept
+              {readable = readable} {writable = writable} {first = after}
+              (subst⁻¹ (λ (at : ℕ). RefersToAddress Call (linked.address main) placement at ends_at)
+                at_call loaded_call)
+              (λ address n is.
+                ap (λ (b : Bool). b || next.mapped address)
+                  (image_is_loaded address (rw is refl)))
+              (λ address may. may) refl at_sp
+              (has.0, has.1, omega (has.2, sizes)))
+            λ last there next' same_mapped seen'.
+              Early.arrives (record {
+                floor = new;
+                size = floor_size;
+                ram = after.bytes;
+                is_whole = sizes.0;
+                is_low = sizes.1;
+                has_room = (sizes.2, omega only (sizes));
+                is_mapped = λ address inside.
+                    ap (λ (f : ℕ → Bool). f address) same_mapped
+                    ∙ stack_mapped address inside;
+                image_kept = image_kept;
+                before = before;
+                copied = holds
+                  ∙ ap (λ (w : List ℕ). with_words w (linked.address bounds_symbol)
+                      (with_copy process.arguments process.environment new before)) are_words;
+                state = record {
+                  at = there.at;
+                  has_sp = there.has_sp;
+                  has = (there.has.0, (there.has.1.0, (there.has.1.1.0 ∙ omega (sizes), tt)));
+                  has_ram = seen' ∙ there.has_ram;
+                };
+              })
+
+      -- From `RecordsBounds`'s first instruction.
+      bounding : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers) (final : ℕ → ℕ) (new limit floor_size : ℕ)
+          → after.registers.pc ≡ found.meets.rest.rest.rest.rest.rest.rest.rest.middle
+          → after.bytes ≡ with_copy process.arguments process.environment new final
+          → after.registers.sp ≡ process.registers.sp
+          → (after.registers.x 2 % 2 ^ 64 ≡ new + list_bytes process.arguments process.environment)
+            × (after.registers.x 1 % 2 ^ 64
+                ≡ new + list_bytes process.arguments process.environment
+                  + text_bytes process.arguments)
+            × (after.registers.x 8 % 2 ^ 64
+                ≡ new + list_bytes process.arguments process.environment
+                  + text_bytes process.arguments + text_bytes process.environment)
+            × (after.registers.x 9 % 2 ^ 64 ≡ new)
+            × (after.registers.x 10 % 2 ^ 64 ≡ new + 8 * length process.arguments + 8)
+            × (after.registers.x 7 % 2 ^ 64
+                ≡ new + list_bytes process.arguments process.environment)
+          → (after.registers.x 4 % 2 ^ 64 ≡ new) × (after.registers.x 14 % 2 ^ 64 ≡ 0)
+            × (after.registers.x 15 % 2 ^ 64 ≡ limit)
+          → view host next ≡ after.bytes
+          → (new % 16 ≡ 0) × (new < 2 ^ 47) × (16384 ≤ floor_size) × (floor_size + 16384 ≤ new)
+            × (parts.reserved reserve ≤ floor_size)
+          → limit ≡ new - floor_size + parts.reserved reserve
+          → ((address : ℕ) → in_range (range (new - floor_size) floor_size) address ≡ true
+              → next.mapped address ≡ true)
+          → ((address n : ℕ) → host.image.bytes address ≡ some n → final address ≡ n)
+          → ((address n : ℕ) → host.image.bytes address ≡ some n
+              → (address < new) ⊎ (new + copy_bytes process.arguments process.environment ≤ address))
+          → AreBytes final
+          → ((address n : ℕ) → host.image.bytes address ≡ some n
+              → (address < new - 8) ⊎ (new ≤ address))
+          → Early host AtMain next after.registers
+      unfolding replicate
+      bounding next after final new limit floor_size at_start same_bytes at_sp copied_to has seen
+            sizes limit_is stack_mapped image_final image_apart are_final below_new =
+          let sp = process.registers.sp in
+          let bounds = linked.address bounds_symbol in
+          let words =
+            bounds_words process.arguments process.environment new in
+          let copied_ram = with_copy process.arguments process.environment new final in
+          let writable : ℕ → Bool = within bounds (bounds + 48) in
+          let are_copied : AreBytes copied_ram =
+            copy_are process.arguments process.environment new final are_final in
+          let image_copied : (address n : ℕ) → host.image.bytes address ≡ some n
+                → copied_ram address ≡ n =
+            λ address n is.
+              copy_keeps (λ at. is_some (host.image.bytes at)) final final process.arguments
+                process.environment new
+                (λ at there.
+                  let byte = some_byte (host.image.bytes at) there in
+                  image_apart at byte.0 byte.1)
+                (λ _ _. refl) address (rw is refl)
+              ∙ image_final address n is in
+          let off_bounds : (address n : ℕ) → host.image.bytes address ≡ some n
+                → (address < bounds) ⊎ (bounds + 48 ≤ address) =
+            λ address n is.
+              by_test (ltb address bounds)
+                (λ yes. inl (grind_qf only (yes)))
+                (λ no.
+                  by_test (ltb address (bounds + 48))
+                    (λ yes.
+                      let here : in_range (range bounds 48) address ≡ true =
+                        grind_qf only (no, yes) in
+                      absurd (none_is_not_some_of
+                        (sym (bounds_are_writable address here).1 ∙ is)))
+                    (λ past. inr (grind_qf only (past)))) in
+          let placement : Placement = record {
+            image = linked;
+            base = base;
+            offset = found.offset;
+            has_label = found.has_label;
+          } in
+          running quiet moves abi host AtMain
+            {readable = host.is_loaded} {writable = writable}
+            {Then = λ last.
+              (last.registers.pc ≡ found.meets.rest.rest.rest.rest.rest.rest.rest.rest.middle)
+              × (last.bytes ≡ with_words words bounds copied_ram)
+              × (last.registers.sp ≡ sp)
+              × (last.registers.x 4 % 2 ^ 64 ≡ new)
+              × (last.registers.x 14 % 2 ^ 64 ≡ 0)
+              × (last.registers.x 15 % 2 ^ 64 ≡ limit)}
+            {now = next} {cpu = after}
+            (within_loaded next.mapped writable
+              (λ address may.
+                let inside = within_of bounds (bounds + 48) address may in
+                let here : in_range (range bounds 48) address ≡ true =
+                  grind_qf only (inside) in
+                ap (λ (f : ℕ → Bool). f address) counts_writable
+                ∙ ap (λ (b : Bool). b || in_range process.stack address)
+                    (bounds_are_writable address here).0))
+            seen
+            (records_bounds host.image host.is_loaded
+              (λ address n is. omega only (image_copied address n is, are_copied address))
+              (λ address n is. image_is_loaded address (rw is refl))
+              placement linking.has_code copied_ram {now = after}
+              found.meets.rest.rest.rest.rest.rest.rest.rest.rest.first
+              linking.bounds_low off_bounds are_copied image_copied at_start same_bytes
+              copied_to
+              λ last at_end stored_words same_sp values.
+                arrives (at_end, stored_words, same_sp ∙ at_sp, values.1 ∙ has.0,
+                  values.2 ∙ has.1, values.3 ∙ has.2))
+            λ last there next' same_mapped seen'.
+              let filled = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.first in
+              let image_recorded : (address n : ℕ) → host.image.bytes address ≡ some n
+                    → last.bytes address ≡ n =
+                λ address n is.
+                  ap (λ (f : ℕ → ℕ). f address) there.1
+                  ∙ words_beside words bounds copied_ram address (off_bounds address n is)
+                  ∙ image_copied address n is in
+              recording next' last final new floor_size words refl seen' there.1 (there.0 ∙ sym filled.first ∙ sym filled.rest) there.2
+                (there.3, there.4, there.5 ∙ limit_is) sizes
+                (λ address inside.
+                  ap (λ (f : ℕ → Bool). f address) same_mapped ∙ stack_mapped address inside)
+                image_recorded below_new
+                (subst⁻¹ (λ (f : ℕ → ℕ). AreBytes f) there.1
+                  (words_are words bounds copied_ram are_copied))
+
+      -- From `CopiesLists`'s first instruction, in what `maps_stack` left.
+      copying : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers) (ram bytes : ℕ → ℕ) (was : (address : ℕ) → Bool)
+          (start chosen other : ℕ)
+          → ((address : ℕ) → (address < process.registers.sp - 128)
+              ⊎ (process.registers.sp - 16 ≤ address) → ram address ≡ process.bytes address)
+          → (chosen ≤ 2 ^ 40) × (other ≤ 2 ^ 40)
+          → ((address : ℕ) → bytes address < 256)
+          → start % 16384 ≡ 0
+          → start + (main_room (a_page_at_least chosen) (parts.reserved reserve)
+              + copy_room (copy_bytes process.arguments process.environment)) < 2 ^ 47
+          → ((address : ℕ)
+              → in_range (range start (main_room (a_page_at_least chosen) (parts.reserved reserve)
+                  + copy_room (copy_bytes process.arguments process.environment))) address ≡ true
+              → host.is_loaded address || was address ≡ false)
+          → view host next ≡ after.bytes
+          → next.mapped
+              ≡ (λ (address : ℕ). not (in_range (range start 16384) address)
+                   && (in_range (range start
+                         (main_room (a_page_at_least chosen) (parts.reserved reserve)
+                           + copy_room (copy_bytes process.arguments process.environment))) address
+                       || was address))
+          → ((address : ℕ)
+              → in_range (range start (main_room (a_page_at_least chosen) (parts.reserved reserve)
+                  + copy_room (copy_bytes process.arguments process.environment))) address ≡ false
+              → bytes address ≡ ram address)
+          → Knows (stack_at + 364) process.registers.sp
+              [ (4, start + main_room (a_page_at_least chosen) (parts.reserved reserve)),
+                (15, start + (parts.reserved reserve + 16384)), (14, 0), (5, 0),
+                (0, start + main_room (a_page_at_least chosen) (parts.reserved reserve)),
+                (3, process.registers.x 1 - 8),
+                (12, list_bytes process.arguments process.environment),
+                (13, process.registers.x 2), (28, start),
+                (27, main_room (a_page_at_least chosen) (parts.reserved reserve)),
+                (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                (21, list_bytes process.arguments process.environment),
+                (22, copy_bytes process.arguments process.environment),
+                (24, a_page_at_least chosen), (25, a_page_at_least other) ]
+              (stored 8 (linked.address (Symbol.Runtime Runtimes.Settings) + 16)
+                (a_page_at_least other)
+                (stored 8 (linked.address (Symbol.Runtime Runtimes.Settings) + 8) tables
+                  (stored 8 (linked.address (Symbol.Runtime Runtimes.Settings))
+                    (linked.address (Symbol.Runtime Runtimes.Settings) + 128) bytes)))
+              after
+          → Early host AtMain next after.registers
+      unfolding replicate
+      copying next after ram bytes was start chosen other kept small bytes_are aligned below fresh
+            seen pages outside knows =
+          let sp = process.registers.sp in
+          let list = process.registers.x 1 in
+          let variables = process.registers.x 2 in
+          let reserved = parts.reserved reserve in
+          let k = a_page_at_least chosen in
+          let room = main_room k reserved in
+          let copy = copy_bytes process.arguments process.environment in
+          let total = room + copy_room copy in
+          let new = start + room in
+          let settings = linked.address (Symbol.Runtime Runtimes.Settings) in
+          let final =
+            stored 8 (settings + 16) (a_page_at_least other)
+              (stored 8 (settings + 8) tables (stored 8 settings (settings + 128) bytes)) in
+          let readable : ℕ → Bool = λ address. host.is_loaded address || next.mapped address in
+          let writable : ℕ → Bool = within new (new + copy) in
+          let room_is : (16384 ≤ room) × (room % 16384 ≡ 0) × (k + reserved + 16384 ≤ room + 1) =
+            (omega only, omega only, omega only) in
+          let copy_fits : copy ≤ copy_room copy = omega only in
+          let page_k : 16384 ≤ k =
+            by_test (ltb chosen 16384)
+              (λ yes. grind_qf only (yes))
+              (λ no. grind_qf only (no)) in
+          let are_final : AreBytes final =
+            stored_are 8 (settings + 16) (a_page_at_least other) _
+              (stored_are 8 (settings + 8) tables _
+                (stored_are 8 settings (settings + 128) bytes bytes_are)) in
+          -- What was loaded isn't in the new pages.
+          let apart_of : (address : ℕ) → host.is_loaded address ≡ true
+                → in_range (range start total) address ≡ false =
+            λ address loaded_there.
+              by_test (in_range (range start total) address)
+                (λ yes.
+                  absurd (false≢true (sym (fresh address yes)
+                    ∙ ap (λ (b : Bool). b || was address) loaded_there)))
+                (λ no. no) in
+          let final_kept : (address : ℕ) → host.is_loaded address ≡ true
+                → in_range (range settings 24) address ≡ false → final address ≡ ram address =
+            λ address loaded_there off.
+              (stored_writes 8 (settings + 16) (a_page_at_least other) _).keeps address
+                (by_test (ltb address (settings + 16))
+                  (λ yes. inl (grind_qf only (yes)))
+                  (λ no. inr (grind_qf only (no, off))))
+              ∙ (stored_writes 8 (settings + 8) tables _).keeps address
+                (by_test (ltb address (settings + 8))
+                  (λ yes. inl (grind_qf only (yes)))
+                  (λ no. inr (grind_qf only (no, off))))
+              ∙ (stored_writes 8 settings (settings + 128) bytes).keeps address
+                (by_test (ltb address settings)
+                  (λ yes. inl (grind_qf only (yes)))
+                  (λ no. inr (grind_qf only (no, off))))
+              ∙ outside address (apart_of address loaded_there) in
+          let image_final : (address n : ℕ) → host.image.bytes address ≡ some n
+                → final address ≡ n =
+            λ address n is.
+              let loaded_there = image_is_loaded address (rw is refl) in
+              let off : in_range (range settings 24) address ≡ false =
+                by_test (in_range (range settings 24) address)
+                  (λ yes.
+                    absurd (none_is_not_some_of
+                      (sym (settings_are_writable address yes).1 ∙ is)))
+                  (λ no. no) in
+              let off_stack = (image_is_there address n is).2 in
+              final_kept address loaded_there off
+              ∙ kept address
+                  (by_test (ltb address (sp - 128))
+                    (λ yes. inl (grind_qf only (yes)))
+                    (λ no. inr (grind_qf only (no, off_stack, places))))
+              ∙ (image_is_there address n is).0 in
+          let above : (address : ℕ) → Bool =
+            λ address. leb sp address && in_range process.stack address in
+          let above_is : (address : ℕ) → above address ≡ true
+              → (sp ≤ address) × (in_range process.stack address ≡ true) =
+            λ address is. (grind_qf only (is), grind_qf only (is)) in
+          let is_above : (address : ℕ) → (sp ≤ address) × (address < end_of process.stack)
+              → above address ≡ true =
+            λ address inside. grind_qf only (inside, places) in
+          let above_final : (address : ℕ) → above address ≡ true
+                → final address ≡ process.bytes address =
+            λ address is.
+              let on = above_is address is in
+              let off : in_range (range settings 24) address ≡ false =
+                by_test (in_range (range settings 24) address)
+                  (λ yes.
+                    absurd (false≢true
+                      (sym (settings_are_writable address yes).2 ∙ on.1)))
+                  (λ no. no) in
+              final_kept address (stack_holds address on.1) off
+              ∙ kept address (inr (omega only (on))) in
+          let above_loaded : (address : ℕ) → above address ≡ true
+                → host.is_loaded address ≡ true =
+            λ address is. stack_holds address (above_is address is).1 in
+          let argument_above : HasList above process.bytes process.arguments list =
+            has_list above process.bytes are_bytes process.arguments list process.strings
+              loaded.has_arguments.2
+              (omega only (places), grind_qf only (places, user_end),
+                grind_qf only (places, user_end))
+              (λ address inside. is_above address
+                  (omega only (inside, places), omega only (inside, places)))
+              λ address inside. is_above address
+                  (omega only (inside, places), omega only (inside, places)) in
+          let variable_above : HasList above process.bytes process.environment variables =
+            has_list above process.bytes are_bytes process.environment variables
+              (process.strings + strings_size process.arguments) loaded.has_arguments.3
+              (omega only (places), grind_qf only (places, user_end),
+                grind_qf only (places, user_end))
+              (λ address inside. is_above address
+                  (omega only (inside, places), omega only (inside, places)))
+              λ address inside. is_above address
+                  (omega only (inside, places), omega only (inside, places)) in
+          let argument_now : HasList above final process.arguments list =
+            moved_variables above above process.bytes final
+              (λ address is. (is, above_final address is)) process.arguments list argument_above in
+          let variable_now : HasList above final process.environment variables =
+            moved_variables above above process.bytes final
+              (λ address is. (is, above_final address is)) process.environment variables
+              variable_above in
+          let placement : Placement = record {
+            image = linked;
+            base = base;
+            offset = found.offset;
+            has_label = found.has_label;
+          } in
+          let in_new : (address : ℕ) → (new ≤ address) × (address < new + copy)
+                → in_range (range start total) address ≡ true =
+            λ address inside. grind_qf only (inside, copy_fits) in
+          let outside_new : (address : ℕ) → host.is_loaded address ≡ true
+                → (address < new) ⊎ (new + copy ≤ address) =
+            λ address loaded_there.
+              by_test (ltb address new)
+                (λ yes. inl (grind_qf only (yes)))
+                (λ no.
+                  by_test (ltb address (new + copy))
+                    (λ yes.
+                      absurd (false≢true (sym (apart_of address loaded_there)
+                        ∙ in_new address (grind_qf only (no), grind_qf only (yes)))))
+                    (λ past. inr (grind_qf only (past)))) in
+          let mapped_new : (address : ℕ) → (start + 16384 ≤ address) × (address < start + total)
+                → next.mapped address ≡ true =
+            λ address inside.
+              let here : in_range (range start total) address ≡ true =
+                grind_qf only (inside) in
+              let past : in_range (range start 16384) address ≡ false =
+                grind_qf only (inside) in
+              ap (λ (f : ℕ → Bool). f address) pages
+              ∙ ap (λ (b : Bool). not b && (in_range (range start total) address || was address))
+                  past
+              ∙ ap (λ (b : Bool). b || was address) here in
+          running quiet moves abi host AtMain {readable = readable} {writable = writable}
+            {Then = λ last.
+              (last.registers.pc ≡ found.meets.rest.rest.rest.rest.rest.rest.rest.middle)
+              × (last.bytes ≡ with_copy process.arguments process.environment new final)
+              × (last.registers.sp ≡ sp)
+              × (last.registers.x 2 % 2 ^ 64 ≡ new + list_bytes process.arguments process.environment)
+              × (last.registers.x 1 % 2 ^ 64
+                  ≡ new + list_bytes process.arguments process.environment
+                    + text_bytes process.arguments)
+              × (last.registers.x 8 % 2 ^ 64
+                  ≡ new + list_bytes process.arguments process.environment
+                    + text_bytes process.arguments + text_bytes process.environment)
+              × (last.registers.x 9 % 2 ^ 64 ≡ new)
+              × (last.registers.x 10 % 2 ^ 64 ≡ new + 8 * length process.arguments + 8)
+              × (last.registers.x 7 % 2 ^ 64
+                  ≡ new + list_bytes process.arguments process.environment)
+              × (last.registers.x 4 % 2 ^ 64 ≡ new)
+              × (last.registers.x 14 % 2 ^ 64 ≡ 0)
+              × (last.registers.x 15 % 2 ^ 64 ≡ start + (reserved + 16384))}
+            {now = next} {cpu = after}
+            (within_mapped next.mapped writable
+              (λ address may.
+                mapped_new address (grind_qf only (within_of new (new + copy) address may,
+                  room_is, copy_fits))))
+            seen
+            (copies_strings host.image readable
+              (λ address n is. omega only (image_final address n is, are_final address))
+              (λ address n is.
+                ap (λ (b : Bool). b || next.mapped address)
+                  (image_is_loaded address (rw is refl)))
+              placement linking.has_code above final
+              (λ address is.
+                ap (λ (b : Bool). b || next.mapped address) (above_loaded address is))
+              process.arguments process.environment (list - 8) variables
+              (subst (HasList above final process.arguments) {x = list} (omega only (places))
+                argument_now)
+              (subst (HasList above final process.environment) {x = variables}
+                (sym variables_are) variable_now)
+              (grind_qf only (places, user_end),
+                subst⁻¹ (λ (at : ℕ). 8 ≤ at) variables_are (omega only (places)),
+                subst⁻¹ (λ (at : ℕ). at < 2 ^ 47) variables_are
+                  (grind_qf only (places, user_end)))
+              copy_is_small
+              {from = copies_from} {new = new} {now = after}
+              found.meets.rest.rest.rest.rest.rest.rest.rest.first
+              (omega only (below, copy_fits))
+              (λ address is. outside_new address (above_loaded address is))
+              (λ address n is. outside_new address (image_is_loaded address (rw is refl)))
+              are_final image_final
+              (knows.at ∙ omega only (found.meets.rest.rest.rest.rest.rest.rest.first.1))
+              knows.has_ram
+              (knows.has.1.1.1.1.0, knows.has.1.1.1.1.1.1.0,
+                knows.has.1.1.1.1.1.1.1.0 ∙ sym variables_are, knows.has.1.1.1.1.1.0)
+              λ last at_end same_bytes same_sp values.
+                arrives (at_end, same_bytes, same_sp ∙ knows.has_sp, values.0, values.1, values.2,
+                  values.3, values.4, values.5, values.6 ∙ knows.has.0,
+                  values.7 ∙ knows.has.1.1.0, values.8 ∙ knows.has.1.0))
+            λ last there next' same_mapped seen'.
+              bounding next' last final new (start + (reserved + 16384)) (room - 16384)
+                there.0 there.1 there.2
+                (there.3, there.4, there.5, there.6, there.7, there.8)
+                (there.9, there.10, there.11) seen'
+                (omega only (aligned, room_is), omega only (below, copy_fits),
+                  omega only (room_is), omega only (room_is), omega only (room_is, page_k))
+                (omega only (room_is))
+                (λ address inside.
+                  ap (λ (f : ℕ → Bool). f address) same_mapped
+                  ∙ mapped_new address (grind_qf only (inside, room_is, copy_fits)))
+                image_final
+                (λ address n is. outside_new address (image_is_loaded address (rw is refl)))
+                are_final
+                (λ address n is.
+                  by_test (ltb address (new - 8))
+                    (λ yes. inl (grind_qf only (yes)))
+                    (λ no.
+                      by_test (ltb address new)
+                        (λ yes.
+                          absurd (false≢true (sym (apart_of address
+                              (image_is_loaded address (rw is refl)))
+                            ∙ (let here : in_range (range start total) address ≡ true =
+                                 grind_qf only (no, yes, room_is) in here))))
+                        (λ past. inr (grind_qf only (past)))))
+
+      -- From `maps_stack`'s first word.
+      mapping : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers) (ram : ℕ → ℕ) (chosen other : ℕ)
+          → view host next ≡ after.bytes
+          → ((address : ℕ) → (address < process.registers.sp - 128)
+              ⊎ (process.registers.sp - 16 ≤ address) → ram address ≡ process.bytes address)
+          → (chosen ≤ 2 ^ 40) × (other ≤ 2 ^ 40)
+          → Knows stack_at process.registers.sp
+              [ (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                (21, list_bytes process.arguments process.environment),
+                (22, copy_bytes process.arguments process.environment),
+                (24, a_page_at_least chosen), (25, a_page_at_least other) ]
+              ram (cpu_in host next after.registers)
+          → Early host AtMain next after.registers
+      unfolding replicate decode decode_more decode_richer
+      mapping next after ram chosen other seen kept small knows =
+          let sp = process.registers.sp in
+          let k = a_page_at_least chosen in
+          let other' = a_page_at_least other in
+          let size = copy_bytes process.arguments process.environment in
+          let reserved = parts.reserved reserve in
+          let reserved_small : reserved ≤ 2 ^ 40 =
+            by_test (ltb ((reserve + 15) / 16 * 16) 240)
+              (λ yes. grind_qf only (yes, sizes_fit))
+              (λ no. grind_qf only (no, sizes_fit)) in
+          let d = reserved + 16383 in
+          let top = reserved + 16384 in
+          let digits_small : (d < 2 ^ 64) × (tables < 2 ^ 64) × (top < 2 ^ 64) =
+            (omega only (reserved_small), sizes_fit.1, omega only (reserved_small)) in
+          let a0 = d % 2 ^ 16 in
+          let a1 = d / 2 ^ 16 % 2 ^ 16 in
+          let a2 = d / 2 ^ 32 % 2 ^ 16 in
+          let a3 = d / 2 ^ 48 in
+          let w0 = 0xD2800000 + 0 * 2 ^ 21 + a0 * 2 ^ 5 + 9 in
+          let w1 = 0xF2800000 + 1 * 2 ^ 21 + a1 * 2 ^ 5 + 9 in
+          let w2 = 0xF2800000 + 2 * 2 ^ 21 + a2 * 2 ^ 5 + 9 in
+          let w3 = 0xF2800000 + 3 * 2 ^ 21 + a3 * 2 ^ 5 + 9 in
+          let t0 = tables % 2 ^ 16 in
+          let t1 = tables / 2 ^ 16 % 2 ^ 16 in
+          let t2 = tables / 2 ^ 32 % 2 ^ 16 in
+          let t3 = tables / 2 ^ 48 in
+          let s0 = 0xD2800000 + 0 * 2 ^ 21 + t0 * 2 ^ 5 + 10 in
+          let s1 = 0xF2800000 + 1 * 2 ^ 21 + t1 * 2 ^ 5 + 10 in
+          let s2 = 0xF2800000 + 2 * 2 ^ 21 + t2 * 2 ^ 5 + 10 in
+          let s3 = 0xF2800000 + 3 * 2 ^ 21 + t3 * 2 ^ 5 + 10 in
+          let b0 = top % 2 ^ 16 in
+          let b1 = top / 2 ^ 16 % 2 ^ 16 in
+          let b2 = top / 2 ^ 32 % 2 ^ 16 in
+          let b3 = top / 2 ^ 48 in
+          let r0 = 0xD2800000 + 0 * 2 ^ 21 + b0 * 2 ^ 5 + 9 in
+          let r1 = 0xF2800000 + 1 * 2 ^ 21 + b1 * 2 ^ 5 + 9 in
+          let r2 = 0xF2800000 + 2 * 2 ^ 21 + b2 * 2 ^ 5 + 9 in
+          let r3 = 0xF2800000 + 3 * 2 ^ 21 + b3 * 2 ^ 5 + 9 in
+          let loaded_stack = found.meets.rest.rest.rest.rest.rest.rest.first.0 in
+          let settings = linked.address (Symbol.Runtime Runtimes.Settings) in
+          let W = (begin.maps_stack tables reserved 128).words in
+          let sizing : HasWords host.image stack_at [ w0, w1, w2, w3 ] =
+            moved_words (omega only)
+              (words_at [] [ w0, w1, w2, w3 ] (drop 4 W) linking.has_code loaded_stack refl
+                (all_fit [ w0, w1, w2, w3 ] (grind_qf only (digits_small)))
+                (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inr refl, inr (omega only), tt)))))) in
+          let summing : HasWords host.image (stack_at + 16) Stacking.sum_words =
+            words_at (take 4 W) Stacking.sum_words (drop 10 W)
+              linking.has_code loaded_stack refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inr refl, inr (omega only), tt))))) in
+          let paging : HasWords host.image (stack_at + 40) Stacking.page_words =
+            words_at (take 10 W) Stacking.page_words (drop 14 W)
+              linking.has_code loaded_stack refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inr refl, inr (omega only), tt))))) in
+          let asking : HasWords host.image (stack_at + 56) Stacking.ask_words =
+            words_at (take 14 W) Stacking.ask_words (drop 24 W)
+              linking.has_code loaded_stack refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inr refl, inr (omega only), tt))))) in
+          let guarding : HasWords host.image (stack_at + 100) Stacking.guard_words =
+            words_at (take 25 W) Stacking.guard_words (drop 30 W)
+              linking.has_code loaded_stack refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inr refl, inr (omega only), tt))))) in
+          let closed : HasWords host.image (stack_at + 124) Stacking.closed_words =
+            words_at (take 31 W) Stacking.closed_words (drop 33 W)
+              linking.has_code loaded_stack refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inr (omega only), (inl refl, inr (omega only), (inr refl, inr (omega only), tt))))) in
+          let gapped : HasWords host.image (stack_at + 284) [ 0x9102012A ] =
+            words_at (take 71 W) [ 0x9102012A ] (drop 72 W)
+              linking.has_code loaded_stack refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inr refl, inl (omega only), tt))))) in
+          let slotting : HasWords host.image (stack_at + 288) Stacking.slot_words =
+            words_at (take 72 W) Stacking.slot_words (drop 73 W)
+              linking.has_code loaded_stack refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inr refl, inl (omega only), tt))))) in
+          let tabling : HasWords host.image (stack_at + 292) [ s0, s1, s2, s3 ] =
+            words_at (take 73 W) [ s0, s1, s2, s3 ] (drop 77 W)
+              linking.has_code loaded_stack refl (all_fit [ s0, s1, s2, s3 ] (grind_qf only (digits_small)))
+              (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inr refl, inl (omega only), tt))))) in
+          let topping : HasWords host.image (stack_at + 308) Stacking.top_words =
+            words_at (take 77 W) Stacking.top_words (drop 80 W)
+              linking.has_code loaded_stack refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inr refl, inl (omega only), tt))))) in
+          let reserving : HasWords host.image (stack_at + 320) [ r0, r1, r2, r3 ] =
+            words_at (take 80 W) [ r0, r1, r2, r3 ] (drop 84 W)
+              linking.has_code loaded_stack refl (all_fit [ r0, r1, r2, r3 ] (grind_qf only (digits_small)))
+              (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inr refl, inl (omega only), tt))))) in
+          let lasting : HasWords host.image (stack_at + 336) Stacking.last_words =
+            words_at (take 84 W) Stacking.last_words (drop 91 W)
+              linking.has_code loaded_stack refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inl refl, inl (omega only), (inr refl, inl (omega only), tt))))) in
+          let low : stack_at + 4096 < 2 ^ 47 =
+            omega only (loaded_stack.is_inside, linking.is_low) in
+          let image_same : (address : ℕ) → is_some (host.image.bytes address) ≡ true
+              → ram address ≡ process.bytes address =
+            λ address is.
+              let found_byte = some_byte (host.image.bytes address) is in
+              let off : in_range process.stack address ≡ false =
+                (image_is_there address found_byte.0 found_byte.1).2 in
+              kept address
+                (by_test (ltb address (sp - 128))
+                  (λ yes. inl (grind_qf only (yes)))
+                  (λ no. inr (grind_qf only (no, off, places)))) in
+          let can_write : AllPass host.is_loaded_writable (range settings 24) =
+            passes host.is_loaded_writable settings 24
+              (omega only (linking.settings_low))
+              (λ i few.
+                let inside : in_range (range settings 24) (settings + i) ≡ true =
+                  grind_qf only (few) in
+                ap (λ (f : ℕ → Bool). f (settings + i)) counts_writable
+                ∙ ap (λ (b : Bool). b || in_range process.stack (settings + i))
+                    (settings_are_writable (settings + i) inside).0) in
+          let mapped_at : ℕ = process.address_of (symbol_of maps_pages) in
+          let closed_at : ℕ = process.address_of close_symbol in
+          maps_stack quiet moves abi host AtMain
+            {base = stack_at} {sp = sp} {mapping = mapped_at} {closing = closed_at}
+            {settings = settings} {gap = 128} {word = 0x9102012A}
+            {w0 = w0} {w1 = w1} {w2 = w2} {w3 = w3} {s0 = s0} {s1 = s1} {s2 = s2} {s3 = s3}
+            {r0 = r0} {r1 = r1} {r2 = r2} {r3 = r3} {a0 = a0} {a1 = a1} {a2 = a2} {a3 = a3}
+            {d = d} {t0 = t0} {t1 = t1} {t2 = t2} {t3 = t3} {b0 = b0} {b1 = b1} {b2 = b2} {b3 = b3}
+            {tables = tables} {reserve = reserved} {k = k} {size = size}
+            {x19 = process.registers.x 1 - 8} {x20 = process.registers.x 2}
+            {x21 = list_bytes process.arguments process.environment} {other = other'} {ram = ram}
+            {readable = host.is_loaded} {writable = host.is_loaded_writable}
+            {now = next} {registers = after.registers}
+            sizing (is_number 9 a0 0 (omega only (digits_small)), is_part 9 a1 1 (omega only (digits_small)),
+              is_part 9 a2 2 (omega only (digits_small)), is_part 9 a3 3 (omega only (digits_small)))
+            summing paging asking (near_moves image_same linking.maps) guarding
+            (near_moves image_same linking.closes) closed linking.settings
+            (word_at omega (word_of gapped 0 omega)) refl slotting tabling
+            (is_number 10 t0 0 (omega only (digits_small)), is_part 10 t1 1 (omega only (digits_small)),
+              is_part 10 t2 2 (omega only (digits_small)), is_part 10 t3 3 (omega only (digits_small)))
+            topping reserving
+            (is_number 9 b0 0 (omega only (digits_small)), is_part 9 b1 1 (omega only (digits_small)),
+              is_part 9 b2 2 (omega only (digits_small)), is_part 9 b3 3 (omega only (digits_small)))
+            lasting (omega only (digits_small), omega only (digits_small),
+              omega only (digits_small), omega only (digits_small))
+            (omega only (digits_small)) refl
+            (omega only (digits_small), omega only (digits_small), omega only (digits_small),
+              omega only (digits_small))
+            (omega only (digits_small))
+            (omega only (digits_small), omega only (digits_small), omega only (digits_small),
+              omega only (digits_small))
+            (omega only (digits_small))
+            (grind_qf only (small), reserved_small, omega only (copy_is_small))
+            (sizes_fit.1, omega only (places, user_end), grind_qf only (places, user_end),
+              omega only (copy_is_small), grind_qf only (small))
+            (omega only, omega only (linking.settings_low))
+            (loaded_stack.is_aligned, low) image_is_loaded image_is_loaded
+            (within_loaded next.mapped host.is_loaded_writable (λ _ may. may)) can_write
+            (λ before at same_sp first second third fourth fifth sixth.
+              ap (λ (kn : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  kn.service_at before) is_carried
+              ∙ is_darwin.serves before maps_pages (maps (main_room k reserved + copy_room size))
+                  at (rw same_sp (may.of_call maps_pages))
+                  (mmap_asks host.image (main_room k reserved + copy_room size) (omega only)
+                    (argument before) first second third fourth fifth sixth))
+            (λ before at same_sp start first second third aligned.
+              ap (λ (kn : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  kn.service_at before) is_carried
+              ∙ closes_pages.serves_close before at (rw same_sp may_start.4)
+                  (mprotect_asks (argument before 0) (argument before 1) (argument before 2) start
+                    first second third aligned)
+              ∙ ap (λ (at : ℕ). some (closes (range at (argument before 1)))) first
+              ∙ ap (λ (size' : ℕ). some (closes (range start size'))) second)
+            (λ before after'' result at same_sp first second third fourth fifth sixth resumed.
+              let came = is_darwin.resumes before after'' maps_pages
+                    (maps (main_room k reserved + copy_room size)) result at
+                    (mmap_asks host.image (main_room k reserved + copy_room size) (omega only)
+                      (argument before) first second third fourth fifth sixth)
+                    (subst
+                      (λ (kn : Kernel (processor_of (starting_chip moves quiet) abi)).
+                        kn.Resumes before result after'')
+                      is_carried resumed) in
+              (came.to_caller, came.keeps_stack, came.keeps, came.gives))
+            (λ before after'' result at same_sp start first second third aligned resumed.
+              let served : kernel.service_at before ≡ some (closes (range start 16384)) =
+                closes_pages.serves_close before at (rw same_sp may_start.4)
+                  (mprotect_asks (argument before 0) (argument before 1) (argument before 2) start
+                    first second third aligned)
+                ∙ ap (λ (at' : ℕ). some (closes (range at' (argument before 1)))) first
+                ∙ ap (λ (size' : ℕ). some (closes (range start size'))) second in
+              let came = closes_pages.comes_back before after'' (range start 16384) result at
+                    (rw same_sp may_start.4) served
+                    (subst
+                      (λ (kn : Kernel (processor_of (starting_chip moves quiet) abi)).
+                        kn.Resumes before result after'')
+                      is_carried resumed) in
+              (came.to_caller, came.keeps_stack, came.keeps, came.gives))
+            (record {
+              at = knows.at ∙ omega only;
+              has_sp = knows.has_sp;
+              has = knows.has;
+              has_ram = knows.has_ram;
+            })
+            (λ next' after' bytes seen' within' kept' knows'.
+              let at = stack_at + 132 in
+              let words : HasWords host.image at stack_words =
+                moved_words (omega only)
+                  (words_at (take 33 W) stack_words (drop 67 W)
+                    linking.has_code loaded_stack refl (all_fit _ refl)
+                    (inl refl, inl (omega only), (inl refl, inl (omega only),
+                      (inl refl, inr (omega only), (inl refl, inr (omega only),
+                        (inr refl, inr (omega only), tt)))))) in
+              let same : (address : ℕ) → is_some (host.image.bytes address) ≡ true
+                    → bytes address ≡ process.bytes address =
+                λ address is.
+                  kept' address (image_is_loaded address is) ∙ image_same address is in
+              let calls : IsNear host.image bytes (at + 136)
+                    (process.address_of (symbol_of writes_file)) =
+                let moved_on : stack_at + 268 ≡ at + 136 = omega only in
+                subst (λ (there : ℕ). IsNear host.image bytes there
+                    (process.address_of (symbol_of writes_file)))
+                  moved_on
+                  (near_moves same linking.writes_stack) in
+              let jumps : IsJump host.image (at + 140)
+                    (linked.address (Symbol.Runtime Runtimes.Overflow)) =
+                let moved_on : stack_at + 272 ≡ at + 140 = omega only in
+                subst (λ (there : ℕ). IsJump host.image there
+                    (linked.address (Symbol.Runtime Runtimes.Overflow)))
+                  moved_on linking.jumps_stack in
+              refusal next' after'
+                (stack_refusal words jumps linking.has_trap calls
+                  (omega only (loaded_stack.is_aligned))
+                  (omega only (loaded_stack.is_inside, linking.is_low)))
+                (inl refl)
+                (moves_make_room base sizes_at page_at setting_at stack_at sp
+                  (omega only (loaded.has_stack.3))).2
+                seen'
+                (record {
+                  at = knows'.at;
+                  has_sp = knows'.has_sp;
+                  has = tt;
+                  has_ram = knows'.has_ram;
+                }))
+            λ next' after' bytes start are_bytes aligned below fresh pages seen' outside knows'. 
+              copying next' after' ram bytes next.mapped start chosen other kept small are_bytes aligned
+                below fresh seen' pages outside knows'
+
+      -- From `keeps_a_page`'s first word, with the main stack's size chosen.
+      stacks : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers) (ram : ℕ → ℕ) (chosen other : ℕ)
+          → view host next ≡ after.bytes
+          → ((address : ℕ) → (address < process.registers.sp - 128)
+              ⊎ (process.registers.sp - 16 ≤ address) → ram address ≡ process.bytes address)
+          → (chosen ≤ 2 ^ 40) × (other ≤ 2 ^ 40)
+          → Knows page_at (process.registers.sp - 128)
+              [ (24, chosen), (25, other), (19, process.registers.x 1 - 8),
+                (20, process.registers.x 2),
+                (21, list_bytes process.arguments process.environment),
+                (22, copy_bytes process.arguments process.environment) ]
+              ram (cpu_in host next after.registers)
+          → Early host AtMain next after.registers
+      unfolding replicate
+      stacks next after ram chosen other seen kept small knows =
+          let sp = process.registers.sp in
+          let loaded_page = found.meets.rest.rest.rest.rest.rest.first.0 in
+          let paged : HasWords host.image page_at page_words =
+            moved_words (omega only)
+              (words_at [] page_words (drop 8 begin.keeps_a_page.words)
+                linking.has_code loaded_page refl (all_fit _ refl) tt) in
+          let low : page_at + 4096 < 2 ^ 47 =
+            omega only (loaded_page.is_inside, linking.is_low) in
+          gives_back quiet moves abi host AtMain
+            {base = page_at} {sp0 = sp} {main = chosen} {other = other}
+            {x19 = process.registers.x 1 - 8} {x20 = process.registers.x 2}
+            {x21 = list_bytes process.arguments process.environment}
+            {x22 = copy_bytes process.arguments process.environment} {ram = ram}
+            {readable = host.is_loaded} {writable = host.is_loaded_writable}
+            {now = next} {registers = after.registers}
+            paged (within_loaded next.mapped host.is_loaded_writable (λ _ may. may))
+            (loaded_page.is_aligned, low, omega only (places), grind_qf only (places, user_end))
+            (moves_make_room base sizes_at page_at setting_at stack_at sp
+              (omega only (places))).4
+            knows
+            λ next' after' same_mapped seen' knows'.
+              mapping next' after' ram chosen other seen' kept small
+                (record {
+                  at = knows'.at ∙ omega only (found.meets.rest.rest.rest.rest.rest.first.1);
+                  has_sp = knows'.has_sp;
+                  has = (knows'.has.1.1.1.0,
+                    (knows'.has.1.1.1.1.0,
+                      (knows'.has.1.1.1.1.1.0,
+                        (knows'.has.1.1.1.1.1.1.0, (knows'.has.1.0, (knows'.has.0, tt))))));
+                  has_ram = seen' ∙ knows'.has_ram;
+                })
+
+      -- What `reads_setting` chose.
+      chooses : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (registers : Registers) (ram : ℕ → ℕ) (main_s other : ℕ)
+          → (main_s ≤ 2 ^ 40) × (other ≤ 2 ^ 40)
+          → ((address : ℕ) → (address < process.registers.sp - 128)
+              ⊎ (process.registers.sp - 16 ≤ address) → ram address ≡ process.bytes address)
+          → (cpu : Cpu Registers) → Settled ram main_s other cpu
+          → view host next ≡ cpu.bytes
+          → Early host AtMain next cpu.registers
+      unfolding replicate
+      chooses next registers ram main_s other small kept cpu (inl it) seen =
+          let sp = process.registers.sp in
+          let k = it.0 in
+          let new = it.1 in
+          let outside = it.3 in
+          let there = it.4 in
+          let k_small : k ≤ 2 ^ 40 =
+            picked_small main_s (setting_of process.environment) small.0 k it.2 in
+          stacks next cpu new k other seen
+            (λ address out.
+              outside address
+                (by_test (ltb address (sp - 128))
+                  (λ yes. inl (grind_qf only (yes)))
+                  (λ no. inr (grind_qf only (no, out, loaded.has_stack.3))))
+              ∙ kept address out)
+            (k_small, small.1)
+            (record {
+              at = there.at ∙ omega only (found.meets.rest.rest.rest.rest.first.1);
+              has_sp = there.has_sp;
+              has = (there.has.0,
+                (there.has.1.1.1.1.1.0,
+                  (there.has.1.0,
+                    (there.has.1.1.0, (there.has.1.1.1.0, (there.has.1.1.1.1.0, tt))))));
+              has_ram = seen ∙ there.has_ram;
+            })
+      chooses next registers ram main_s other small kept cpu (inr it) seen =
+          let sp = process.registers.sp in
+          let new = it.0 in
+          let outside = it.2 in
+          let there = it.3 in
+          let loaded_setting = found.meets.rest.rest.rest.rest.first.0 in
+          let W = begin.reads_setting.words in
+          let at = setting_at + 184 in
+          let words : HasWords host.image at number_words =
+            moved_words (omega only)
+              (words_at (take 46 W) number_words (drop 95 W)
+                linking.has_code loaded_setting refl (all_fit _ refl)
+                (inl refl, inr (omega only), (inl refl, inr (omega only), tt))) in
+          let same : (address : ℕ) → is_some (host.image.bytes address) ≡ true
+                → new address ≡ process.bytes address =
+            λ address is.
+              let apart = image_apart address is in
+              outside address (elim apart [
+                  | inl below ↦ inl (omega only (below))
+                  | inr above ↦ inr (omega only (above, loaded.has_stack.3))
+                ])
+              ∙ kept address (elim apart [
+                  | inl below ↦ inl (omega only (below))
+                  | inr above ↦ inr (omega only (above))
+                ]) in
+          let calls : IsNear host.image new (at + 196)
+                (process.address_of (symbol_of writes_file)) =
+            let moved_on : setting_at + 380 ≡ at + 196 = omega only in
+            subst (λ (there : ℕ). IsNear host.image new there
+                (process.address_of (symbol_of writes_file)))
+              moved_on (near_moves same linking.writes_number) in
+          let jumps : IsJump host.image (at + 200)
+                (linked.address (Symbol.Runtime Runtimes.Overflow)) =
+            let moved_on : setting_at + 384 ≡ at + 200 = omega only in
+            subst (λ (there : ℕ). IsJump host.image there
+                (linked.address (Symbol.Runtime Runtimes.Overflow)))
+              moved_on linking.jumps_number in
+          refusal next cpu
+            (number_refusal words jumps linking.has_trap calls
+              (omega only (loaded_setting.is_aligned))
+              (omega only (loaded_setting.is_inside, linking.is_low)))
+            (inr refl)
+            (moves_make_room base sizes_at page_at setting_at stack_at (sp - 128)
+              (omega only (loaded.has_stack.3))).1
+            seen
+            (record {
+              at = there.at ∙ omega only;
+              has_sp = there.has_sp;
+              has = tt;
+              has_ram = there.has_ram;
+            })
+
+      -- From `reads_setting`'s first word.
+      settles : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers) (ram : ℕ → ℕ) (main_s other : ℕ)
+          → view host next ≡ after.bytes
+          → ((address : ℕ) → (address < process.registers.sp - 128)
+              ⊎ (process.registers.sp - 16 ≤ address) → ram address ≡ process.bytes address)
+          → (main_s ≤ 2 ^ 40) × (other ≤ 2 ^ 40)
+          → Knows setting_at (process.registers.sp - 128)
+              [ (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                (21, list_bytes process.arguments process.environment),
+                (22, copy_bytes process.arguments process.environment), (24, main_s), (25, other) ]
+              ram after
+          → Early host AtMain next after.registers
+      unfolding replicate
+      settles next after ram main_s other seen kept small knows =
+          let sp = process.registers.sp in
+          let low_sp = sp - 128 in
+          let variables = process.registers.x 2 in
+          let loaded_setting = found.meets.rest.rest.rest.rest.first.0 in
+          let W = begin.reads_setting.words in
+          let names : HasWords host.image setting_at Setting.name_words =
+            moved_words (omega only)
+              (words_at [] Setting.name_words (drop 16 W)
+                linking.has_code loaded_setting refl (all_fit _ refl)
+                (inl refl, inr (omega only), (inl refl, inr (omega only), tt))) in
+          let entering : HasWords host.image (setting_at + 64) Setting.entry_words =
+            words_at (take 16 W) Setting.entry_words (drop 20 W)
+              linking.has_code loaded_setting refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), tt)) in
+          let comparing : HasWords host.image (setting_at + 80) Setting.compare_words =
+            words_at (take 20 W) Setting.compare_words (drop 28 W)
+              linking.has_code loaded_setting refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), tt)) in
+          let finding : HasWords host.image (setting_at + 112) Setting.found_words =
+            words_at (take 28 W) Setting.found_words (drop 33 W)
+              linking.has_code loaded_setting refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), tt)) in
+          let digits : HasWords host.image (setting_at + 132) Setting.digit_words =
+            words_at (take 33 W) Setting.digit_words (drop 46 W)
+              linking.has_code loaded_setting refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), tt)) in
+          let above : (address : ℕ) → Bool =
+            λ address. leb sp address && in_range process.stack address in
+          let above_is : (address : ℕ) → above address ≡ true
+              → (sp ≤ address) × (in_range process.stack address ≡ true) =
+            λ address is. (grind_qf only (is), grind_qf only (is)) in
+          let is_above : (address : ℕ) → (sp ≤ address) × (address < end_of process.stack)
+              → above address ≡ true =
+            λ address inside. grind_qf only (inside, places) in
+          let entries_before : HasList above process.bytes process.environment variables =
+            has_list above process.bytes are_bytes process.environment variables
+              (process.strings + strings_size process.arguments) loaded.has_arguments.3
+              (omega only (places), grind_qf only (places, user_end),
+                grind_qf only (places, user_end))
+              (λ address inside. is_above address
+                  (omega only (inside, places), omega only (inside, places)))
+              λ address inside. is_above address
+                  (omega only (inside, places), omega only (inside, places)) in
+          let entries : HasList above ram process.environment variables =
+            moved_variables above above process.bytes ram
+              (λ address is. (is,
+                kept address (inr (omega only (above_is address is)))))
+              process.environment variables entries_before in
+          let stack_room : (address : ℕ) → (low_sp ≤ address) × (address < low_sp + 24)
+              → in_range process.stack address ≡ true =
+            λ address inside. grind_qf only (inside, places) in
+          let can_read : AllPass host.is_loaded (range low_sp 24) =
+            passes host.is_loaded low_sp 24 (grind_qf only (places, user_end))
+              (λ i few. stack_holds (low_sp + i) (stack_room (low_sp + i) (omega only few))) in
+          let can_write : AllPass host.is_loaded_writable (range low_sp 24) =
+            passes host.is_loaded_writable low_sp 24 (grind_qf only (places, user_end))
+              (λ i few.
+                ap (λ (f : ℕ → Bool). f (low_sp + i)) counts_writable
+                ∙ ap (λ (b : Bool). writable_memory (low_sp + i) || b)
+                    (stack_room (low_sp + i) (omega only few))
+                ∙ grind_qf only) in
+          let low : setting_at + 4096 < 2 ^ 47 =
+            omega only (loaded_setting.is_inside, linking.is_low) in
+          let Picks : Type 0 =
+            (k : ℕ) × (picked main_s (setting_of process.environment) ≡ some k) in
+          running quiet moves abi host AtMain
+            {readable = host.is_loaded} {writable = host.is_loaded_writable}
+            {Then = Settled ram main_s other}
+            {now = next} {cpu = after}
+            (within_loaded next.mapped host.is_loaded_writable (λ _ may. may))
+            seen
+            (reads_setting {image = host.image} {readable = host.is_loaded}
+              {writable = host.is_loaded_writable} (Settled ram main_s other) setting_at low_sp
+              loaded_setting.is_aligned low names entering comparing finding digits
+              {source = above} {x19 = process.registers.x 1 - 8} {envp = variables}
+              {x21 = list_bytes process.arguments process.environment}
+              {x22 = copy_bytes process.arguments process.environment} {main = main_s}
+              {other = other} {ram = ram} process.environment {now = after} entries
+              (λ address is.
+                let at = above_is address is in
+                (stack_holds address at.1, inr (omega only (at.0, places))))
+              (grind_qf only (places, loaded.has_stack.1), grind_qf only (places, user_end))
+              can_read can_write
+              (record {
+                at = knows.at ∙ omega only;
+                has_sp = knows.has_sp;
+                has = knows.has;
+                has_ram = knows.has_ram;
+              })
+              (λ k last new is outside there. arrives (inl (k, new, is, outside, there)))
+              λ last new is outside there. arrives (inr (new, is, outside, there)))
+            λ last there later same_mapped same_view.
+              chooses later last.registers ram main_s other small kept last there same_view
+
+      -- From `picks_sizes`'s first word.
+      sizes : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers)
+          → Knows sizes_at process.registers.sp
+              [ (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                (21, list_bytes process.arguments process.environment),
+                (22, copy_bytes process.arguments process.environment) ]
+              process.bytes (cpu_in host next after.registers)
+          → Early host AtMain next after.registers
+      unfolding replicate
+      sizes next after knows =
+          let sp = process.registers.sp in
+          let d = begin.default_of stack in
+          let a0 = d % 2 ^ 16 in
+          let a1 = d / 2 ^ 16 % 2 ^ 16 in
+          let a2 = d / 2 ^ 32 % 2 ^ 16 in
+          let a3 = d / 2 ^ 48 in
+          let d_small : d < 2 ^ 64 = default_is_small in
+          let is_a3 : a3 < 65536 = omega only (d_small) in
+          let w0 = 0xD2800000 + 0 * 2 ^ 21 + a0 * 2 ^ 5 + 25 in
+          let w1 = 0xF2800000 + 1 * 2 ^ 21 + a1 * 2 ^ 5 + 25 in
+          let w2 = 0xF2800000 + 2 * 2 ^ 21 + a2 * 2 ^ 5 + 25 in
+          let w3 = 0xF2800000 + 3 * 2 ^ 21 + a3 * 2 ^ 5 + 25 in
+          let loaded_sizes = found.meets.rest.rest.rest.first.0 in
+          let W = (begin.picks_sizes (begin.default_of stack)).words in
+          let asks_first : HasWords host.image sizes_at
+                [ 0xD10203FF, 0xD2800060, 0x910003E1 ] =
+            moved_words (omega only)
+              (words_at [] [ 0xD10203FF, 0xD2800060, 0x910003E1 ] (drop 3 W)
+                linking.has_code loaded_sizes refl (all_fit _ refl)
+                (inl refl, inr (omega only), (inl refl, inr (omega only), tt))) in
+          let limit_code : HasWords host.image (sizes_at + 16) limit_words =
+            words_at (take 4 W) limit_words (drop 9 W)
+              linking.has_code loaded_sizes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inr (omega only), tt)) in
+          let count_code : HasWords host.image (sizes_at + 40) count_words =
+            words_at (take 10 W) count_words (drop 17 W)
+              linking.has_code loaded_sizes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), tt)) in
+          let choose_code : HasWords host.image (sizes_at + 68) choose_words =
+            words_at (take 17 W) choose_words (drop 20 W)
+              linking.has_code loaded_sizes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), tt)) in
+          let constant_code : HasWords host.image (sizes_at + 80) [ w0, w1, w2, w3 ] =
+            words_at (take 20 W) [ w0, w1, w2, w3 ] (drop 24 W)
+              linking.has_code loaded_sizes refl
+              (all_fit [ w0, w1, w2, w3 ] (grind_qf only (is_a3)))
+              (inl refl, inl (omega only), (inl refl, inl (omega only), tt)) in
+          let cap_code : HasWords host.image (sizes_at + 96) cap_words =
+            words_at (take 24 W) cap_words (drop 33 W)
+              linking.has_code loaded_sizes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), tt)) in
+          let low : sizes_at + 4096 < 2 ^ 47 =
+            omega only (loaded_sizes.is_inside, linking.is_low) in
+          let moved : moves sizes_at sp (sp - 128) ≡ true =
+            (moves_make_room base sizes_at page_at setting_at stack_at sp
+              (omega only (places))).3 in
+          let square : sp % 16 ≡ 0 = loaded.has_stack.1 in
+          picks_sizes quiet moves abi host AtMain
+            {base = sizes_at} {sp0 = sp} {limits = process.address_of limits_symbol}
+            {counts = process.address_of count_symbol} {d = d} {a0 = a0} {a1 = a1} {a2 = a2}
+            {a3 = a3} {w0 = w0} {w1 = w1} {w2 = w2} {w3 = w3}
+            {x19 = process.registers.x 1 - 8} {x20 = process.registers.x 2}
+            {x21 = list_bytes process.arguments process.environment}
+            {x22 = copy_bytes process.arguments process.environment}
+            {ram = process.bytes}
+            {readable = host.is_loaded} {writable = host.is_loaded_writable}
+            {now = next} {registers = after.registers}
+            asks_first linking.limits limit_code linking.counts count_code choose_code
+            (omega only, omega only, omega only, is_a3) constant_code
+            (is_number 25 a0 0 (omega only), is_part 25 a1 1 (omega only),
+              is_part 25 a2 2 (omega only), is_part 25 a3 3 (omega only (is_a3)))
+            cap_code (omega only, d_small) image_is_loaded
+            (within_loaded next.mapped host.is_loaded_writable (λ _ may. may))
+            (loaded_sizes.is_aligned, low)
+            (square, omega only (places), grind_qf only (places, user_end))
+            (λ address inside.
+              let on : in_range process.stack address ≡ true =
+                grind_qf only (inside, places) in
+              (stack_holds address on,
+                ap (λ (f : ℕ → Bool). f address) counts_writable
+                ∙ ap (λ (b : Bool). writable_memory address || b) on
+                ∙ grind_qf only,
+                stack_has_no_image address on))
+            moved
+            (λ before there same_sp first.
+              ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  k.service_at before) is_carried
+              ∙ is_started.serves_limits before there (rw same_sp may_start.2)
+              ∙ ap (λ (at : ℕ). some (reads_size memory_size at)) first)
+            (λ before there same_sp.
+              ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  k.service_at before) is_carried
+              ∙ is_started.serves_count before there (rw same_sp may_start.3))
+            (λ before after result service which served resumed.
+              let came = sizes_came_back before after result service which served resumed in
+              (came.to_caller, came.keeps_stack, came.keeps))
+            knows
+            λ last there later limit status pages same_mapped seen outside knows_now.
+              settles last there later (main_size status limit pages)
+                (thread_size d status limit pages) seen
+                (λ address is. outside address is)
+                (lower_most (lower (limit_of status limit) (memory_of pages)) (2 ^ 40),
+                  lower_most
+                    (cond (leb (limit_of status limit) (memory_of pages)) (limit_of status limit) d)
+                    (2 ^ 40))
+                (record {
+                  at = knows_now.at ∙ omega only (found.meets.rest.rest.rest.first.1);
+                  has_sp = knows_now.has_sp;
+                  has = (knows_now.has.1.1.0,
+                    (knows_now.has.1.1.1.0,
+                      (knows_now.has.1.1.1.1.0,
+                        (knows_now.has.1.1.1.1.1.0,
+                          (knows_now.has.1.0, (knows_now.has.0, tt))))));
+                  has_ram = knows_now.has_ram;
+                })
+
+      after_takes : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers)
+          → view host next ≡ after.bytes
+          → Knows (base + 160) process.registers.sp
+              [ (13, process.registers.x 2), (3, process.registers.x 1 - 8),
+                (19, process.registers.x 1 - 8), (20, process.registers.x 2) ]
+              process.bytes after
+          → Early host AtMain next after.registers
+      unfolding replicate
+      after_takes next after seen knows =
+          let sp = process.registers.sp in
+          let list = process.registers.x 1 in
+          let variables = process.registers.x 2 in
+          let arguments = process.arguments in
+          let environment = process.environment in
+          let loaded_keeps = found.meets.rest.rest.first.0 in
+          let inside_keeps = loaded_keeps.is_inside in
+          let keeps_low : keeps_at + 4096 < 2 ^ 47 =
+            omega only (inside_keeps, linking.is_low) in
+          let measured_words : HasWords host.image keeps_at
+                [ 0xAA0303F3, 0xAA0C03F5, 0xAA0603F6, 0xAA0D03F4 ] =
+            moved_words (omega only)
+              (words_at [] [ 0xAA0303F3, 0xAA0C03F5, 0xAA0603F6, 0xAA0D03F4 ] []
+                linking.has_code loaded_keeps refl (all_fit _ refl) tt) in
+          running quiet moves abi host AtMain
+            {readable = host.is_loaded} {writable = λ _. false}
+            {Then = Knows (keeps_at + 16) after.registers.sp
+              [ (20, variables), (22, copy_bytes arguments environment),
+                (21, list_bytes arguments environment), (19, list - 8), (3, list - 8),
+                (12, list_bytes arguments environment), (6, copy_bytes arguments environment),
+                (13, variables) ]
+              process.bytes}
+            {now = next} {cpu = after}
+            (within_loaded next.mapped (λ _. false) (λ _ never. absurd (false≢true never)))
+            seen
+            (measures_strings host.image host.is_loaded
+              (λ address n is.
+                omega only ((image_is_there address n is).0, are_bytes address))
+              (λ address n is. image_is_loaded address (rw is refl))
+              (record {
+                image = linked;
+                base = base;
+                offset = found.offset;
+                has_label = found.has_label;
+              })
+              linking.has_code (in_range process.stack) process.bytes
+              (λ address is. stack_holds address is)
+              arguments environment (list - 8) variables
+              (subst (HasList (in_range process.stack) process.bytes arguments) {x = list}
+                (omega only (places)) argument_list)
+              (subst (HasList (in_range process.stack) process.bytes environment)
+                {x = variables} (sym variables_are) variable_list)
+              (grind_qf only (places, user_end),
+                subst⁻¹ (λ (at : ℕ). 8 ≤ at) variables_are (omega only (places)),
+                subst⁻¹ (λ (at : ℕ). at < 2 ^ 47) variables_are
+                  (grind_qf only (places, user_end)))
+              copy_is_small
+              {now = after}
+              found.meets.rest.first are_bytes
+              (λ address n is. (image_is_there address n is).0)
+              (knows.at ∙ sym found.meets.first.1) knows.has_ram knows.has.1.0 knows.has.0
+              λ last at_end same_ram same_sp values.
+                keeps_measures (Knows (keeps_at + 16) after.registers.sp
+                    [ (20, variables), (22, copy_bytes arguments environment),
+                      (21, list_bytes arguments environment), (19, list - 8), (3, list - 8),
+                      (12, list_bytes arguments environment),
+                      (6, copy_bytes arguments environment), (13, variables) ]
+                    process.bytes)
+                  keeps_at after.registers.sp loaded_keeps.is_aligned keeps_low measured_words
+                  {now = last}
+                  (record {
+                    at = at_end ∙ omega only;
+                    has_sp = same_sp;
+                    has = (values.3, (values.1, (values.0, (values.2 ∙ variables_are, tt))));
+                    has_ram = same_ram;
+                  })
+                  λ done there. arrives there)
+            λ last there later pages same_view.
+              sizes later last
+                (record {
+                  at = there.at ∙ omega only (found.meets.rest.rest.first.1);
+                  has_sp = there.has_sp ∙ knows.has_sp;
+                  has = (there.has.1.1.1.0,
+                    (there.has.0, (there.has.1.1.0, (there.has.1.0, tt))));
+                  has_ram = same_view ∙ there.has_ram;
+                })
+
+      -- The start gets to `main`, or ends the process.
+      pub starts_main :
+          (now : Process (processor_of (starting_chip moves quiet) abi))
+          → view host now ≡ process.bytes
+          → Early host AtMain now process.registers
+      unfolding replicate
+      starts_main now sees =
+          let sp = process.registers.sp in
+          let list = process.registers.x 1 in
+          let variables = process.registers.x 2 in
+          let arguments_are = loaded.has_arguments in
+          let stack_is = loaded.has_stack in
+          let low : (list < 2 ^ 47) × (variables < 2 ^ 47) × (8 ≤ list) =
+            grind_qf only (arguments_are, stack_is, user_end) in
+          let loaded_takes = found.meets.first.0 in
+          let W = begin.takes.words in
+          let opening : HasWords host.image base
+                [ 0xD1002033, 0xAA0203F4, 0xD28001A0, 0xD2800021 ] =
+            moved_words (omega only)
+              (words_at [] [ 0xD1002033, 0xAA0203F4, 0xD28001A0, 0xD2800021 ] (drop 4 W)
+                linking.has_code loaded_takes refl (all_fit _ refl)
+                (inl refl, inr (omega only), (inl refl, inr (omega only),
+                  (inl refl, inr (omega only), tt)))) in
+          let looks_back : HasWords host.image (base + 20) [ 0x91000408, 0xB5000408 ] =
+            words_at (take 5 W) [ 0x91000408, 0xB5000408 ] (drop 7 W)
+              linking.has_code loaded_takes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inr (omega only),
+                (inl refl, inr (omega only), tt))) in
+          let leaves_takes : HasWords host.image (base + 152) [ 0xAA1303E3, 0xAA1403ED ] =
+            words_at (take 38 W) [ 0xAA1303E3, 0xAA1403ED ] (drop 40 W)
+              linking.has_code loaded_takes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only),
+                (inl refl, inl (omega only), tt))) in
+          let within : Within host now.mapped
+                (plain host.is_loaded host.is_loaded_writable) =
+            within_loaded now.mapped host.is_loaded_writable (λ _ may. may) in
+          let base_low : base + 4096 < 2 ^ 47 =
+            omega only (loaded_takes.is_inside, linking.is_low) in
+          takes quiet moves abi host AtMain
+            {base = base} {sp = sp} {list = list} {variables = variables}
+            {ignores = process.address_of ignore_symbol} {ram = process.bytes}
+            {readable = host.is_loaded} {writable = host.is_loaded_writable}
+            {now = now} {registers = process.registers}
+            opening linking.ignores looks_back leaves_takes image_is_loaded within
+            (loaded_start.is_aligned, base_low, low.2)
+            (λ before there same_sp first second.
+              ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  k.service_at before) is_carried
+              ∙ is_started.serves_ignores before there (rw same_sp may_start.0)
+                  (omega only first) second)
+            (λ before after result there resumed.
+              is_started.ignored_back before after result there
+                (subst
+                  (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                    k.Resumes before result after)
+                  is_carried resumed))
+            (record {
+              at = enters;
+              has_sp = refl;
+              has = (omega only low, (omega only low, tt));
+              has_ram = sees;
+            })
+            (λ next after same_mapped seen knows. after_takes next after seen knows)
+            λ next after same_mapped seen knows.
+              let at = base + 28 in
+              let words : HasWords host.image at signal_words =
+                words_at (take 7 W) signal_words (drop 36 W)
+                  linking.has_code loaded_takes refl (all_fit _ refl)
+                  (inl refl, inl (omega only), (inl refl, inr (omega only),
+                    (inl refl, inr (omega only), tt))) in
+              let calls : IsNear host.image process.bytes (at + 116)
+                    (process.address_of (symbol_of writes_file)) =
+                let moved_on : base + 144 ≡ at + 116 = omega only in
+                subst (λ (there : ℕ). IsNear host.image process.bytes there
+                    (process.address_of (symbol_of writes_file)))
+                  moved_on linking.writes_signal in
+              let jumps : IsJump host.image (at + 120)
+                    (linked.address (Symbol.Runtime Runtimes.Overflow)) =
+                let moved_on : base + 148 ≡ at + 120 = omega only in
+                subst (λ (there : ℕ). IsJump host.image there
+                    (linked.address (Symbol.Runtime Runtimes.Overflow)))
+                  moved_on linking.jumps_signal in
+              refusal next after
+                (signal_refusal words jumps linking.has_trap calls
+                  (omega only (loaded_start.is_aligned))
+                  (omega only (loaded_takes.is_inside, linking.is_low)))
+                (inl refl)
+                (moves_make_room base sizes_at page_at setting_at stack_at sp
+                  (omega only (loaded.has_stack.3))).0
+                seen
+                (record {
+                  at = knows.at;
+                  has_sp = knows.has_sp;
+                  has = tt;
+                  has_ram = knows.has_ram;
+                })
+
+      -- From `main`'s return to `exit`, whose status is the low byte of what `main` left.
+      pub finishes : (readable writable : (address : ℕ) → Bool) (now : Cpu Registers)
+          → ((address : ℕ) → is_some (host.image.bytes address) ≡ true → readable address ≡ true)
+          → now.registers.pc ≡ ends_at
+          → MayCall quiet may_call now.registers.sp
+          → may_call leave_symbol now.registers.sp ≡ true
+          → HasWords host.image ends_at [ 0x92401C00 ]
+          → IsNear host.image now.bytes (ends_at + 4) (process.address_of leave_symbol)
+          → (ends_at % 4 ≡ 0) × (ends_at + 4096 < 2 ^ 47)
+          → Runs arm64_chip host.image (plain readable writable)
+              (λ last.
+                (last.bytes ≡ now.bytes)
+                × (kernel.service_at last.registers
+                    ≡ some (ends_process (exited (now.registers.x 0 % 2 ^ 64 % 2 ^ 8)))))
+              now
+      finishes readable writable now reads at_end good leaves words near aligned =
+          ends_with kernel.service_at ends_at now.registers.sp aligned.0 aligned.1
+            {result = now.registers.x 0 % 2 ^ 64} words
+            reads
+            near
+            (λ registers there same_sp status.
+              is_started.serves_leave registers there (rw same_sp leaves)
+              ∙ ap (λ (n : ℕ). some (ends_process (exited n))) (omega only status))
+            (record {
+              at = at_end;
+              has_sp = refl;
+              has = (refl, tt);
+              has_ram = refl;
+            })

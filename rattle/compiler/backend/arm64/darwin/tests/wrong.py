@@ -70,7 +70,7 @@ wrong = {
     "start code with half the tables": (LX, "all_tables = 0xD2A20011", "all_tables = 0xD2A10011", "takes_all"),
     "start code that skips a word of the settings": (LX + " " + LT, "0xF8008211", "0xF8010211", "stores_size"),
     "settings a little too far below": (LT, "start + 44 < settings", "start < settings", "lands"),
-    "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 ≤", "process.stack.start + 2 ^ 24 ≤", "is_loaded"),
+    "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 + kept_below_sp ≤", "process.stack.start + 2 ^ 24 + kept_below_sp ≤", "is_loaded"),
     "a relocation of the wrong word": (LM, "offset = 16; field", "offset = 12; field", "filled_in"),
     "a stack without its return address": (LX, "0xF8000090", "0xD503201F", "calls"),
     "a return address a word early": (LX, "0x100000F0", "0x100000D0", "calls"),

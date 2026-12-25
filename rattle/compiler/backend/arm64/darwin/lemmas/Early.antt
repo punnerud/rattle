@@ -28,16 +28,16 @@ from RattleThreads.Kernel use
     found_in, kernel_writes, maps, reads_size, remaps, sets_up, starts_thread, transfers, unmaps,
     waits, wakes, whole_pages, yields
 from RattleThreads.Machine use
-    Host, KernelStep, Label, MayBeAlone, Phase, Process, ProcessStep, Task, UserStep, absent,
-    acts, advancing, answered, begins, by_kernel, by_user, code_bytes, copying, entered, enters,
-    executing, flushes, flushes_early, in_kernel, leaves, other_step, ready, resumes, retires,
-    with_action, with_bytes, with_task, working,
-    abandons, clobbers, clobbers_early, copies, ends, gathers, grants_pages, grants_stack,
-    grants_thread, has_advised, has_closed, has_copied, has_discarded, has_set_up, has_told,
-    has_yielded, keeps_pages, moves_pages, refuses_closing, refuses_move, refuses_pages,
-    refuses_stack, refuses_thread, removes_pages, replies, reserves_pages, retries, sends, set_up,
-    settles, skips_sleep, sleeps, starts_closing, starts_discard, stops_sleeping, takes_advice,
-    tells_size, uses_stack, wakes_some, withdraws
+    Host, KernelStep, Label, MayBeAlone, Phase, Process, ProcessStep, Task, UserStep, abandoned,
+    abandons, absent, acts, advancing, answered, asking, begins, by_kernel, by_user, clobbers,
+    clobbers_early, code_bytes, copies, copying, ends, entered, enters, executing, flushes,
+    flushes_early, gathers, grants_pages, grants_stack, grants_thread, has_advised, has_closed,
+    has_copied, has_discarded, has_set_up, has_told, has_yielded, holding, in_kernel, keeps_pages,
+    leaves, moves_pages, other_step, ready, refuses_closing, refuses_move, refuses_pages,
+    refuses_stack, refuses_thread, removes_pages, replies, reserves_pages, resumes, retires,
+    retries, sends, set_up, settles, skips_sleep, sleeps, starts_closing, starts_discard,
+    stops_sleeping, takes_advice, tells_size, uses_stack, wakes_some, with_action, with_bytes,
+    with_task, withdrawn, withdraws, working
 from RattleThreads.Proofs.Solo.Buffer use
     buffered_after, covers, covers_leak, is_not_empty, not_main, others_after, seen_after,
     through_leak, through_new
@@ -56,6 +56,7 @@ IsReturning (closes _) = Unit
 IsReturning (reads_size _ _) = Unit
 IsReturning (sets_up _) = Unit
 IsReturning yields = Unit
+IsReturning (transfers _) = Unit  -- as `write` does, which may end without an answer
 IsReturning _ = ⊥
 
 -- How far the kernel gets with one of them.
@@ -64,6 +65,10 @@ IsReachable entered = Unit
 IsReachable working = Unit
 IsReachable (copying _ _) = Unit
 IsReachable (answered _) = Unit
+IsReachable (holding _) = Unit
+IsReachable (asking _) = Unit
+IsReachable abandoned = Unit
+IsReachable withdrawn = Unit
 IsReachable _ = ⊥
 
 abbrev is_absent : {processor : Processor} → Task processor → Bool
@@ -173,17 +178,19 @@ mod _ {processor : Processor} (host : Host processor) where
             → Keeps now.mapped next after.bytes
             → Early Arrived next after.registers)
         → Early Arrived now registers
-    -- What the kernel writes of its own accord has to be the program's to write.
+    -- What the kernel writes of its own accord has to be the program's to write. What the thread then sees is bytes,
+    -- the pages that the kernel granted among them.
     asks : {now : Process processor} {registers : processor.Registers} (service : Service)
         → host.kernel.service_at registers ≡ some service
-        → IsReturning service
+        → IsReturning (found_in (view now) service)
         → ((address : ℕ)
-            → kernel_writes service address ≡ true
+            → kernel_writes (found_in (view now) service) address ≡ true
             → Writable now.mapped address ≡ true)
         → ((result : ℤ) (later : Process processor)
-            → Served registers service entered now result later
+            → Served registers (found_in (view now) service) entered now result later
             → (after : processor.Registers)
             → host.kernel.Resumes registers result after
+            → ((address : ℕ) → view later address < 256)
             → Early Arrived later after)
         → Early Arrived now registers
 
@@ -203,6 +210,7 @@ mod _ {processor : Processor} (host : Host processor) where
   Outcome (answering registers service now) =
       (result : ℤ) × (later : Process processor) × Served registers service entered now result later
       × (after : processor.Registers) × host.kernel.Resumes registers result after
+      × ((address : ℕ) → view later address < 256)
 
   -- What is true of the program, not of where it is.
   pub record MayStart : Type 0 where
@@ -232,8 +240,8 @@ mod _ {processor : Processor} (host : Host processor) where
         above (stepping now rights registers) λ way.
           bound_of (next way.0 way.1 way.2 way.3)
     bound_of {now} {registers} (asks service _ _ _ next) = above entering
-        λ _. above (answering registers service now) λ way.
-          bound_of (next way.0 way.1 way.2 way.3 way.4)
+        λ _. above (answering registers (found_in (view now) service) now) λ way.
+          bound_of (next way.0 way.1 way.2 way.3 way.4 way.5)
 
     -- From the thread's registers, between two instructions.
     pub record IsReadyTo (bound : Bound Outcome) (now : Process processor)
@@ -272,6 +280,7 @@ mod _ {processor : Processor} (host : Host processor) where
         → Served registers service phase now result later
         → (after : processor.Registers)
         → host.kernel.Resumes registers result after
+        → ((address : ℕ) → view later address < 256)
         → (rest : Rest later after) × IsUnder Outcome (bound_of rest) bound
 
     abbrev pub IsAsking :
@@ -582,9 +591,11 @@ mod _ {processor : Processor} (host : Host processor) where
                     now.is_set_up least_bound (inr (refl, refl)))))
           by_rest (asks own is_own returns may_write next) is_bound =
               let same : own ≡ service = some-injective _ _ (sym is_own ∙ is_service) in
-              let smaller = above (answering registers own it.origin) λ way.
-                bound_of (next way.0 way.1 way.2 way.3 way.4) in
-              let kernel = with_task now 0 (in_kernel registers own entered) in
+              -- What a transfer asks for is as memory says, which hasn't changed since.
+              let found : Service = found_in (view it.origin) own in
+              let smaller = above (answering registers found it.origin) λ way.
+                bound_of (next way.0 way.1 way.2 way.3 way.4 way.5) in
+              let kernel = with_task now 0 (in_kernel registers found entered) in
               let keeps : Keeps it.origin.mapped kernel (view it.origin) = record {
                 same_mapped = sym it.same_mapped;
                 sees = sym it.same_view;
@@ -592,18 +603,19 @@ mod _ {processor : Processor} (host : Host processor) where
                     ap (λ (pages : ℕ → Bool). Writable pages address) it.same_mapped
                     ∙ holds.stores_fit address is_in;
               } in
-              let serves : IsServed smaller registers own entered kernel =
-                λ result later path after resumed.
+              let serves : IsServed smaller registers found entered kernel =
+                λ result later path after resumed bytes.
                   let whole = drains keeps path in
-                  (next result later whole after resumed,
-                    ((result, later, whole, after, resumed), inl refl)) in
-              let asking : IsAsking smaller registers own entered kernel =
+                  (next result later whole after resumed bytes,
+                    ((result, later, whole, after, resumed, bytes), inl refl)) in
+              let asking : IsAsking smaller registers found entered kernel =
                 inl (returns, tt,
                   λ address is_written.
                     sym (ap (λ (pages : ℕ → Bool). Writable pages address) it.same_mapped)
                     ∙ may_write address is_written,
                   serves) in
-              let unchanged : found_in (view now) own ≡ own = found_is own returns (view now) in
+              let unchanged : found_in (view now) own ≡ found =
+                ap (λ (bytes : ℕ → ℕ). found_in bytes own) (sym it.same_view) in
               inr (subst
                 (λ (it : Service).
                   GoesOn bound (advancing 0)
@@ -615,13 +627,13 @@ mod _ {processor : Processor} (host : Host processor) where
                       (with_task now 0 (in_kernel registers it entered)))
                   (sym unchanged)
                   (is_closer smaller (subst (IsUnder Outcome smaller) is_bound (tt, inl refl))
-                    (turns (in_kernel registers own entered) now.stable now.is_set_up smaller
+                    (turns (in_kernel registers found entered) now.stable now.is_set_up smaller
                       asking))))
       on_user_step (resumes {before} {after = registers} {service} {result} is_resumed) _ it =
           elim it [
             | inl (_, _, _, serves) ↦
                 let (rest, under) =
-                  serves result now served registers is_resumed in
+                  serves result now served registers is_resumed holds.has_code.0 in
                 inr (is_closer (bound_of rest) under
                   (turns (ready registers) now.stable now.is_set_up (bound_of rest) (record {
                     origin = now;
@@ -793,25 +805,27 @@ mod _ {processor : Processor} (host : Host processor) where
             is_doing = inl (tt, tt, λ _ never. absurd (cc only never), moved step serves);
           })
 
-      copied : {registers : processor.Registers} {service : Service} {wanted : ℕ → ℕ} {result : ℤ}
+      -- A store while the service is at work: the kernel's copy of an answer, or a use of room that was lent.
+      stored_at : {registers : processor.Registers} {service : Service} {phase : Phase}
           (piece : Store)
           → (can : CanAct now.memory 0 (stores piece))
-          → (within : IsWithin piece.patch (kernel_writes service))
+          → KernelStep host now 0 registers service phase phase (with_action now 0 (stores piece))
+          → ((address : ℕ)
+              → is_some (piece.patch address) ≡ true → kernel_writes service address ≡ true)
           → IsReturning service
+          → IsReachable phase
           → ((address : ℕ)
               → kernel_writes service address ≡ true
               → Writable now.mapped address ≡ true)
-          → IsServed bound registers service (copying wanted result) now
+          → IsServed bound registers service phase now
           → GoesOn bound other_step (with_task (with_action now 0 (stores piece)) 0
-              (in_kernel registers service (copying wanted result)))
-      copied {registers} {service} {wanted} {result} piece can within returns may_write serves =
-          let step : KernelStep host now 0 registers service (copying wanted result)
-              (copying wanted result) (with_action now 0 (stores piece)) =
-            copies piece can within in
+              (in_kernel registers service phase))
+      stored_at {registers} {service} {phase} piece can step written returns reachable may_write
+            serves =
           is_as_far refl (
-            after_action_of (stores piece) (in_kernel registers service (copying wanted result))
-              bound can (λ address is_written. may_write address (within address is_written))
-              (inl (returns, tt, may_write, moved step serves)))
+            after_action_of (stores piece) (in_kernel registers service phase)
+              bound can (λ address is_written. may_write address (written address is_written))
+              (inl (returns, reachable, may_write, moved step serves)))
 
       on_kernel_step :
           {registers : processor.Registers} {service : Service} {phase next : Phase}
@@ -851,7 +865,7 @@ mod _ {processor : Processor} (host : Host processor) where
           quiet _ (has_told is_answer) refl (refl, refl) (refl, refl) returns tt may_write serves
       on_kernel_step (has_told _) (inr (same, _)) = absurd (cc only same)
       on_kernel_step (copies piece can within) (inl (returns, _, may_write, serves)) =
-          copied piece can within returns may_write serves
+          stored_at piece can (copies piece can within) within returns tt may_write serves
       on_kernel_step (copies _ _ _) (inr (_, at)) = absurd (cc only at)
       on_kernel_step (has_copied same) (inl (returns, _, may_write, serves)) =
           quiet _ (has_copied same) refl (refl, refl) (refl, refl) returns tt may_write serves
@@ -884,15 +898,35 @@ mod _ {processor : Processor} (host : Host processor) where
       on_kernel_step (stops_sleeping _) it = unasked it (λ _ never. never) (λ _ at. cc only at)
       on_kernel_step (wakes_some _ _ _ _ _) it =
           unasked it (λ never _. never) (λ same _. cc only same)
-      on_kernel_step gathers it = unasked it (λ never _. never) (λ same _. cc only same)
-      on_kernel_step (uses_stack _ _ _) it = unasked it (λ never _. never) (λ same _. cc only same)
-      on_kernel_step sends it = unasked it (λ never _. never) (λ same _. cc only same)
-      on_kernel_step (replies _ _ _ _ _ _ _ _ _) it =
-          unasked it (λ never _. never) (λ same _. cc only same)
-      on_kernel_step abandons it = unasked it (λ _ never. never) (λ _ at. cc only at)
-      on_kernel_step (clobbers _ _ _) it = unasked it (λ _ never. never) (λ _ at. cc only at)
-      on_kernel_step withdraws it = unasked it (λ _ never. never) (λ _ at. cc only at)
-      on_kernel_step (clobbers_early _ _ _) it = unasked it (λ _ never. never) (λ _ at. cc only at)
+      -- A transfer's own steps.
+      on_kernel_step gathers (inl (returns, _, may_write, serves)) =
+          quiet _ gathers refl (refl, refl) (refl, refl) returns tt may_write serves
+      on_kernel_step gathers (inr (same, _)) = absurd (cc only same)
+      on_kernel_step (uses_stack piece can within) (inl (returns, _, may_write, serves)) =
+          stored_at piece can (uses_stack piece can within)
+            (λ address is_written. grind_qf only (within address is_written)) returns tt may_write
+            serves
+      on_kernel_step (uses_stack _ _ _) (inr (same, _)) = absurd (cc only same)
+      on_kernel_step sends (inl (returns, _, may_write, serves)) =
+          quiet _ sends refl (refl, refl) (refl, refl) returns tt may_write serves
+      on_kernel_step sends (inr (same, _)) = absurd (cc only same)
+      on_kernel_step (replies row received result event a b c d e)
+            (inl (returns, _, may_write, serves)) =
+          quiet _ (replies row received result event a b c d e) refl (refl, refl) (refl, refl)
+            returns tt may_write serves
+      on_kernel_step (replies _ _ _ _ _ _ _ _ _) (inr (same, _)) = absurd (cc only same)
+      on_kernel_step abandons (inl (returns, _, may_write, serves)) =
+          quiet _ abandons refl (refl, refl) (refl, refl) returns tt may_write serves
+      on_kernel_step abandons (inr (_, at)) = absurd (cc only at)
+      on_kernel_step (clobbers piece can within) (inl (returns, _, may_write, serves)) =
+          stored_at piece can (clobbers piece can within) within returns tt may_write serves
+      on_kernel_step (clobbers _ _ _) (inr (_, at)) = absurd (cc only at)
+      on_kernel_step withdraws (inl (returns, _, may_write, serves)) =
+          quiet _ withdraws refl (refl, refl) (refl, refl) returns tt may_write serves
+      on_kernel_step withdraws (inr (_, at)) = absurd (cc only at)
+      on_kernel_step (clobbers_early piece can within) (inl (returns, _, may_write, serves)) =
+          stored_at piece can (clobbers_early piece can within) within returns tt may_write serves
+      on_kernel_step (clobbers_early _ _ _) (inr (_, at)) = absurd (cc only at)
 
       -- What a task is doing is said of the view and the pages alone, but for the kernel's part, which `drains`
       -- covers.

@@ -1,0 +1,154 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The strings that `dyld` leaves, as the lemmas about the start's copying of them take a list.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Dyld use HasStrings, string_at, strings_size
+from Rattle.arm64_darwin.specs.Lemmas.Given use number_is_load
+from Rattle.arm64_darwin.specs.Lemmas.Listed use passes
+from Rattle.arm64_darwin.specs.MachO use number
+from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.runtime_theory.specs.Lemmas.Bounds use with_words
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes, stored_byte
+from Rattle.runtime_theory.specs.Lemmas.Copying use
+    HasList, copy_bytes, list_bytes, list_keeps_source, put_list, put_text, text_bytes, with_copy
+from Rattle.runtime_theory.specs.Lemmas.Environment use HasText
+from native.List use get_or, length
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (source : (address : ℕ) → Bool) (ram : ℕ → ℕ)
+    (are_bytes : (address : ℕ) → ram address < 256) where
+  has_text : (text : List ℕ) (at : ℕ)
+      → at + length text + 1 < 2 ^ 47
+      → ((address : ℕ) → (at ≤ address) × (address < at + length text + 1)
+          → source address ≡ true)
+      → ((i : ℕ) → i ≤ length text → ram (at + i) ≡ get_or text i 0)
+      → ((i : ℕ) → i < length text → (0 < get_or text i 0) × (get_or text i 0 < 256))
+      → HasText source ram at text
+  has_text [] at low may byte _ =
+      (passes source at 1 (omega only low) (λ i few. may (at + i) (omega only few)),
+        number_is_load 1 ram at are_bytes
+        ∙ (let zero_there : ram (at + 0) ≡ 0 = byte 0 (omega only) in
+          let same : ram at ≡ ram (at + 0) = ap ram (omega only) in
+          grind_qf only (zero_there, same)))
+  has_text (code ∷ rest) at low may byte is_text =
+      let first : ram at ≡ code =
+        ap ram {y = at + 0} (omega only) ∙ byte 0 (omega only) in
+      let loaded : load 1 at ram ≡ code =
+        number_is_load 1 ram at are_bytes
+        ∙ (let small : ram at < 256 = are_bytes at in grind_qf only (first, small)) in
+      (passes source at 1 (omega only low) (λ i few. may (at + i) (omega only few)),
+        loaded,
+        (λ is. let positive = (is_text 0 (omega only)).0 in grind_qf only (is, positive)),
+        has_text rest (at + 1) (omega only low)
+          (λ address inside. may address (omega only inside))
+          (λ i few.
+            ap ram {y = at + suc i} (omega only)
+            ∙ byte (suc i) (omega only few))
+          λ i few. is_text (suc i) (omega only few))
+
+  tail_of : (first : List ℕ) (rest : List (List ℕ)) (at start : ℕ)
+      → HasStrings ram at start (first ∷ rest)
+      → HasStrings ram (at + 8) (start + length first + 1) rest
+  tail_of first rest at start it = record {
+    points = λ index few.
+        ap (number 8 ram) {y = at + 8 * suc index} (omega only)
+        ∙ it.points (suc index) (omega only few);
+    ends = ap (number 8 ram) {y = at + 8 * suc (length rest)} (omega only) ∙ it.ends;
+    byte = λ index i few inside. it.byte (suc index) i (omega only few) inside;
+    is_text = λ index i few inside. it.is_text (suc index) i (omega only few) inside;
+  }
+
+  pub has_list : (strings : List (List ℕ)) (list start : ℕ)
+      → HasStrings ram list start strings
+      → (0 < start) × (list + 8 * length strings + 8 < 2 ^ 47)
+        × (start + strings_size strings < 2 ^ 47)
+      → ((address : ℕ) → (list ≤ address) × (address < list + 8 * length strings + 8)
+          → source address ≡ true)
+      → ((address : ℕ) → (start ≤ address) × (address < start + strings_size strings)
+          → source address ≡ true)
+      → HasList source ram strings list
+  has_list [] list start it low may_list _ =
+      (passes source list 8 (omega only low) (λ i few. may_list (list + i) (omega only few)),
+        number_is_load 8 ram list are_bytes
+        ∙ ap (number 8 ram) {y = list + 8 * 0} (omega only)
+        ∙ it.ends)
+  has_list (first ∷ rest) list start it low may_list may_text =
+      let points : load 8 list ram ≡ start =
+        number_is_load 8 ram list are_bytes
+        ∙ ap (number 8 ram) {y = list + 8 * 0} (omega only)
+        ∙ it.points 0 (omega only) in
+      let text : HasText source ram start first =
+        has_text first start (omega only low)
+          (λ address inside. may_text address (omega only inside))
+          (λ i few. it.byte 0 i (omega only) few)
+          λ i few. it.is_text 0 i (omega only) few in
+      (passes source list 8 (omega only low) (λ i few. may_list (list + i) (omega only few)),
+        (λ is. omega only (sym points ∙ is, low)),
+        subst (λ (at : ℕ). HasText source ram at first) (sym points) text,
+        has_list rest (list + 8) (start + length first + 1) (tail_of first rest list start it)
+          (omega only low)
+          (λ address inside. may_list address (omega only inside))
+          λ address inside. may_text address (omega only inside))
+
+-- What is written is bytes.
+pub stored_are : (count at word : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (stored count at word bytes)
+stored_are count at word bytes are_bytes =
+    λ address. omega only (are_bytes address, stored_byte count at word bytes address)
+
+text_are : (text : List ℕ) (row : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (put_text true text row bytes)
+text_are [] row bytes are_bytes = stored_are 1 row 0 bytes are_bytes
+text_are (code ∷ rest) row bytes are_bytes =
+    text_are rest (row + 1) (stored 1 row code bytes) (stored_are 1 row code bytes are_bytes)
+
+list_are : (texts : List (List ℕ)) (slot row : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (put_list true texts slot row bytes)
+list_are [] _ _ _ are_bytes = are_bytes
+list_are (text ∷ rest) slot row bytes are_bytes =
+    list_are rest (slot + 8) (row + length text + 1)
+      (put_text true text row (stored 8 slot row bytes))
+      (text_are text row (stored 8 slot row bytes) (stored_are 8 slot row bytes are_bytes))
+
+pub copy_are : (arguments variables : List (List ℕ)) (new : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (with_copy arguments variables new bytes)
+copy_are arguments variables new bytes are_bytes =
+    let row = new + list_bytes arguments variables in
+    list_are variables (new + 8 * length arguments + 8) (row + text_bytes arguments)
+      (put_list true arguments new row bytes) (list_are arguments new row bytes are_bytes)
+
+-- The copy writes only the block that it goes to.
+pub copy_keeps : (source : ℕ → Bool) (old bytes : ℕ → ℕ) (arguments variables : List (List ℕ))
+    (new : ℕ)
+    → ((address : ℕ) → source address ≡ true
+      → (address < new) ⊎ (new + copy_bytes arguments variables ≤ address))
+    → ((address : ℕ) → source address ≡ true → bytes address ≡ old address)
+    → (address : ℕ) → source address ≡ true
+    → with_copy arguments variables new bytes address ≡ old address
+copy_keeps source old bytes arguments variables new apart agrees =
+    let row = new + list_bytes arguments variables in
+    let high = new + copy_bytes arguments variables in
+    let first = list_keeps_source source old true new high (λ _. apart) arguments new row bytes
+          (omega only) (omega only) agrees in
+    list_keeps_source source old true new high (λ _. apart) variables
+      (new + 8 * length arguments + 8) (row + text_bytes arguments)
+      (put_list true arguments new row bytes) (omega only) (omega only) first
+
+pub words_beside : (words : List ℕ) (at : ℕ) (bytes : ℕ → ℕ) (address : ℕ)
+    → (address < at) ⊎ (at + 8 * length words ≤ address)
+    → with_words words at bytes address ≡ bytes address
+words_beside [] _ _ _ _ = refl
+words_beside (first ∷ rest) at bytes address outside =
+    words_beside rest (at + 8) (stored 8 at first bytes) address (omega only outside)
+    ∙ (stored_writes 8 at first bytes).keeps address (omega only outside)
+
+pub words_are : (words : List ℕ) (at : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (with_words words at bytes)
+words_are [] _ _ are_bytes = are_bytes
+words_are (first ∷ rest) at bytes are_bytes =
+    words_are rest (at + 8) (stored 8 at first bytes) (stored_are 8 at first bytes are_bytes)

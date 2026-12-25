@@ -1,0 +1,925 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start's refusals: `runtime/specs/Begin.antt`'s `gives_up`. The message goes on the stack, one `write` of it to
+-- file 2 is asked for, and whatever `write` answers, the next word is the trap. `Refuses` says just that and no more:
+-- it has no constructor for arriving, none for any other call, and after the call only the trap.
+--
+-- What that says of the exit: a start that refuses ends in the trap, not in `exit`, so it has no status. `write` is
+-- asked for once and may never come back; if it does, the next word branches to the runtime's `brk`, and there the
+-- kernel ends the process as `IsDarwin.overflows` says it does at that word. Nothing says the message was written, in
+-- part or at all, nor what the process that started this one is told.
+
+use Arm64.Execute
+use Arm64.RicherRuns
+use Rattle.assembler.specs.Lemmas.Running
+use Rattle.arm64_darwin.specs.Lemmas.Asking
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+use Rattle.arm64_darwin.specs.Lemmas.Library
+use Rattle.runtime.specs.Begin as begin
+use Rattle.runtime.specs.Begin as begin
+use Rattle.runtime.specs.Begin as begin
+use RattleDarwin.Write
+from Arm64.Richer use Transfer as Moving, ahead, decode_richer, moves, sum_constant_at
+from Arm64.Decode use Instr, branch, decode, decode_more, movk, movz, richer
+from Arm64.Execute use execute
+from Arm64.State use Registers
+from Arm64.Execute use signed
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
+from Rattle.arm64_darwin.specs.Lemmas.Early use
+    Early, Keeps, Within, asks, cpu_in, gives_up, runs_one, view
+from Rattle.arm64_darwin.specs.Lemmas.Kickoff use running
+from Rattle.arm64_darwin.specs.Lemmas.Library use without
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear, near_calls
+from Rattle.arm64_darwin.specs.Lemmas.Raising use near_moves, only_step
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.Lemmas.Setting use part_of, stores_stack
+from Rattle.arm64_darwin.specs.Turning use starting_chip
+from Rattle.arm64_theory.specs.Chip use HasWord, MayRunBut, arm64_chip, cpu_of, machine_of
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows, word_of
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, word_at
+from Rattle.arm64_darwin.specs.System use break_word
+from Rattle.assembler.specs.Follows use AllPass, Runs, advances, arrives
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from RattleDarwin.Words use int
+from RattleBehavior.Behavior use overflowed
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleThreads.Kernel use Transfer, ends_process, finds_transfer, kernel_writes
+from RattleThreads.Machine use Host, Process, entered
+from native.Bool use eqb
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What the call of `write` asks of the kernel: the file in X0, and X2 bytes from X1.
+abbrev pub write_row : (x : ℕ → ℕ) → Transfer
+write_row x = record {
+  name = "write";
+  arguments = [ int (x 0), x 2 ];
+  sent = [ Write.reads (x 1) (x 2) ];
+  unshown = 0;
+  filled = [];
+  lent = none;
+}
+
+abbrev pub count : List ℕ → ℕ
+count [] = 0
+count (_ ∷ rest) = suc (count rest)
+
+-- Each of them is eight bytes.
+abbrev pub Small : List ℕ → Type 0
+Small [] = Unit
+Small (first ∷ rest) = (first < 2 ^ 64) × Small rest
+
+-- The text, eight bytes to a place.
+abbrev pub Holds_text : (place : ℕ) (text : List ℕ) (bytes : ℕ → ℕ) → Type 0
+Holds_text _ [] _ = Unit
+Holds_text place (first ∷ rest) bytes =
+    (load 8 place bytes ≡ first) × Holds_text (place + 8) rest bytes
+
+abbrev pub written : (place : ℕ) (text : List ℕ) (ram : ℕ → ℕ) → ℕ → ℕ
+written _ [] ram = ram
+written place (first ∷ rest) ram = written (place + 8) rest (stored 8 place first ram)
+
+pub written_outside : (place : ℕ) (text : List ℕ) (ram : ℕ → ℕ) (address : ℕ)
+    → (address < place) ⊎ (place + 8 * count text ≤ address)
+    → written place text ram address ≡ ram address
+written_outside place [] ram address _ = refl
+written_outside place (first ∷ rest) ram address outside =
+    let more : (address < place + 8) ⊎ (place + 8 + 8 * count rest ≤ address) =
+      elim outside [
+        | inl below ↦ inl (omega only (below))
+        | inr above ↦ inr (omega only (above))
+      ] in
+    written_outside (place + 8) rest (stored 8 place first ram) address more
+    ∙ (stored_writes 8 place first ram).keeps address
+        (elim outside [
+          | inl below ↦ inl (omega only (below))
+          | inr above ↦ inr (omega only (above))
+        ])
+
+pub written_holds : (place : ℕ) (text : List ℕ) (ram : ℕ → ℕ)
+    → Small text
+    → Holds_text place text (written place text ram)
+written_holds place [] ram _ = tt
+written_holds place (first ∷ rest) ram small =
+    let inner : ℕ → ℕ = stored 8 place first ram in
+    let same : load 8 place (written (place + 8) rest inner) ≡ load 8 place inner =
+      load_cong 8 place place inner (written (place + 8) rest inner) λ i below.
+        ap (◌% 256)
+          (written_outside (place + 8) rest inner (place + i) (inl (omega only (below)))) in
+    (same ∙ omega only (load-stored 8 place first ram, small.0),
+      written_holds (place + 8) rest inner small.1)
+
+-- ## What a refusal does
+
+-- `B` from `address` to `destination`: the linker's, as each of `Begin.antt`'s branches to the trap is.
+pub record IsJump (image : Image) (address destination : ℕ) : Type 0 where
+  pub word : ℕ
+  pub imm26 : ℕ
+  pub has_word : HasWord image address word
+  pub means : decode word ≡ some (branch imm26)
+  pub is_aligned : address % 4 ≡ 0
+  pub lands : (address + signed 28 (4 * imm26)) % 2 ^ 64 ≡ destination
+
+mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
+    (abi : Running.Abi (starting_chip moves_sp quiet))
+    (host : Host (processor_of (starting_chip moves_sp quiet) abi)) where
+  -- Instructions, and then either one `write` of the text's `bytes` bytes to file 2 with the trap after it, or
+  -- nothing more. `write` may also never come back.
+  pub data Refuses (text : List ℕ) (bytes : ℕ)
+      : (now : Process (processor_of (starting_chip moves_sp quiet) abi)) → (registers : Registers)
+        → Type 0 where
+    goes : {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
+        (rights : Rights)
+        → Within host now.mapped rights
+        → (starting_chip moves_sp quiet).MayRun host.image rights (cpu_in host now registers)
+        → ((after : Cpu Registers)
+            → (starting_chip moves_sp quiet).Step host.image rights (cpu_in host now registers) after
+            → (next : Process (processor_of (starting_chip moves_sp quiet) abi))
+            → Keeps host now.mapped next after.bytes
+            → Refuses text bytes next after.registers)
+        → Refuses text bytes now registers
+    writes : {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
+        {back trap : ℕ}
+        → IsJump host.image back trap
+        → HasWord host.image trap break_word
+        → host.kernel.service_at registers
+          ≡ some (finds_transfer λ _. some (write_row λ n. registers.x n % 2 ^ 64))
+        → registers.x 0 % 2 ^ 64 ≡ 2
+        → registers.x 2 % 2 ^ 64 ≡ bytes
+        → Holds_text (registers.x 1 % 2 ^ 64) text (view host now)
+        → ((result : ℤ) (after : Registers)
+            → host.kernel.Resumes registers result after
+            → after.pc ≡ back)
+        → Refuses text bytes now registers
+
+  -- Instructions that only read and write, and leave SP alone, then whatever comes after them.
+  pub refusing :
+      {readable writable : (address : ℕ) → Bool}
+      {text : List ℕ} {bytes : ℕ}
+      {Then : Cpu Registers → Type 0}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {cpu : Cpu Registers}
+      → Within host now.mapped (plain readable writable)
+      → view host now ≡ cpu.bytes
+      → Runs arm64_chip host.image (plain readable writable) Then cpu
+      → ((last : Cpu Registers) → Then last
+          → (next : Process (processor_of (starting_chip moves_sp quiet) abi))
+          → next.mapped ≡ now.mapped
+          → view host next ≡ last.bytes
+          → Refuses text bytes next last.registers)
+      → Refuses text bytes now cpu.registers
+  refusing _ same (arrives there) continue = continue _ there _ refl same
+  refusing {readable = readable} {writable = writable} {Then = Then} {now = now} {cpu = cpu} within
+        same (advances may next) continue =
+      let started : arm64_chip.MayRun host.image (plain readable writable)
+            (cpu_in host now cpu.registers) =
+        subst (λ (bytes : ℕ → ℕ). arm64_chip.MayRun host.image (plain readable writable)
+            (record { registers = cpu.registers; bytes = bytes }))
+          (sym same) may in
+      goes (plain readable writable) within (inl (inl started))
+        λ after stepped following keeps.
+          let before : Cpu Registers = cpu_in host now cpu.registers in
+          let went : arm64_chip.Step host.image (plain readable writable) cpu after =
+            subst (λ (bytes : ℕ → ℕ). arm64_chip.Step host.image (plain readable writable)
+                (record { registers = cpu.registers; bytes = bytes }) after)
+              same
+              (runs_code quiet host.image {rights = plain readable writable} {before = before}
+                {after = after} started stepped) in
+          refusing {now = following}
+            (subst (λ (mapped : ℕ → Bool). Within host mapped (plain readable writable))
+              (sym keeps.same_mapped) within)
+            keeps.sees (next after went)
+            λ last there later pages seen.
+              continue last there later (pages ∙ keeps.same_mapped) seen
+
+  -- Whatever the start is to reach, this never does: it is a part of `Early` for every `Arrived`.
+  pub refused :
+      (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
+      {readable writable : (address : ℕ) → Bool}
+      {text : List ℕ} {bytes : ℕ}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
+      → ImageIsRead host.image readable
+      → ((mapped : ℕ → Bool) → Within host mapped (plain readable writable))
+      → ((last : Registers) → HasWord host.image last.pc break_word
+          → host.kernel.service_at last ≡ some (ends_process overflowed))
+      → Refuses text bytes now registers
+      → Early host Arrived now registers
+  unfolding decode decode_more decode_richer
+  refused Arrived image_is_read can traps (goes rights within may next) =
+      runs_one rights within may
+        λ after stepped following keeps.
+          refused Arrived image_is_read can traps (next after stepped following keeps)
+  refused Arrived {readable = readable} {writable = writable} {now = now} {registers} image_is_read
+        can traps (writes {back = back} {trap} jump has_trap is_asked _ _ _ comes_back) =
+      asks (finds_transfer λ _. some (write_row λ n. registers.x n % 2 ^ 64)) is_asked tt
+        (λ _ never. absurd (false≢true never))
+        λ result later way after resumed bytes.
+          let at : after.pc ≡ back = comes_back result after resumed in
+          let cpu : Cpu Registers = cpu_in host later after in
+          running quiet moves_sp abi host Arrived {readable = readable} {writable = writable}
+            {Then = λ last. last.registers.pc ≡ trap} {now = later} {cpu = cpu} (can later.mapped)
+            refl
+            (Entering.step {image = host.image} {readable = readable} {writable = writable}
+              (λ last. last.registers.pc ≡ trap) 0 0 {pc = back} {word = jump.word} {i = branch jump.imm26} {now = cpu}
+              at jump.is_aligned jump.has_word jump.means refl tt
+              (arrives (rw at jump.lands)))
+            λ last there next _ _.
+              gives_up (traps last.registers (subst⁻¹ (λ (pc : ℕ). HasWord host.image pc break_word)
+                  there has_trap))
+
+  -- One instruction that moves SP.
+  pub lowers :
+      {readable writable : (address : ℕ) → Bool}
+      {text : List ℕ} {bytes : ℕ}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {cpu : Cpu Registers}
+      → Within host now.mapped (plain readable writable)
+      → view host now ≡ cpu.bytes
+      → (i : Instr)
+      → MayRunBut host.image (plain readable writable) cpu i
+      → moves_sp cpu.registers.pc cpu.registers.sp (execute i (machine_of cpu)).registers.sp ≡ true
+      → ((next : Process (processor_of (starting_chip moves_sp quiet) abi))
+          → next.mapped ≡ now.mapped
+          → view host next ≡ (execute i (machine_of cpu)).bytes
+          → Refuses text bytes next (execute i (machine_of cpu)).registers)
+      → Refuses text bytes now cpu.registers
+  lowers {readable = readable} {writable = writable} {text = text} {bytes = bytes} {now = now}
+        {cpu = cpu} within same i may
+        allowed continue =
+      let bytes_same : record { registers = cpu.registers; bytes = view host now } ≡ cpu =
+        ap (λ (bytes : ℕ → ℕ). record { registers = cpu.registers; bytes = bytes }) same in
+      let started : (starting_chip moves_sp quiet).MayRun host.image (plain readable writable) cpu =
+        inr (i, may, allowed) in
+      goes (plain readable writable) within
+        (subst (λ (it : Cpu Registers).
+            (starting_chip moves_sp quiet).MayRun host.image (plain readable writable) it)
+          (sym bytes_same) started)
+        λ after stepped following keeps.
+          let went : after ≡ cpu_of (execute i (machine_of cpu)) =
+            only_step quiet moves_sp abi host {rights = plain readable writable} {before = cpu}
+              {after = after} may.0
+              (subst (λ (it : Cpu Registers).
+                  (starting_chip moves_sp quiet).Step host.image (plain readable writable) it after)
+                bytes_same stepped) in
+          subst (λ (it : Registers). Refuses text bytes following it)
+            (ap (λ (it : Cpu Registers). it.registers) (sym went))
+            (continue following keeps.same_mapped
+              (keeps.sees ∙ ap (λ (it : Cpu Registers). it.bytes) went))
+
+-- ## The words
+
+-- One eight bytes of a text: its four moves to X9, and the store of X9.
+pub record OneText (image : Image) (base k word offset : ℕ) : Type 0 where
+  pub a0 : ℕ
+  pub a1 : ℕ
+  pub a2 : ℕ
+  pub a3 : ℕ
+  pub are_small : (a0 < 65536) × (a1 < 65536) × (a2 < 65536) × (a3 < 65536)
+  pub is_word : word ≡ a0 + 65536 * a1 + 2 ^ 32 * a2 + 2 ^ 48 * a3
+  pub first : ℕ
+  pub second : ℕ
+  pub third : ℕ
+  pub fourth : ℕ
+  pub store : ℕ
+  pub has_first : HasWord image (base + 4 * k) first
+  pub has_second : HasWord image (base + 4 * suc k) second
+  pub has_third : HasWord image (base + 4 * suc (suc k)) third
+  pub has_fourth : HasWord image (base + 4 * suc (suc (suc k))) fourth
+  pub has_store : HasWord image (base + 4 * suc (suc (suc (suc k)))) store
+  pub first_means : decode first ≡ some (movz 9 a0 0)
+  pub second_means : decode second ≡ some (movk 9 a1 1)
+  pub third_means : decode third ≡ some (movk 9 a2 2)
+  pub fourth_means : decode fourth ≡ some (movk 9 a3 3)
+  pub store_means : decode store ≡ some (richer (moves Moving.store 3 (ahead 31 offset) 9))
+
+abbrev pub Spelled : (image : Image) (base k offset : ℕ) (text : List ℕ) → Type 0
+Spelled _ _ _ _ [] = Unit
+Spelled image base k offset (first ∷ rest) =
+    OneText image base k first offset × Spelled image base (k + 5) (offset + 8) rest
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Goal
+
+  abbrev At : (k : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  At k = Knows (base + 4 * k) sp
+
+  pub stores : (text : List ℕ) (k offset : ℕ) {known : List (ℕ × ℕ)} {ram : ℕ → ℕ}
+      {now : Cpu Registers}
+      → At k known ram now
+      → Spelled image base k offset text
+      → k + 5 * count text < 900
+      → (sp % 16 ≡ 0) × (sp + 80 < 2 ^ 47) × (offset + 8 * count text ≤ 80)
+      → AllPass writable (range sp 80)
+      → ((after : Cpu Registers) (known' : List (ℕ × ℕ))
+          → At (k + 5 * count text) known' (written (sp + offset) text ram) after
+          → Goes after)
+      → Goes now
+  stores [] k offset {known} knows _ _ _ _ rest =
+      rest _ known (record {
+        at = knows.at ∙ omega only;
+        has_sp = knows.has_sp;
+        has = knows.has;
+        has_ram = knows.has_ram;
+      })
+  stores (first ∷ more) k offset {known} knows spelled is_near (square, small, fits) can_write rest =
+      let it = spelled.0 in
+      Asking.spells {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+        k 9 it.a0 it.a1 it.a2 it.a3 knows (omega only is_near) refl
+        (record {
+          are_small = it.are_small;
+          first = it.first; second = it.second; third = it.third; fourth = it.fourth;
+          has_first = it.has_first; has_second = it.has_second; has_third = it.has_third;
+          has_fourth = it.has_fourth;
+          first_means = it.first_means; second_means = it.second_means;
+          third_means = it.third_means; fourth_means = it.fourth_means;
+        })
+        λ one a.
+          stores_stack {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+            {value = first} {place = sp + offset} {offset = offset}
+            {known = (9, first) ∷ Library.without 9 known} (suc (suc (suc (suc k)))) 9
+            (record {
+              at = a.at;
+              has_sp = a.has_sp;
+              has = (a.has.0 ∙ sym it.is_word, a.has.1);
+              has_ram = a.has_ram;
+            })
+            (omega only is_near) it.has_store it.store_means refl refl
+            (square, omega only (small, fits)) refl
+            (part_of (sp + offset) 8 (omega only) (omega only fits) can_write)
+            λ two b.
+              stores more (suc (suc (suc (suc (suc k))))) (offset + 8)
+                {known = (9, first) ∷ Library.without 9 known}
+                (record {
+                  at = b.at ∙ omega only;
+                  has_sp = b.has_sp;
+                  has = b.has;
+                  has_ram = b.has_ram;
+                })
+                (subst (λ (at : ℕ). Spelled image base at (offset + 8) more) (omega only) spelled.1)
+                (omega only is_near) (square, small, omega only fits) can_write
+                λ after known' there.
+                  rest after known' (record {
+                    at = there.at ∙ omega only;
+                    has_sp = there.has_sp;
+                    has = there.has;
+                    has_ram =
+                        let moved : sp + (offset + 8) ≡ sp + offset + 8 = omega only in
+                        rw moved at there.has_ram;
+                  })
+
+-- ## The whole of it
+
+-- A refusal's words at `base`: SP down by 80, the text, the three arguments, the call and the trap.
+pub record IsRefusal (image : Image) (ram : ℕ → ℕ) (base write : ℕ) (text : List ℕ) (bytes : ℕ)
+    : Type 0 where
+  pub has_lowering : HasWord image base 0xD10143FF  -- SUB SP, SP, #80
+  pub has_text : Spelled image base 1 0 text
+  pub length_word : ℕ
+  pub has_file : HasWord image (base + 4 * (1 + 5 * count text)) 0xD2800040  -- MOVZ X0, #2
+  pub has_place : HasWord image (base + 4 * (2 + 5 * count text)) 0x910003E1  -- MOV X1, SP
+  pub has_length : HasWord image (base + 4 * (3 + 5 * count text)) length_word
+  pub length_means : decode length_word ≡ some (movz 2 bytes 0)
+  pub calls : IsNear image ram (base + 4 * (4 + 5 * count text)) write
+  pub trap : ℕ
+  pub jumps : IsJump image (base + 4 * (5 + 5 * count text)) trap
+  pub has_trap : HasWord image trap break_word
+  pub is_short : (count text ≤ 9) × (bytes < 65536)
+  pub are_small : Small text
+  pub is_aligned : base % 4 ≡ 0
+  pub is_low : base + 4096 < 2 ^ 47
+
+mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
+    (abi : Running.Abi (starting_chip moves_sp quiet))
+    (host : Host (processor_of (starting_chip moves_sp quiet) abi)) where
+  -- From the first of them: `write` gets the text's own bytes, and then there is only the trap.
+  pub refuses :
+      {readable writable : (address : ℕ) → Bool}
+      {text : List ℕ} {bytes base sp write : ℕ} {ram : ℕ → ℕ}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {cpu : Cpu Registers}
+      → IsRefusal host.image ram base write text bytes
+      → ImageIsRead host.image readable
+      → ((address : ℕ) → is_some (host.image.bytes address) ≡ true
+          → (address < sp - 80) ⊎ (sp ≤ address))
+      → (sp % 16 ≡ 0) × (80 ≤ sp) × (sp < 2 ^ 47)
+      → AllPass writable (range (sp - 80) 80)
+      → Within host now.mapped (plain readable writable)
+      → view host now ≡ cpu.bytes
+      → Knows base sp [] ram cpu
+      → moves_sp base sp (sp - 80) ≡ true
+      → ((before : Registers) → before.pc ≡ write → before.sp ≡ sp - 80
+          → host.kernel.service_at before
+            ≡ some (finds_transfer λ _. some (write_row λ n. before.x n % 2 ^ 64)))
+      → ((before after : Registers) (result : ℤ) → before.pc ≡ write → before.sp ≡ sp - 80
+          → host.kernel.Resumes before result after → after.pc ≡ before.x 30 % 2 ^ 64)
+      → Refuses quiet moves_sp abi host text bytes now cpu.registers
+  unfolding decode decode_more decode_richer
+  refuses {readable = readable} {writable = writable} {text = text} {bytes} {base} {sp} {write}
+        {ram} {now = now} {cpu = cpu} it image_is_read apart (square, room, small) can_write within
+        same knows allowed serves back =
+      let low : ℕ = sp - 80 in
+      let down : Instr = richer (sum_constant_at true false 80 31 31) in
+      let lowered : Cpu Registers = cpu_of (execute down (machine_of cpu)) in
+      let lowered_sp : lowered.registers.sp ≡ low =
+        rw knows.has_sp (omega only (room, small)) in
+      let words : (k : ℕ) → ℕ = λ k. base + 4 * k in
+      let after_text : ℕ → ℕ = written low text ram in
+      let keeps_image : (at : ℕ) → is_some (host.image.bytes at) ≡ true
+            → after_text at ≡ ram at =
+        λ at is_code. written_outside low text ram at
+          (elim (apart at is_code) [
+            | inl below ↦ inl (omega only (below))
+            | inr above ↦ inr (omega only (above, it.is_short.0, room))
+          ]) in
+      lowers quiet moves_sp abi host {readable = readable} {writable = writable} {text = text}
+        {bytes = bytes} {now = now} {cpu = cpu} within same down
+        (record {
+          word = 0xD10143FF;
+          is_aligned = rw knows.at it.is_aligned;
+          has_word = rw knows.at it.has_lowering;
+          means = refl;
+          runs = refl;
+        }, tt, tt)
+        (subst⁻¹ (λ (to : ℕ). moves_sp cpu.registers.pc cpu.registers.sp to ≡ true) lowered_sp
+          (rw (knows.at, knows.has_sp) allowed))
+        λ next pages seen.
+          refusing quiet moves_sp abi host {readable = readable} {writable = writable}
+            {text = text} {bytes = bytes}
+            {Then = Knows write low
+              (without 16 [ (30, base + 4 * (4 + 5 * count text) + 4), (2, bytes), (1, low), (0, 2) ])
+              after_text}
+            {now = next} {cpu = lowered}
+            (subst (λ (mapped : ℕ → Bool). Within host mapped (plain readable writable))
+              (sym pages) within)
+            seen
+            (stores {readable = readable} {writable = writable}
+              (Knows write low
+                (without 16
+                  [ (30, base + 4 * (4 + 5 * count text) + 4), (2, bytes), (1, low), (0, 2) ])
+                after_text)
+              base low it.is_aligned it.is_low text 1 0 {known = []} {ram = ram} {now = lowered}
+              (record {
+                at = rw knows.at (omega only it.is_low);
+                has_sp = lowered_sp;
+                has = tt;
+                has_ram = knows.has_ram;
+              })
+              it.has_text (omega only it.is_short.0)
+              (omega only (square, room), omega only (small, room), omega only it.is_short.0)
+              can_write
+              λ a _ there.
+                Library.gives {readable = readable} {writable = writable} _ base low it.is_aligned
+                  (omega only it.is_low) {value = 2} {i = _} {known = []} (1 + 5 * count text) 0 _
+                  (record {
+                    at = there.at;
+                    has_sp = there.has_sp;
+                    has = tt;
+                    has_ram =
+                        let unmoved : low + 0 ≡ low = omega only in
+                        rw unmoved at there.has_ram;
+                  })
+                  (omega only it.is_short.0) it.has_file refl refl refl refl omega
+                  λ b one.
+                    Library.gives {readable = readable} {writable = writable} _ base low
+                      it.is_aligned (omega only it.is_low) {word = 0x910003E1} {value = low}
+                      {i = _}
+                      (suc (1 + 5 * count text)) 1 _ one (omega only it.is_short.0)
+                      (let moved : base + 4 * suc (1 + 5 * count text)
+                          ≡ base + 4 * (2 + 5 * count text) = omega only in
+                        rw moved it.has_place)
+                      refl refl refl refl (rw one.has_sp (omega only (small, room)))
+                      λ c two.
+                        Library.gives {readable = readable} {writable = writable} _ base low
+                          it.is_aligned (omega only it.is_low) {word = it.length_word}
+                          {value = bytes} {i = _}
+                          (suc (suc (1 + 5 * count text))) 2 _ two (omega only it.is_short.0)
+                          (let further : base + 4 * suc (suc (1 + 5 * count text))
+                              ≡ base + 4 * (3 + 5 * count text) = omega only in
+                            rw further it.has_length)
+                          it.length_means refl refl refl (omega only it.is_short.1)
+                          λ d three.
+                            near_calls {readable = readable} {writable = writable} _ low
+                              {known = [ (2, bytes), (1, low), (0, 2) ]} image_is_read
+                              (near_moves keeps_image it.calls)
+                              (omega only (it.is_low, it.is_short.0)) refl
+                              (record {
+                                at = three.at ∙ omega only;
+                                has_sp = three.has_sp;
+                                has = three.has;
+                                has_ram = three.has_ram;
+                              })
+                              λ e called. arrives called)
+            λ last there later unchanged shown.
+              writes it.jumps it.has_trap
+                (serves last.registers there.at there.has_sp
+                  ∙ refl)
+                (rw there.has.1.1.1.0 (omega only))
+                (rw there.has.1.0 (omega only (it.is_short.1)))
+                (rw (there.has.1.1.0, shown, there.has_ram)
+                  (written_holds low text ram it.are_small))
+                λ result after resumed.
+                  back last.registers after result there.at there.has_sp resumed
+                  ∙ (rw there.has.0 (omega only (it.is_low, it.is_short.0)))
+
+-- ## The three of `Begin.antt`
+
+abbrev pub signal_words : List ℕ
+signal_words = [
+    0xD10143FF, 0xD28C2E49, 0xF2AE8E89, 0xF2CCAD89, 0xF2EE6409, 0xF90003E9, 0xD28C2E89, 0xF2AE8E49,
+    0xF2C40749, 0xF2EC2C69, 0xF90007E9, 0xD28DCDC9, 0xF2AE8DE9, 0xF2CD2409, 0xF2EDCCE9, 0xF9000BE9,
+    0xD28E4DE9, 0xF2A40CA9, 0xF2C92A69, 0xF2EA08E9, 0xF9000FE9, 0xD28A0929, 0xF2A148A9, 0xF2C00009,
+    0xF2E00009, 0xF90013E9, 0xD2800040, 0x910003E1, 0xD2800482
+]
+
+pub signal_refusal : {image : Image} {ram : ℕ → ℕ} {base write trap : ℕ}
+    → HasWords image base signal_words
+    → IsJump image (base + 120) trap
+    → HasWord image trap break_word
+    → IsNear image ram (base + 116) write
+    → base % 4 ≡ 0
+    → base + 4096 < 2 ^ 47
+    → IsRefusal image ram base write begin.no_signal 36
+unfolding decode decode_more decode_richer
+signal_refusal {trap = trap} words jumps trapped near aligned low = record {
+  has_lowering = word_at omega (word_of words 0 omega);
+  has_text =
+      (record {
+          a0 = 24946; a1 = 29812; a2 = 25964; a3 = 29472;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28C2E49; second = 0xF2AE8E89; third = 0xF2CCAD89; fourth = 0xF2EE6409;
+          store = 0xF90003E9;
+          has_first = word_at omega (word_of words 1 omega);
+          has_second = word_at omega (word_of words 2 omega);
+          has_third = word_at omega (word_of words 3 omega);
+          has_fourth = word_at omega (word_of words 4 omega);
+          has_store = word_at omega (word_of words 5 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 24948; a1 = 29810; a2 = 8250; a3 = 24931;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28C2E89; second = 0xF2AE8E49; third = 0xF2C40749; fourth = 0xF2EC2C69;
+          store = 0xF90007E9;
+          has_first = word_at omega (word_of words 6 omega);
+          has_second = word_at omega (word_of words 7 omega);
+          has_third = word_at omega (word_of words 8 omega);
+          has_fourth = word_at omega (word_of words 9 omega);
+          has_store = word_at omega (word_of words 10 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 28270; a1 = 29807; a2 = 26912; a3 = 28263;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28DCDC9; second = 0xF2AE8DE9; third = 0xF2CD2409; fourth = 0xF2EDCCE9;
+          store = 0xF9000BE9;
+          has_first = word_at omega (word_of words 11 omega);
+          has_second = word_at omega (word_of words 12 omega);
+          has_third = word_at omega (word_of words 13 omega);
+          has_fourth = word_at omega (word_of words 14 omega);
+          has_store = word_at omega (word_of words 15 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 29295; a1 = 8293; a2 = 18771; a3 = 20551;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28E4DE9; second = 0xF2A40CA9; third = 0xF2C92A69; fourth = 0xF2EA08E9;
+          store = 0xF9000FE9;
+          has_first = word_at omega (word_of words 16 omega);
+          has_second = word_at omega (word_of words 17 omega);
+          has_third = word_at omega (word_of words 18 omega);
+          has_fourth = word_at omega (word_of words 19 omega);
+          has_store = word_at omega (word_of words 20 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 20553; a1 = 2629; a2 = 0; a3 = 0;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28A0929; second = 0xF2A148A9; third = 0xF2C00009; fourth = 0xF2E00009;
+          store = 0xF90013E9;
+          has_first = word_at omega (word_of words 21 omega);
+          has_second = word_at omega (word_of words 22 omega);
+          has_third = word_at omega (word_of words 23 omega);
+          has_fourth = word_at omega (word_of words 24 omega);
+          has_store = word_at omega (word_of words 25 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        tt)))));
+  length_word = 0xD2800482;
+  has_file = word_at omega (word_of words 26 omega);
+  has_place = word_at omega (word_of words 27 omega);
+  has_length = word_at omega (word_of words 28 omega);
+  length_means = refl;
+  calls = near;
+  trap = trap;
+  jumps = jumps;
+  has_trap = trapped;
+  is_short = (omega only, omega only);
+  are_small = (omega only, (omega only, (omega only, (omega only, (omega only, tt)))));
+  is_aligned = aligned;
+  is_low = low;
+}
+
+abbrev pub number_words : List ℕ
+number_words = [
+    0xD10143FF, 0xD28C2E49, 0xF2AE8E89, 0xF2CCAD89, 0xF2EE6409, 0xF90003E9, 0xD28C2E89, 0xF2AE8E49,
+    0xF2C40749, 0xF2E82A49, 0xF90007E9, 0xD28A8A89, 0xF2A8A989, 0xF2CA6BE9, 0xF2E82A89, 0xF9000BE9,
+    0xD2896869, 0xF2A84BE9, 0xF2CA8B29, 0xF2EA68A9, 0xF9000FE9, 0xD28D2409, 0xF2A40E69, 0xF2CDEDC9,
+    0xF2E40E89, 0xF90013E9, 0xD2840C29, 0xF2AEADC9, 0xF2CC4DA9, 0xF2EE4CA9, 0xF90017E9, 0xD28DE409,
+    0xF2A40CC9, 0xF2CF2C49, 0xF2ECAE89, 0xF9001BE9, 0xD2840E69, 0xF2AE0EA9, 0xF2CE8409, 0xF2E40DE9,
+    0xF9001FE9, 0xD28BC649, 0xF2A60689, 0xF2C00149, 0xF2E00009, 0xF90023E9, 0xD2800040, 0x910003E1,
+    0xD28008A2
+]
+
+pub number_refusal : {image : Image} {ram : ℕ → ℕ} {base write trap : ℕ}
+    → HasWords image base number_words
+    → IsJump image (base + 200) trap
+    → HasWord image trap break_word
+    → IsNear image ram (base + 196) write
+    → base % 4 ≡ 0
+    → base + 4096 < 2 ^ 47
+    → IsRefusal image ram base write begin.no_number 69
+unfolding decode decode_more decode_richer
+number_refusal {trap = trap} words jumps trapped near aligned low = record {
+  has_lowering = word_at omega (word_of words 0 omega);
+  has_text =
+      (record {
+          a0 = 24946; a1 = 29812; a2 = 25964; a3 = 29472;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28C2E49; second = 0xF2AE8E89; third = 0xF2CCAD89; fourth = 0xF2EE6409;
+          store = 0xF90003E9;
+          has_first = word_at omega (word_of words 1 omega);
+          has_second = word_at omega (word_of words 2 omega);
+          has_third = word_at omega (word_of words 3 omega);
+          has_fourth = word_at omega (word_of words 4 omega);
+          has_store = word_at omega (word_of words 5 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 24948; a1 = 29810; a2 = 8250; a3 = 16722;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28C2E89; second = 0xF2AE8E49; third = 0xF2C40749; fourth = 0xF2E82A49;
+          store = 0xF90007E9;
+          has_first = word_at omega (word_of words 6 omega);
+          has_second = word_at omega (word_of words 7 omega);
+          has_third = word_at omega (word_of words 8 omega);
+          has_fourth = word_at omega (word_of words 9 omega);
+          has_store = word_at omega (word_of words 10 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 21588; a1 = 17740; a2 = 21343; a3 = 16724;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28A8A89; second = 0xF2A8A989; third = 0xF2CA6BE9; fourth = 0xF2E82A89;
+          store = 0xF9000BE9;
+          has_first = word_at omega (word_of words 11 omega);
+          has_second = word_at omega (word_of words 12 omega);
+          has_third = word_at omega (word_of words 13 omega);
+          has_fourth = word_at omega (word_of words 14 omega);
+          has_store = word_at omega (word_of words 15 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 19267; a1 = 16991; a2 = 21593; a3 = 21317;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD2896869; second = 0xF2A84BE9; third = 0xF2CA8B29; fourth = 0xF2EA68A9;
+          store = 0xF9000FE9;
+          has_first = word_at omega (word_of words 16 omega);
+          has_second = word_at omega (word_of words 17 omega);
+          has_third = word_at omega (word_of words 18 omega);
+          has_fourth = word_at omega (word_of words 19 omega);
+          has_store = word_at omega (word_of words 20 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 26912; a1 = 8307; a2 = 28526; a3 = 8308;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28D2409; second = 0xF2A40E69; third = 0xF2CDEDC9; fourth = 0xF2E40E89;
+          store = 0xF90013E9;
+          has_first = word_at omega (word_of words 21 omega);
+          has_second = word_at omega (word_of words 22 omega);
+          has_third = word_at omega (word_of words 23 omega);
+          has_fourth = word_at omega (word_of words 24 omega);
+          has_store = word_at omega (word_of words 25 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 8289; a1 = 30062; a2 = 25197; a3 = 29285;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD2840C29; second = 0xF2AEADC9; third = 0xF2CC4DA9; fourth = 0xF2EE4CA9;
+          store = 0xF90017E9;
+          has_first = word_at omega (word_of words 26 omega);
+          has_second = word_at omega (word_of words 27 omega);
+          has_third = word_at omega (word_of words 28 omega);
+          has_fourth = word_at omega (word_of words 29 omega);
+          has_store = word_at omega (word_of words 30 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 28448; a1 = 8294; a2 = 31074; a3 = 25972;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28DE409; second = 0xF2A40CC9; third = 0xF2CF2C49; fourth = 0xF2ECAE89;
+          store = 0xF9001BE9;
+          has_first = word_at omega (word_of words 31 omega);
+          has_second = word_at omega (word_of words 32 omega);
+          has_third = word_at omega (word_of words 33 omega);
+          has_fourth = word_at omega (word_of words 34 omega);
+          has_store = word_at omega (word_of words 35 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 8307; a1 = 28789; a2 = 29728; a3 = 8303;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD2840E69; second = 0xF2AE0EA9; third = 0xF2CE8409; fourth = 0xF2E40DE9;
+          store = 0xF9001FE9;
+          has_first = word_at omega (word_of words 36 omega);
+          has_second = word_at omega (word_of words 37 omega);
+          has_third = word_at omega (word_of words 38 omega);
+          has_fourth = word_at omega (word_of words 39 omega);
+          has_store = word_at omega (word_of words 40 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 24114; a1 = 12340; a2 = 10; a3 = 0;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28BC649; second = 0xF2A60689; third = 0xF2C00149; fourth = 0xF2E00009;
+          store = 0xF90023E9;
+          has_first = word_at omega (word_of words 41 omega);
+          has_second = word_at omega (word_of words 42 omega);
+          has_third = word_at omega (word_of words 43 omega);
+          has_fourth = word_at omega (word_of words 44 omega);
+          has_store = word_at omega (word_of words 45 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        tt)))))))));
+  length_word = 0xD28008A2;
+  has_file = word_at omega (word_of words 46 omega);
+  has_place = word_at omega (word_of words 47 omega);
+  has_length = word_at omega (word_of words 48 omega);
+  length_means = refl;
+  calls = near;
+  trap = trap;
+  jumps = jumps;
+  has_trap = trapped;
+  is_short = (omega only, omega only);
+  are_small = (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, tt)))))))));
+  is_aligned = aligned;
+  is_low = low;
+}
+
+abbrev pub stack_words : List ℕ
+stack_words = [
+    0xD10143FF, 0xD28C2E49, 0xF2AE8E89, 0xF2CCAD89, 0xF2EE6409, 0xF90003E9, 0xD28C2E89, 0xF2AE8E49,
+    0xF2C40749, 0xF2EDEDC9, 0xF90007E9, 0xD28DA409, 0xF2ADACA9, 0xF2CE4DE9, 0xF2E40F29, 0xF9000BE9,
+    0xD28DECC9, 0xF2A40E49, 0xF2CD0E89, 0xF2E40CA9, 0xF9000FE9, 0xD28C2DA9, 0xF2ADCD29, 0xF2CE6409,
+    0xF2EC2E89, 0xF90013E9, 0xD28D6C69, 0xF2A00149, 0xF2C00009, 0xF2E00009, 0xF90017E9, 0xD2800040,
+    0x910003E1, 0xD2800562
+]
+
+pub stack_refusal : {image : Image} {ram : ℕ → ℕ} {base write trap : ℕ}
+    → HasWords image base stack_words
+    → IsJump image (base + 140) trap
+    → HasWord image trap break_word
+    → IsNear image ram (base + 136) write
+    → base % 4 ≡ 0
+    → base + 4096 < 2 ^ 47
+    → IsRefusal image ram base write begin.no_stack 43
+unfolding decode decode_more decode_richer
+stack_refusal {trap = trap} words jumps trapped near aligned low = record {
+  has_lowering = word_at omega (word_of words 0 omega);
+  has_text =
+      (record {
+          a0 = 24946; a1 = 29812; a2 = 25964; a3 = 29472;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28C2E49; second = 0xF2AE8E89; third = 0xF2CCAD89; fourth = 0xF2EE6409;
+          store = 0xF90003E9;
+          has_first = word_at omega (word_of words 1 omega);
+          has_second = word_at omega (word_of words 2 omega);
+          has_third = word_at omega (word_of words 3 omega);
+          has_fourth = word_at omega (word_of words 4 omega);
+          has_store = word_at omega (word_of words 5 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 24948; a1 = 29810; a2 = 8250; a3 = 28526;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28C2E89; second = 0xF2AE8E49; third = 0xF2C40749; fourth = 0xF2EDEDC9;
+          store = 0xF90007E9;
+          has_first = word_at omega (word_of words 6 omega);
+          has_second = word_at omega (word_of words 7 omega);
+          has_third = word_at omega (word_of words 8 omega);
+          has_fourth = word_at omega (word_of words 9 omega);
+          has_store = word_at omega (word_of words 10 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 27936; a1 = 28005; a2 = 29295; a3 = 8313;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28DA409; second = 0xF2ADACA9; third = 0xF2CE4DE9; fourth = 0xF2E40F29;
+          store = 0xF9000BE9;
+          has_first = word_at omega (word_of words 11 omega);
+          has_second = word_at omega (word_of words 12 omega);
+          has_third = word_at omega (word_of words 13 omega);
+          has_fourth = word_at omega (word_of words 14 omega);
+          has_store = word_at omega (word_of words 15 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 28518; a1 = 8306; a2 = 26740; a3 = 8293;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28DECC9; second = 0xF2A40E49; third = 0xF2CD0E89; fourth = 0xF2E40CA9;
+          store = 0xF9000FE9;
+          has_first = word_at omega (word_of words 16 omega);
+          has_second = word_at omega (word_of words 17 omega);
+          has_third = word_at omega (word_of words 18 omega);
+          has_fourth = word_at omega (word_of words 19 omega);
+          has_store = word_at omega (word_of words 20 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 24941; a1 = 28265; a2 = 29472; a3 = 24948;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28C2DA9; second = 0xF2ADCD29; third = 0xF2CE6409; fourth = 0xF2EC2E89;
+          store = 0xF90013E9;
+          has_first = word_at omega (word_of words 21 omega);
+          has_second = word_at omega (word_of words 22 omega);
+          has_third = word_at omega (word_of words 23 omega);
+          has_fourth = word_at omega (word_of words 24 omega);
+          has_store = word_at omega (word_of words 25 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        (record {
+          a0 = 27491; a1 = 10; a2 = 0; a3 = 0;
+          are_small = (omega only, omega only, omega only, omega only);
+          is_word = omega only;
+          first = 0xD28D6C69; second = 0xF2A00149; third = 0xF2C00009; fourth = 0xF2E00009;
+          store = 0xF90017E9;
+          has_first = word_at omega (word_of words 26 omega);
+          has_second = word_at omega (word_of words 27 omega);
+          has_third = word_at omega (word_of words 28 omega);
+          has_fourth = word_at omega (word_of words 29 omega);
+          has_store = word_at omega (word_of words 30 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+          store_means = refl;
+        },
+        tt))))));
+  length_word = 0xD2800562;
+  has_file = word_at omega (word_of words 31 omega);
+  has_place = word_at omega (word_of words 32 omega);
+  has_length = word_at omega (word_of words 33 omega);
+  length_means = refl;
+  calls = near;
+  trap = trap;
+  jumps = jumps;
+  has_trap = trapped;
+  is_short = (omega only, omega only);
+  are_small = (omega only, (omega only, (omega only, (omega only, (omega only, (omega only, tt))))));
+  is_aligned = aligned;
+  is_low = low;
+}
