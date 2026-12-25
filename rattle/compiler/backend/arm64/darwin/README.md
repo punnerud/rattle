@@ -325,6 +325,19 @@ theorem above.
 - `arm64_loading`'s `linked_implements` takes `HasProgram`, which is about a process of x86's Linux. On macOS
   `linked_image` stands in its place, and `image_implements` does the rest.
 
+### A trial: calls by name from one routine
+
+`specs/ByName.antt` gives a row for `close`, `openat` and `fstat`, and `lemmas/Named.antt` proves one routine for a row,
+up to the call of the row's function. The runtime doesn't emit it. What it takes for granted is `Behaves`:
+
+- **`close`, `__openat` and `fstat`** take their arguments in X0 to X3 and do what `bsd/syscalls.master` and the calls'
+  own code in Apple's published kernel say. `__openat` is libSystem's name for the call itself: exported, listed in the
+  SDK's `libsystem_kernel.tbd` and documented nowhere, as `__ulock_wait` and `write$NOCANCEL` are. `openat` takes the
+  mode on the stack, where no routine may write. `runtime/darwin/tests/test_named.c` tries all three.
+- A failure is -1 in W0, and `__error` points to macOS's number for it. No row renumbers it, so what reads Linux's
+  numbers of errors would have to change.
+- That the other registers and memory come back as the calling convention and the row say (`RowReturns`).
+
 ### The routines that call libSystem
 
 The six routines of the opt-in compiler for pages and threads are proved for each call, and `program_follows` uses them
