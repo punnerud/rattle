@@ -43,6 +43,21 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |
 
+## Calls by name on a Mac
+
+No theorem about a whole program covers the calls of macOS's table yet. Proved are two halves: the routine of a row asks
+for its call, where libSystem behaves as `Behaves` says, and a MIR call that the row allows meets that request. The
+theorem of the Darwin wrappers (`program_follows`) is about a start and routines that the compiler doesn't build.
+
+Left out of the two halves too:
+
+| Call | Why |
+| --- | --- |
+| `report` | the runtime makes it itself. The table has no row for it |
+| `readv`, `writev` and the other vectored calls, `sendmsg`, `recvmsg` | their memory is that of a list's buffers, which a row's kinds don't say |
+| `pread` of no bytes at offset 0 | what is assumed of `_pread` there calls it a `read` with no room, so the row's assumption can't stand beside it |
+| `read`, `write`, `exit` | not rows of the assumption. `read` and `write` are assumed by `IsDarwin`, but not yet proved over the routines by name, and `exit` isn't either |
+
 ## What macOS does that no row says
 
 macOS guards some descriptors that its own libraries open. `close` on one, or `dup2` onto one, stops the program. The rows of both
