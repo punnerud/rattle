@@ -6,3 +6,7 @@ MIR (`src/SystemCalls.antt`). Both are trusted. Taken from roscopeco/rattle eaa7
 **`recvmsg` has a meaning and no signature.** macOS writes all 48 bytes of the message's header back, where Linux
 writes only the fields that it changed, and the signature that Linux's `recvmsg` has says that the others stay. So
 `host` describes no `recvmsg`, and no contract can call it yet. `sendmsg` keeps its signature.
+
+**`kevent` has a meaning and no signature** either. Its meaning is undefined when the event list overlaps what the call
+sends. That is a limit of ours: kevent(2) lets a program pass one array as both lists. No signature can say yet that two
+buffers are apart, so `host` describes no `kevent`. `kevent_change`, which fills nothing, keeps its signature.

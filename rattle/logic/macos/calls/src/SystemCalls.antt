@@ -16,9 +16,9 @@ from RattleLinux.Translation use call_with
 from RattleLinux.Vectored use at_cursor, at_offset, list_footprint, may_list, vectored
 from RattleMacos.Calls use Row, Test, rows
 from RattleLinux.Messages use field_at, header_at, header_in, message
-from native.Bool use eqb, leb
+from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
@@ -108,6 +108,23 @@ received_footprint _ _ _ = none
 abbrev pub receive_message : SystemCall
 receive_message = record (message true receiving_flags) { footprint = received_footprint }
 
+-- **A limit of ours, and not macOS's rule:** a call of `kevent` here has its event list, which it fills, apart from what
+-- it sends, the change list and the timeout. kevent(2) lets a program pass one array as both lists. The kernel then
+-- reads each change after it has written what it says of the changes before it (XNU, bsd/kern/kern_event.c,
+-- `kevent_internal`), so what a request shows as sent may not be what the kernel reads. That call is undefined here.
+abbrev pub overlap : Buffer → Buffer → Bool
+overlap a b = ltb a.start.address (b.start.address + b.size) && ltb b.start.address (a.start.address + a.size)
+
+abbrev pub keep_sent_apart : Footprint → Option Footprint
+keep_sent_apart it =
+    only_if (all (λ (own : Buffer). all (λ (other : Buffer). not (overlap own other)) it.filled) it.sent) it
+
+abbrev pub sends_apart : Option SystemCall → Option SystemCall
+sends_apart none = none
+sends_apart (some call) = some (record call {
+  footprint = λ header list operands. call.footprint header list operands >>= keep_sent_apart;
+})
+
 -- A panic's message, which goes to the standard error as `write` would send it; those whose buffers are in a list;
 -- the one that never returns; and messages on a socket. Sending takes `MSG_DONTWAIT` and `MSG_NOSIGNAL`, and
 -- receiving `MSG_PEEK`, `MSG_WAITALL` and `MSG_DONTWAIT`.
@@ -127,8 +144,9 @@ macos_calls name =
           (cond (same_name name "pwritev") (some (vectored false at_offset))
             (cond (same_name name "exit") (some exit_group) (
               cond (same_name name "sendmsg") (some (message false sending_flags)) (
-                cond (same_name name "recvmsg") (some receive_message)
-                  (find_row name rows))))))))
+                cond (same_name name "recvmsg") (some receive_message) (
+                  cond (same_name name "kevent") (sends_apart (find_row name rows))
+                    (find_row name rows)))))))))
 
 -- The test of the row that has this name, for `RattleMacosSignatures`.
 abbrev pub row_test : (name : String) → (argument : ℕ → ℕ) → Bool
