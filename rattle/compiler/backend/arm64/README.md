@@ -11,6 +11,9 @@ options (`--quick-arm64`, `--m6-...` or `--compact`) have it, and it goes away w
   older encoder (`--compact`, `--quick-arm64` and the `--m6-...` options), whose programs start in `threads.c`,
   `RATTLE_STACK_BYTES` sets the main stack's size, as a number of bytes in decimal digits up to 2^40; anything else
   ends the program with a message.
+  Three kinds of program still link `threads.c`: one that uses std, whose calls of libSystem make it a program that
+  calls C (until those calls are rows of our table), one that C calls, and one built with the older encoder. For now a
+  build without a proof links it too, for the report that such a build writes.
 - what the adapters for calls to and from C do, and the runtime's C code: `shim.c` and `threads.c`,
 - Apple's linker and the stubs that it adds,
 - `codegen`'s two functions that add the runtime to a Mac program, `with_macos_runtime` and `with_hosted_macos_runtime`. The rest of
