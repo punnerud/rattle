@@ -61,8 +61,8 @@ the answers compared. The package `rattle-native` is experimental, and proves no
 
 The port builds and runs programs, and is still experimental. Every ARM64 instruction that the baseline compiler in this
 repository writes now comes from a proved encoder, and so does every one that Quick and native O3 write in a build with `--proved-quick`.
-Programs from both are still [larger, and most are much slower](rattle/docs/STATUS.md), than from the released Quick. **That
-isn't yet a proof of a finished program**: the runtime, macOS linking, threads and calls to the system are still trusted. That
+In our tests O3's programs are [as fast as the released Quick's, or faster](rattle/docs/STATUS.md). The proved Quick's are up to a third slower,
+and both are larger. **That isn't yet a proof of a finished program**: the runtime, macOS linking, threads and calls to the system are still trusted. That
 is what the rest of M7 is for. O3's instructions are proved for one thread. The processor's model asks for the memory
 barrier after a compare-exchange, so code without it is refused, but the order between threads needs a proof of its own, M7.4, which is open.
 
@@ -73,8 +73,8 @@ barrier after a compare-exchange, so code without it is refused, but the order b
     - [x] Baseline generator
     - [x] Quick
     - [x] O3
-  - [ ] **M7.2** From MIR to code
-  - [ ] **M7.3** Registers and calls
+  - [x] **M7.2** From MIR to code: each function's code, not yet a whole program ([what the tick covers](rattle/docs/STATUS.md))
+  - [x] **M7.3** Registers and calls between compiled functions; calls to and from C are M7.6
   - [ ] **M7.4** Memory and threads
   - [ ] **M7.5** Linking
   - [ ] **M7.6** macOS and C
@@ -87,6 +87,7 @@ barrier after a compare-exchange, so code without it is refused, but the order b
   - [ ] The memory and allocator tests of `rattle/bootstrap/image`: not run
 
 The whole check of today's proofs passed on GitHub for the first time on 2026-12-24, from nothing: [865 steps in 17 jobs](https://github.com/punnerud/rattle-mpe/actions/runs/51455722352). It doesn't cover what the compiler itself writes for ARM64.
+The latest check, of 2026-12-25, covers the baseline, Quick and O3 generators too: [2797 steps, all as they should be](https://github.com/punnerud/rattle-mpe/actions/runs/51739668030). It takes 1959 of them from [an earlier run from nothing](https://github.com/punnerud/rattle-mpe/actions/runs/51708214802), and says nothing of the compiler that we ship ([details](rattle/docs/STATUS.md)).
 
 **[Detailed status](rattle/docs/STATUS.md)**: what is proved for each point, what is left, and the test counts.
 
@@ -99,7 +100,7 @@ We have that for two small programs on a Mac so far, built with a compiler that 
 |---|---|---|
 | Your code meets its contracts | Yes | Yes, with the same checker |
 | The machine code does what the source says | Yes | Two small programs |
-| Quick and O3 | Yes | The instructions of both, not whole programs |
+| Quick and O3 | Yes | Each function, not whole programs |
 | Threads | Yes, with x86's order of memory | Not yet. ARM64 may reorder more, so it needs a proof of its own |
 | Calls to the system | Yes, straight to Linux's kernel | Not yet. They go through Apple's library, which is one more step to describe |
 | Programs that call C | [No, an open question](rattle/docs/UPSTREAM.md) | Not yet. We need it, since every Mac program calls Apple's library |

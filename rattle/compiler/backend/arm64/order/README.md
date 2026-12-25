@@ -164,6 +164,12 @@ from `HasThreads` and `IsDarwin` where the kernel started the threads with the r
 `Handed` ([`HandedStarts.antt`](../darwin/lemmas/HandedStarts.antt)). **No program is yet shown to meet every premise of
 `source_theorem` at once:** what it takes of a source program that starts a thread, and of its process, is met by none.
 
+**It doesn't yet cover a real program's started thread.** `source_theorem` speaks of a run only up to each thread's first call of
+libSystem other than `mmap`, `munmap`, the futex and yield calls and `pthread_create`: at any other call the thread stops in the model.
+A compiled program calls `sigaction` before `main`, and every thread that our runtime starts calls `pthread_self` and `pthread_detach`
+before its function. So today it says something useful only of hand-written code that keeps to those calls, as in `Handed`, and no
+compiled program's threads are covered. We read this off the code; no theorem states it.
+
 **Not covered:**
 - A run without an end, such as a server's. `runs_in_turns` in [`Safe.antt`](../theorems/lemmas/Safe.antt) covers those, on the premise
   that the events have an order (`ordered`), but it takes that no thread is started.

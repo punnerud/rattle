@@ -1,0 +1,82 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Routines that call libSystem's own functions, with no C of ours between. They are for the encoder that pushes
+//! (see `pushed.rt`, whose frame they use).
+
+ghost { use Rattle.runtime.specs.Syscalls as calls };
+ghost { from Rattle.runtime.specs.Words use IsWhole, view };
+ghost { from Rattle.runtime.types use Foreign };
+
+use super::pushed::{close_frame, open_frame};
+use super::words::{Jump, Target, Words};
+
+/// `write` that isn't a point where the thread may be cancelled, by the name that macOS's `<unistd.h>` gives it. No
+/// program's MIR asks for it, so at libSystem a panic's report can't be taken for the program's own `write`.
+pub const REPORT_CALL: &str = "write$NOCANCEL";
+
+/// The condition "greater or equal, signed", by its encoding.
+const GE: u32 = 10;
+
+const NE: u32 = 1;
+
+/// Where the thread's `errno` is.
+const ERRNO: &str = "__error";
+
+/// 31 in a field that can't name the stack pointer.
+const ZERO: u32 = 31;
+
+/// `fn(text: *const u8, size: u64) -> i64`: the panic's message to standard error. It gives the number of bytes
+/// written, or minus 5, which is Linux's `EIO`. Its one caller, in core, doesn't read the answer.
+pub fn report() -> Words
+    ensures { IsWhole result × (view result ≡ calls.report) }
+{
+    let mut w = Words::new();
+    let done = w.label();
+    open_frame(&mut w);
+    // The frame has left the text in x0 and its size in x1.
+    w.put(runtime_words::mov_reg(2, 1));
+    w.put(runtime_words::mov_reg(1, 0));
+    w.put(runtime_words::movz(0, 2, 0));
+    w.call(Target::Foreign(REPORT_CALL));
+    w.put(runtime_words::cmp_reg(0, ZERO));
+    w.jump(Jump::BCond(GE), done);
+    w.put(runtime_words::movz(8, 5, 0));
+    w.put(runtime_words::sub_reg(0, ZERO, 8));
+    w.bind(done);
+    close_frame(&mut w);
+    w.finish();
+    w
+}
+
+/// TRIAL: one routine for any of libSystem's functions that answers an `int` and tells its failures in `errno`. Its
+/// arguments are in C's order already after the frame, but that with `...` after `fixed` of them the next one goes on
+/// the stack. It gives the function's `int`, zero-extended, or minus the error's number.
+pub fn foreign(name: &'static str, stacked: bool) -> Words
+    ensures { IsWhole result × (view result ≡ calls.foreign (Foreign name) stacked) }
+{
+    let mut w = Words::new();
+    let done = w.label();
+    open_frame(&mut w);
+    if stacked {
+        w.put(runtime_words::sub_imm(31, 31, 16));
+        w.put(runtime_words::str_x(3, 31, 0));
+    }
+    w.call(Target::Foreign(name));
+    if stacked {
+        w.put(runtime_words::add_imm(31, 31, 16));
+    }
+    w.put(runtime_words::mov_w(0, 0));
+    w.put(runtime_words::movz(10, 0xFFFF, 0));
+    w.put(runtime_words::movk(10, 0xFFFF, 16));
+    w.put(runtime_words::cmp_reg(0, 10));
+    w.jump(Jump::BCond(NE), done);
+    w.call(Target::Foreign(ERRNO));
+    w.put(runtime_words::ldur_x(0, 0, 0));
+    w.put(runtime_words::mov_w(0, 0));
+    w.put(runtime_words::sub_reg(0, ZERO, 0));
+    w.bind(done);
+    close_frame(&mut w);
+    w.finish();
+    w
+}

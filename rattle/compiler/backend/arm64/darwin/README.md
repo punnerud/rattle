@@ -73,7 +73,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
 | `lemmas/Copying.antt` | `copying_is_not_covered`: the check that no word writes SP refuses a `_call_c` that copies arguments to the stack | proved |
 | `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
-| `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
+| `lemmas/Checked.antt` | `panics_is_outside`: a program that writes a message before it aborts is outside the theorem if it has no routine for `write`, because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
@@ -146,7 +146,8 @@ Such a program needs one premise more, `HasThreads`: what macOS promises of the 
 `ThreadedWhole.antt` has a program with the six routines that meets every premise, but its `main` starts no thread.
 What the memory order of ARM64 allows a program that does start threads is in `lemmas/Sourced.antt`
 ([see order](../order/README.md#from-a-safe-source-on-macos)): it takes `StartsAsAsked` too (assumption 21 below), and no program is
-yet shown to meet every premise of it at once.
+yet shown to meet every premise of it at once. It doesn't yet cover a real program's started thread, which calls
+`pthread_self` before its function: the theorem follows a thread only up to such a call.
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
@@ -157,8 +158,13 @@ yet shown to meet every premise of it at once.
   a proof**, `getpid()` in the example `AskingWhole.antt`, so no other program that calls C is covered.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call in it, and one with a mapping, a thread, a wait or a wake unless the program is
-  linked with the six routines for those. A program has all six or none. A panic with a message calls `write`,
-  so it passes only with that routine. A bare `abort` always passes, since the backend has a trap for it.
+  linked with the six routines for those. A program has all six or none. A bare `abort` always passes, since the
+  backend has a trap for it.
+- **Panics with a message** are of two kinds. `std`'s `panic!` prints with an ordinary `write`, on Linux too, so it
+  passes with that routine. **The theorem says nothing yet about a program that can reach one of `core`'s panics with a
+  message**: they make MIR's system call `report`, which the check never lets through. The original covers those
+  through its own event, `report`, which it allows only where the claim says `may_panic`. The runtime for macOS sends a
+  report as a plain `write` to descriptor 2 (`runtime/darwin/threads.c`), so covering it needs more than a line here.
 - **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used, and
   `__error` and `OSAtomicAdd32` if either is. With threads, `thread_names` follow from the seventh on. `pread` comes
   after those, with `read`. A C function's address is among the first 32.
@@ -250,7 +256,7 @@ isn't one of the two functions that find a failure's number (`AreApart`). `askin
   that was changed, at a claim about what the code does, or at what a word means. A lemma that spells the old word,
   a missing name, or types that no longer fit show nothing.
 
-`Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
+`Checked.antt` shows what stays outside. A function that checks something, writes a message with `write` and aborts is refused
 (`panics_is_refused`), and a program with it can't have `Suits` without a routine for `write`, because of the field
 `keeps` alone (`panics_is_outside`). With one it passes the check (`panics_is_taken`). The same function without the
 message is accepted either way (`stops_is_taken`).
@@ -273,12 +279,16 @@ V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
 - **Premises about our own code**: `_lend`, the program's code and `_take_back` each come to the word after the call to it. They
   may ask the kernel on the way (`Way`), and what the thread may read and write can be something else afterwards, as when
   `_lend` maps a stack. After each of them the thread still has the block, the frame and the 4096 bytes below the block (`IsReady`).
-  **None of this is proved from the two routines' own words**, and no contract says yet which words they are.
+  **None of this is proved from the two routines' own words.** `hosted` proves which instructions each of them is
+  (`Lends` and `TakesBack` in `abi/ffi/hosted/specs/Entry.antt`), but not what those do.
 - **That they leave SP and `_enter`'s frame alone is no premise where they run with rights that leave the frame out**
   (`code_keeps`, `lend_keeps`, `take_back_keeps`, by `Within.antt`): no step of theirs writes SP or what they may not write.
   This covers only a stretch that asks the kernel for nothing. `_lend` asks it when it maps a stack, and so may the program's
   code, so for those it is still a premise.
 - **What it assumes about C** is 23 [below](#what-is-assumed).
+- **Its wrong variants**: `tests/wrong.py` has 7, all refused. 5 of those refusals count: registers that come back from the wrong
+  place, SP off by 16 at the return, V14 and V15 left out, the block kept in X21 while the code runs, and X22 stored in the
+  block's place. The other 2 let the code write the word at its SP, or C's registers in the frame, and show only that these premises are used.
 - **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
   about `from_c`, by which a thread's end comes in.
 
@@ -322,6 +332,30 @@ theorem above.
   to start the program. It can't make it do something else.
 - `arm64_loading`'s `linked_implements` takes `HasProgram`, which is about a process of x86's Linux. On macOS
   `linked_image` stands in its place, and `image_implements` does the rest.
+
+### A trial: calls by name from one routine
+
+`specs/ByName.antt` gives a row for `close`, `openat` and `fstat`, and `lemmas/Named.antt` proves one routine for a row,
+up to the call of the row's function. The runtime doesn't emit it. What it takes for granted is `Behaves`:
+
+- **`close`, `__openat` and `fstat`** take their arguments in X0 to X3 and do what `bsd/syscalls.master` and the calls'
+  own code in Apple's published kernel say. `__openat` is libSystem's name for the call itself: exported, listed in the
+  SDK's `libsystem_kernel.tbd` and documented nowhere, as `__ulock_wait` and `write$NOCANCEL` are. `openat` takes the
+  mode on the stack, where no routine may write. `runtime/darwin/tests/test_named.c` tries all three.
+- **A success is below 2^31 for an `int` function and below 2^63 for a `long` one**, and -1 is the only other answer
+  (`Answered` in `specs/ByName.antt`). That is assumed of macOS. The C types are `int`, `ssize_t` and `off_t`, which are
+  signed, and the manual's RETURN VALUES say a success is a count, a descriptor, an offset or 0, and a failure -1.
+  `lseek` is the row where this may be false: on a device that can't seek, the manual calls the offset undefined, so
+  another negative number isn't ruled out there. `sysconf` answers -1 without setting `errno` for what has no limit; the
+  table lets a program ask only for the number of processors. A function that never fails (`getuid`) answers below 2^32.
+  The upper half of X0 after an `int` is the function's to choose (AAPCS64): no row says anything of it.
+- A failure is -1 in W0, and `__error` points to macOS's number for it. No row renumbers it, so what reads Linux's
+  numbers of errors would have to change.
+- That the other registers and memory come back as the calling convention and the row say (`RowReturns`).
+
+`specs/Reporting.antt` says what covering `core`'s panics with a message would take for granted: a call of
+`write$NOCANCEL` with descriptor 2, which the runtime's `report` makes, is MIR's event `report`. **No theorem uses it
+yet.** `Quiet.antt` still refuses such a program.
 
 ### The routines that call libSystem
 
@@ -518,11 +552,10 @@ It also has 18 changes to what `threads_never_race` says: that a step leaves the
 threads race along a run, and that two atomics on a common byte are on the same bytes unless the source mixes sizes.
 
 The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. They were checked
-for x86-64 on an M1 on 24 December 2026, with everything else that has changed since `main`: contracts, theorem and typing of 76
-of the 77 crates that have a theorem and that a change reaches, `rattle` among them. The last, `proof_terms`, has its contracts
-accepted, and its theorem was still being checked when this was written. The run used stored results, so it wasn't from nothing, and AnTT's
-second checker hasn't read it. 38 of the crates were checked at `63fd5984a`, and the others at `f48b8d648`, after
-a change to a proof of `runtime_theory` that doesn't reach the 38.
+for x86-64 on an M1 on 24 December 2026, with everything else that has changed since `main`: contracts, theorem and typing of all 77
+crates that have a theorem and that a change reaches, `rattle` among them. The run used stored results, so it wasn't from nothing, and AnTT's
+second checker hasn't read it. 39 of the crates were checked at `63fd5984a`, and the others at `f48b8d648`, after
+a change to a proof of `runtime_theory` that doesn't reach the 39.
 
 `tests/programs.py OUT` lets `write` make the files of the five programs from the objects that the theorems are about,
 which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.
