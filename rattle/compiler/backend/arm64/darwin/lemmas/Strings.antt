@@ -7,12 +7,17 @@ from Rattle.arm64_darwin.specs.Dyld use HasStrings, string_at, strings_size
 from Rattle.arm64_darwin.specs.Lemmas.Given use number_is_load
 from Rattle.arm64_darwin.specs.Lemmas.Listed use passes
 from Rattle.arm64_darwin.specs.MachO use number
-from Rattle.assembler.specs.Machine use load
-from Rattle.runtime_theory.specs.Lemmas.Copying use HasList
+from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.runtime_theory.specs.Lemmas.Bounds use with_words
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes, stored_byte
+from Rattle.runtime_theory.specs.Lemmas.Copying use
+    HasList, copy_bytes, list_bytes, list_keeps_source, put_list, put_text, text_bytes, with_copy
 from Rattle.runtime_theory.specs.Lemmas.Environment use HasText
 from native.List use get_or, length
 from std.Bool use Bool, true
 from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ (source : (address : ℕ) → Bool) (ram : ℕ → ℕ)
@@ -89,3 +94,61 @@ mod _ (source : (address : ℕ) → Bool) (ram : ℕ → ℕ)
           (omega only low)
           (λ address inside. may_list address (omega only inside))
           λ address inside. may_text address (omega only inside))
+
+-- What is written is bytes.
+pub stored_are : (count at word : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (stored count at word bytes)
+stored_are count at word bytes are_bytes =
+    λ address. omega only (are_bytes address, stored_byte count at word bytes address)
+
+text_are : (text : List ℕ) (row : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (put_text true text row bytes)
+text_are [] row bytes are_bytes = stored_are 1 row 0 bytes are_bytes
+text_are (code ∷ rest) row bytes are_bytes =
+    text_are rest (row + 1) (stored 1 row code bytes) (stored_are 1 row code bytes are_bytes)
+
+list_are : (texts : List (List ℕ)) (slot row : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (put_list true texts slot row bytes)
+list_are [] _ _ _ are_bytes = are_bytes
+list_are (text ∷ rest) slot row bytes are_bytes =
+    list_are rest (slot + 8) (row + length text + 1)
+      (put_text true text row (stored 8 slot row bytes))
+      (text_are text row (stored 8 slot row bytes) (stored_are 8 slot row bytes are_bytes))
+
+pub copy_are : (arguments variables : List (List ℕ)) (new : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (with_copy arguments variables new bytes)
+copy_are arguments variables new bytes are_bytes =
+    let row = new + list_bytes arguments variables in
+    list_are variables (new + 8 * length arguments + 8) (row + text_bytes arguments)
+      (put_list true arguments new row bytes) (list_are arguments new row bytes are_bytes)
+
+-- The copy writes only the block that it goes to.
+pub copy_keeps : (source : ℕ → Bool) (old bytes : ℕ → ℕ) (arguments variables : List (List ℕ))
+    (new : ℕ)
+    → ((address : ℕ) → source address ≡ true
+      → (address < new) ⊎ (new + copy_bytes arguments variables ≤ address))
+    → ((address : ℕ) → source address ≡ true → bytes address ≡ old address)
+    → (address : ℕ) → source address ≡ true
+    → with_copy arguments variables new bytes address ≡ old address
+copy_keeps source old bytes arguments variables new apart agrees =
+    let row = new + list_bytes arguments variables in
+    let high = new + copy_bytes arguments variables in
+    let first = list_keeps_source source old true new high (λ _. apart) arguments new row bytes
+          (omega only) (omega only) agrees in
+    list_keeps_source source old true new high (λ _. apart) variables
+      (new + 8 * length arguments + 8) (row + text_bytes arguments)
+      (put_list true arguments new row bytes) (omega only) (omega only) first
+
+pub words_beside : (words : List ℕ) (at : ℕ) (bytes : ℕ → ℕ) (address : ℕ)
+    → (address < at) ⊎ (at + 8 * length words ≤ address)
+    → with_words words at bytes address ≡ bytes address
+words_beside [] _ _ _ _ = refl
+words_beside (first ∷ rest) at bytes address outside =
+    words_beside rest (at + 8) (stored 8 at first bytes) address (omega only outside)
+    ∙ (stored_writes 8 at first bytes).keeps address (omega only outside)
+
+pub words_are : (words : List ℕ) (at : ℕ) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (with_words words at bytes)
+words_are [] _ _ are_bytes = are_bytes
+words_are (first ∷ rest) at bytes are_bytes =
+    words_are rest (at + 8) (stored 8 at first bytes) (stored_are 8 at first bytes are_bytes)
