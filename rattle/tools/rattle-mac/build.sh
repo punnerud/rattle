@@ -187,6 +187,12 @@ else  # the driver compiles the Rattle crates into its own work folder and cache
 fi
 
 # --- 1. plan ----------------------------------------------------------------------------------------
+# A Mac's std is library/std with std/macos in front of it (lay_std.py), laid in the work folder.
+given_library=$library
+if [ -d "$library/std/macos" ]; then
+  python3 -B "$here/lay_std.py" "$work/library" "$library" || die "can't lay the Mac's std from $library"
+  library=$work/library
+fi
 program=$(python3 "$here/crates.py" plan "$crates" "$library" "$work") || exit 1
 plan=$work/plan.json
 q() { python3 -c "import json,sys; p=json.load(open('$plan')); $1"; }
@@ -266,8 +272,8 @@ rust_importers=$(for r in $(q 'print(" ".join(r["root"] for r in p["rattle"] if 
 proved_objects=
 if [ $prove = 1 ]; then
   fail_prove() { echo "error: --prove: $*" >&2; exit 5; }
-  [ "$(cd "$library" && pwd -P)" = "$(cd "$tree/library" && pwd -P)" ] ||
-    fail_prove "the driver proves this tree's library ($tree/library), so --library $library can't be used with it"
+  [ "$(cd "$given_library" && pwd -P)" = "$(cd "$tree/library" && pwd -P)" ] ||
+    fail_prove "the driver proves this tree's library ($tree/library), so --library $given_library can't be used with it"
   [ ${#axioms[@]} = 0 ] || fail_prove "rattle-prove takes a crate's axioms from its BUILD.bazel (axioms = [...]), not from --axiom"
   if [ -z "${RATTLE_PROVE:-}" ]; then
     for c in "$tree"/tools/prove/rattle-prove "$(command -v rattle-prove)"; do
