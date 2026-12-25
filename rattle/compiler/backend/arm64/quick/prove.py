@@ -49,7 +49,7 @@ specializer_rules {P}quick-specialize/rules core std
 specializer_passes {P}quick-specialize/passes core specializer_rules std
 mir_library {B}bodies core foreign layout codegen object base memo encoding goal_lemmas std_lemmas limits mir pool std
 resume {P}common/resume core specializer_rules base stack goal_lemmas limits mir std
-folded {P}statics/executable core codegen link object mir std
+folded {P}statics/executable core codegen link object inlined mir std
 static_loads {P}statics/pass core codegen folded base goal_lemmas std_lemmas mir pool std
 base_slices compiler/base/slices core std
 specializer {P}quick-specialize core layout recipes mir_library codegen fallback resume specializer_passes specializer_rules folded static_loads base base_slices stack walk goal_lemmas std_lemmas limits mir std
