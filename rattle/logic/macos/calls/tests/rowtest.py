@@ -23,7 +23,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # What is no fault. A call may leave part of an output as it was: F_GETPATH writes only the path and its zero, and
 # `nanosleep` writes what is left of the time only when a signal ends it.
-EXPECTED = {"fcntl_getpath": "FILLS LESS THAN CLAIMED", "nanosleep": "FILLS LESS THAN CLAIMED"}
+EXPECTED = {"fcntl_getpath": "FILLS LESS THAN CLAIMED", "nanosleep": "FILLS LESS THAN CLAIMED",
+    # The vectored calls and the messages are wrong as rows, since the memory is a list's buffers. `Behaves` leaves them
+    # out, and here they show that such a row is caught.
+    "readv": "WRITES THROUGH A POINTER", "preadv": "WRITES THROUGH A POINTER", "recvmsg": "WRITES THROUGH A POINTER",
+    "writev": "READS THROUGH A POINTER", "pwritev": "READS THROUGH A POINTER", "sendmsg": "READS THROUGH A POINTER"}
 
 def parse(text):
  rows=[]
@@ -55,7 +59,7 @@ S("ioctl_tiocgeta",'int m,f; openpty(&m,&f,0,0,0);',"f","TIOCGETA",None); S("ioc
 S("pipe","",None); S("fcopyfile_data",F+'int g=mk("g.tmp",""); lseek(f,0,0);',"f","g","0","COPYFILE_DATA")
 S("poll",'int v[2]; pipe(v); struct pollfd q[3]={{v[0],POLLIN,0},{v[1],POLLOUT,0},{-1,0,0}};','PUT(p,q,sizeof q)',"3","0")
 S("kqueue","")
-K='int k=kqueue(); int v[2]; pipe(v); struct kevent q[2]; EV_SET(q,v[1],EVFILT_WRITE,EV_ADD|EV_RECEIPT,0,0,0); EV_SET(q+1,v[0],EVFILT_READ,EV_ADD|EV_RECEIPT,0,0,0); struct timespec z={0,0};'
+K='int k=kqueue(); int v[2]; pipe(v); struct kevent q[2]; EV_SET(q,v[1],EVFILT_WRITE,EV_ADD|EV_RECEIPT,0,0,side); EV_SET(q+1,v[0],EVFILT_READ,EV_ADD|EV_RECEIPT,0,0,side+64); struct timespec z={0,0};'
 # Events that wait to be taken: the pipe can be written and read.
 W=K+'write(v[1],"x",1); q[0].flags=q[1].flags=EV_ADD; kevent(k,q,2,0,0,0);'
 S("kevent",W,"k","0","0",None,"2","PUT(p,&z,16)"); S("kevent_change",K+"q[0].flags=q[1].flags=EV_ADD;","k","PUT(p,q,sizeof q)","2","0","0","0")
@@ -116,7 +120,7 @@ def run_in(folder, rows, watch=False):
         # its arguments in registers, where C declares the function with `...`.
         in_library=("__"+sym) if name in FIXED else sym
         loose=f'((long(*)({",".join(["long"]*len(raw)) or "void"}))dlsym(RTLD_DEFAULT,"{in_library}"))({", ".join(raw)})'
-        body.append(f'static long t_{label}(int how,unsigned char**b){{ {setup} {" ".join(fill)} if(watching)snapshot(); errno=77; long r=dirty?{cast.replace("(long)","(long)",1)}{loose}:{cast}{sym}({", ".join(call)}); if(watching)report("{name}",r,{first},{second},{filled}); return r; }}')
+        body.append(f'static long t_{label}(int how,unsigned char**b){{ {setup} {" ".join(fill)} if(watching)snapshot(); side_before(); errno=77; long r=dirty?{cast.replace("(long)","(long)",1)}{loose}:{cast}{sym}({", ".join(call)}); side_after(); if(watching)report("{name}",r,{first},{second},{filled}); return r; }}')
         counted=[i for i,k in enumerate(ks) if re.match(r"\(?output",k) and k.endswith("true")]
         if label==name:         body.append(f'static const int c_{name}[]={{{"".join(str(i)+"," for i in counted)}-1}};')
     for name,sym,res,ks in rows:
@@ -229,7 +233,7 @@ def main():
     if len(rows) < 60: sys.exit(f"read only {len(rows)} rows")
     found = run(rows)
     for name, _, _, _ in rows: print(found[name][1])
-    wrong = [name for name, (ended, _) in found.items() if ended != "ok" and EXPECTED.get(name) != ended]
+    wrong = [name for name, (ended, _) in found.items() if ended != EXPECTED.get(name, "ok")]
     print(f"{len(rows)} functions, {len(wrong)} wrong" + "".join(f" {name}" for name in wrong))
     calls, differ = descriptors(rows, descriptor_table())
     for line in differ: print("descriptors:", line)
