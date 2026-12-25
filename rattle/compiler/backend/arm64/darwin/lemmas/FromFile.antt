@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What holds of the process that macOS makes of any file that `macho_image` writes, before its first instruction.
+--
+-- It is about the file of any objects, and the objects' bytes come with it in `image.program`, which is `HoldsAll`:
+-- each item's bytes are at its address, with its references filled in. So it says where the program's code, its
+-- statics and the stubs of libSystem's functions are, and nothing about what any of them does.
+--
+-- LEFT OUT: a program with a pointer in a static other than a slot, which `write` refuses, so every program on `std`.
+-- `pointers_hold` is stated for such pointers already, and is empty until the writer emits rebases. A slot gets its
+-- value from the start and not from the loader.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process, user_end
+from Rattle.arm64_darwin.specs.Lemmas.Linked use
+    bound_may_be_read, code_may_execute, code_may_read, image_is_low, import_is_bound,
+    import_may_be_read, linked_base, linked_image, linked_ram, small_locals, starts_at_start,
+    variables_may_change
+from Rattle.arm64_darwin.specs.MachO use Name, page
+from Rattle.arm64_darwin.specs.Writing use file_of, first_address
+from Rattle.arm64_loading.specs.Image use Image, address_in
+from Rattle.assembler.specs.Machine use load
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Lemmas.Lists use All-flat_map_iff
+from Rattle.link.specs.Link use definitions_of, is_code
+from Rattle.link.specs.Memory use rights_of
+from Rattle.macho_image.specs.Image use HasOnlySlots, IsLinked, is_slot
+from Rattle.object.specs.Contents use pointers_of, size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use LocalsEnd, Marker, Pointer, Runtime, Start, symbol-Symbol as Symbol
+from RattleLemmas.Quantifiers use All
+from native.List use get_or, length
+from std.Bool use false, false≢true, true
+from std.List use List
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+pub record IsInProcess (objects : List Object) (names : List Name) (process : Process) : Type 1 where
+  pub image : Image objects
+  pub ram_is : image.ram ≡ process.bytes
+  pub base_is : image.program.base ≡ process.slide + first_address
+  pub begins : process.registers.pc ≡ address_in image (Runtime Start)
+  pub code_executes : (k : ℕ) (default : Definition)
+      → k < length (definitions_of objects)
+      → let it = get_or (definitions_of objects) k default in
+        is_code it.contents ≡ true
+        → (i : ℕ) → i < size_of it.contents
+        → process.may_execute (address_in image (symbol_of it) + i) ≡ true
+  pub code_reads : (k : ℕ) (default : Definition)
+      → k < length (definitions_of objects)
+      → let it = get_or (definitions_of objects) k default in
+        is_code it.contents ≡ true
+        → (i : ℕ) → i < size_of it.contents
+        → process.may_read (address_in image (symbol_of it) + i) ≡ true
+  pub variables_change : (k : ℕ) (default : Definition)
+      → k < length (definitions_of objects)
+      → let it = get_or (definitions_of objects) k default in
+        (rights_of it.contents).may_write ≡ true
+        → (i : ℕ) → i < size_of it.contents
+        → process.may_write (address_in image (symbol_of it) + i) ≡ true
+  -- `dyld` has put each function of libSystem in the table after the last item, in the names' order.
+  pub bound : (k : ℕ) (default : Name)
+      → k < length names
+      → load 8 (address_in image (Marker LocalsEnd) + 8 * k) process.bytes
+        ≡ process.address_of (get_or names k default)
+  pub bound_reads : (k i : ℕ)
+      → k < length names
+      → i < 8
+      → process.may_read (address_in image (Marker LocalsEnd) + 8 * k + i) ≡ true
+  pub table_is_low : address_in image (Marker LocalsEnd) + page ≤ user_end
+  -- Each pointer in a static to an item holds that item's address.
+  pub pointers_hold : (k : ℕ) (default : Definition)
+      → k < length (definitions_of objects)
+      → let it = get_or (definitions_of objects) k default in
+        (j : ℕ) (other : Pointer)
+        → j < length (pointers_of it.contents)
+        → let pointer = get_or (pointers_of it.contents) j other in
+          is_slot pointer.target ≡ false
+          → load 8 (address_in image (symbol_of it) + pointer.offset) image.ram
+            ≡ address_in image pointer.target + pointer.addend
+
+every_pointer_is_a_slot : {objects : List Object} {names : List Name} {file : Bytes}
+    (linked : IsLinked objects names file)
+    → All HasOnlySlots (definitions_of objects)
+every_pointer_is_a_slot {objects} linked =
+    (All-flat_map_iff HasOnlySlots (λ (object : Object). object.definitions) objects).1
+      linked.only_slots
+
+pub is_in_process : {objects : List Object} {names : List Name} {file : Bytes} {process : Process}
+    (linked : IsLinked objects names file)
+    → IsLoaded (file_of file) process
+    → IsInProcess objects names process
+is_in_process {objects} {names} linked loaded =
+    let small = small_locals linked in
+    record {
+      image = linked_image linked loaded small;
+      ram_is = linked_ram linked loaded small;
+      base_is = linked_base linked loaded small;
+      begins = starts_at_start linked loaded small;
+      code_executes = code_may_execute linked loaded small;
+      code_reads = code_may_read linked loaded small;
+      variables_change = variables_may_change linked loaded small;
+      bound = import_is_bound linked loaded small;
+      bound_reads = import_may_be_read linked loaded small;
+      table_is_low = image_is_low linked loaded small;
+      pointers_hold = λ k default inside j other within not_slot.
+          let it = get_or (definitions_of objects) k default in
+          let slot = every_pointer_is_a_slot linked k default inside j other within in
+          absurd (false≢true (sym not_slot ∙ slot));
+    }
