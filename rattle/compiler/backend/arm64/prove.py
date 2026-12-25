@@ -1065,7 +1065,7 @@ WRONG_ROUTINES = [
     ("a routine too many, which isn't made of words", "runtime", MACOS, "        crate::inputs::bounds(),\n    ];",
      '        crate::inputs::bounds(),\n        crate::routine(Runtime::Copy, "_copy", crate::breakpoint()),\n    ];', "runtime/proofs/Answers/MacObject.antt"),
     ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&begin::ends(), main));",
-     "asm.append(&crate::breakpoint());", "macos_arm64-start_code-returns-goal"),
+     "asm.append(&code_of(&begin::ends(), main));\n        asm.append(&crate::breakpoint());", "runtime/proofs/Answers/OwnStart.antt"),
     # The claim is about how many words the frame has. That they keep C's registers isn't said yet: M7.6.
     ("a frame for C without q14 and q15", "runtime", START, "for pair in 0..4u32 {\n        w.put(runtime_words::stp_q(", "for pair in 0..3u32 {\n        w.put(runtime_words::stp_q(",
      "macos_arm64-start-open_c_frame-returns-goal"),
@@ -1119,6 +1119,8 @@ WRONG_STEPS = [
      "w.put(runtime_words::mov_reg(25, 26));"),
     (STEPS_BEGIN, "macos_arm64-begin-reads_setting", "w.put(runtime_words::sub_imm(9, 9, 48));",
      "w.put(runtime_words::sub_imm(9, 9, 47));"),
+    (STEPS_BEGIN, "macos_arm64-begin-keeps_a_page", "w.put(runtime_words::add_imm(SP, SP, 128));",
+     "w.put(runtime_words::add_imm(SP, SP, 112));"),
     (STEPS_BEGIN, "macos_arm64-begin-maps_stack", "w.put(runtime_words::add_reg(4, 28, 27));",
      "w.put(runtime_words::add_reg(4, 28, 28));"),
     (STEPS_BEGIN, "macos_arm64-begin-ends", "w.put(runtime_words::and_low_byte(0, 0));",
