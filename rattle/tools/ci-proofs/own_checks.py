@@ -5,7 +5,7 @@
 `x86-original` runs reference/check.sh, lemmas_test and trusted_test, and checks each AnTT library that no logic step reads, as bazel/check_antt.sh
 does. `antt-tests` runs AnTT's own `cargo test` on Linux, where all of its tests can run. No step of the two is ever taken from an earlier run.
 `hardware` also has two steps from here: AnTT gets its memory from the system by numbers of its own, and those for macOS are used only on a Mac."""
-import json, os, re, sys, tempfile, time
+import json, os, re, shutil, sys, tempfile, time
 import lemmas, one_step, original, trusted
 
 RATTLE = lemmas.RATTLE
@@ -49,13 +49,37 @@ MAC_TABLES = [f"logic/macos/{name}" for name in ("calls", "signatures", "system"
 def mac_steps(): return [f"macOS's table {folder}" for folder in MAC_TABLES]
 
 
-def run_mac_tables(result):
+def lay_out_mac_tables(prove, at):
+    """The crates of the table and what they mount, in a folder of their own. The call table that they mount is not in git: it is made
+    here from the commit's model of x86, as for the proofs, so it can't be an old one."""
+    shutil.copytree(f"{prove.REPO}/rattle/logic", f"{at}/rattle/logic", symlinks=True)
+    for folder in ("antt", "rattle/antt", "rattle/third_party"): os.symlink(f"{prove.REPO}/{folder}", f"{at}/{folder}")
+    prove.call_table(at)
+    return f"{at}/rattle"
+
+
+def missing_mounts(root, folder):
+    """What AnTT wouldn't find, of the crate and of all that it mounts: a source folder with no Lib.antt, and a link that ends
+    nowhere. A project file that isn't there raises."""
+    gone = []
+    for at, its in projects(f"{root}/{folder}").items():
+        src = os.path.normpath(os.path.join(os.path.dirname(at), its.get("src", "src")))
+        if not os.path.isfile(f"{src}/Lib.antt"): gone.append(src)
+        gone += [f"{d}/{n}" for d, _, names in os.walk(src) for n in names if not os.path.exists(f"{d}/{n}")]
+    return sorted(gone)
+
+
+def run_mac_tables(result, prove):
     antt, threads = os.environ["ANTT"], os.environ.get("THREADS", "4")
-    for folder in MAC_TABLES:
-        name = f"macOS's table {folder}"
-        if more := axioms_of(f"{RATTLE}/{folder}") - AXIOMS:
-            print(f"{name}: a project file lists {', '.join(sorted(more))}"); result.step(name, "refused"); continue
-        run_antt(result, name, [antt, "check", "-j", threads, folder + "/src"], RATTLE, lambda text: re.search(r" \d+ declaration\(s\) admitted, 0 not\b", text))
+    with tempfile.TemporaryDirectory() as at:
+        root = lay_out_mac_tables(prove, os.path.realpath(at))
+        for folder in MAC_TABLES:
+            name = f"macOS's table {folder}"
+            if more := axioms_of(f"{root}/{folder}") - AXIOMS:
+                print(f"{name}: a project file lists {', '.join(sorted(more))}"); result.step(name, "refused"); continue
+            if gone := missing_mounts(root, folder):
+                print(f"{name}: a library that it mounts has no Lib.antt: {', '.join(gone)}"); result.step(name, "refused"); continue
+            run_antt(result, name, [antt, "check", "-j", threads, folder + "/src"], root, lambda text: re.search(r" \d+ declaration\(s\) admitted, 0 not\b", text))
 
 
 def projects(folder, found=None):

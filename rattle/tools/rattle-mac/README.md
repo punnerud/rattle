@@ -138,6 +138,9 @@ fail the build. So does code that needs type tables at run time, and the error n
 a `dyn`'s method does, and in std `thread::spawn`, files and `lock().unwrap()` do. Rust crates,
 `--quick`, `--prove`, `--self-link`, `--axiom` and `--link-option` are refused.
 It is slow with much data, minutes for 256 MB, and [untested above that](../../tests/rattle-mac/large-programs.md).
+The MIR of the library crates is made once and kept in the store, in `mir/` (`library_mir.py`): a change of
+the compiler, of a library source or of its path makes it again. The MIR of crates with other names is made
+every time. Old entries are not removed: `mir/` can be deleted at any time.
 [The LLVM backend](../variant-b-llvm/README.md) is a tested prototype: compare the program's results with a
 baseline build. `tests/rattle-mac/unproved-o3.sh` does so for a program that calls C.
 
@@ -162,14 +165,15 @@ refuses the crate. Only a program crate over the standard library is checked.
 from what it proved. It stops with exit 5 if a proof fails, and then writes no OUT. The Rust and C crates are
 not given to the driver.
 
-- The driver compiles every Rattle crate itself (`object --baseline`), from the sources that its verdict holds
-  for. It proves and compiles `std` with `--feature std/linux-calls` (see below). selfbuild and its store are
+- It proves and compiles `std` with `--feature std/linux-calls` (see below). selfbuild and its store are
   not used, nor the library bundle: their `std` is the unproved one.
-- **No Rust or C crates:** OUT is the executable that the driver writes, copied from `OUT.build/prove/`, with the
-  MIR that the verdict checked beside it there (`.mir`). The driver links it with `rattle link --executable`
-  (P5.1's writer) when your `rattle` has it, else with `cc`, so `--self-link` makes no difference here.
+- **No Rust or C crates:** OUT is the executable that the driver writes, copied from `OUT.build/prove/`. The verdict
+  itself compiles it, with the baseline generator, from the MIR that it checked, as on Linux. So the sources can't
+  differ from what was proved. `--self-link` makes no difference here.
 - **Rust or C crates** (or an `extern "Rust"` block, which needs shims): the driver stops before the link
-  (`--no-link`) and lists its objects in `OUT.build/prove/objects.tsv`. build.sh then makes the shims against the
+  (`--no-link`) and lists its objects in `OUT.build/prove/objects.tsv`. These it compiles from the sources
+  (`object --baseline`), after the verdict, and it refuses if one of them has changed since before the proofs.
+  build.sh then makes the shims against the
   driver's interfaces, builds the Rust and C crates, and links the driver's objects (in its order, with its
   runtime C half) with them, as above: `OUT.build/link.objects` lists what went into `rattle link`.
 - `--axiom` and `--library` are refused with `--prove`: the driver takes a crate's axioms from its
@@ -183,7 +187,7 @@ not given to the driver.
 - `tests/rattle-mac/prove.sh` checks that `--prove`'s OUT is the proved build.
 - `tests/rattle-mac/llvm-c.sh WORK` and `tests/rattle-mac/llvm-constants.sh WORK` compare the LLVM lowering of
   `extern "C"` and of constants with the baseline.
-- `RATTLE_BIN=... tests/rattle-mac/verdict-target.sh` checks that a verdict for aarch64-macos needs `--mir`.
+- `RATTLE_BIN=... tests/rattle-mac/verdict-target.sh` checks when a verdict for aarch64-macos writes a program.
 - `RATTLE_BIN=... tests/rattle-mac/near-jumps.sh WORK` checks the encoder's jumps in a function of 128 MiB less four bytes, where one word reaches from end to end, and that 128 MiB takes the long form. It also runs programs with calls over 128 MiB: the linker refuses a short call by the function's name, and with `--far-calls` the same program is right.
 - `RATTLE_BIN=... tests/rattle-mac/call-kinds.sh WORK [baseline|far|mixed|quick|o3]...` builds a program that calls C, is called by it and starts threads with each part of the compiler, and checks that every call in it is `BL` or `BLR` and every return is `RET`. Other branches give right answers, but the processor mispredicts the returns, so no other test finds them. `far` has `--far-calls` everywhere, and `mixed` in the program's own crates but not in the library. `call_kinds.py PROGRAM...` checks programs that are built.
 - `RATTLE_BIN=... tests/rattle-mac/large-memory.sh WORK` checks that a program of 2 GiB or more of memory is refused, and that one from 2.04 GB gets a warning ([why](../../tests/rattle-mac/large-programs.md)).
@@ -191,6 +195,7 @@ not given to the driver.
 - `RATTLE_BIN=... tests/rattle-mac/large-link.sh WORK` checks what happens above that limit if a later `ld` refuses the option.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
 - `RATTLE_BIN=... tests/rattle-mac/min-macos.sh WORK` checks the oldest macOS in the header of each kind of output, and that macOS 13.0 has the calls.
+- `tests/rattle-mac/library_mir_test.py` checks the store of the library's MIR with a stand-in compiler.
 - `tests/rattle-mac/redundant.sh WORK` tests [`library/redundant`](../../library/redundant/README.md), and that quick
   and LLVM `-O3` don't merge its runs.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large
@@ -200,7 +205,8 @@ not given to the driver.
 ## What is proved and what is trusted
 
 - **Rattle crates keep their proofs.** A proof is about a crate's MIR. `--prove` checks those proofs, and the
-  executable is compiled from the sources that the verdict holds for. Its machine code is not proved (below).
+  executable is compiled from that MIR, or from the same sources if Rust or C is linked in. Its machine code is not
+  proved (below).
 - **A proved build and an unproved one use different system-call layers.** A proved macOS build goes through
   the Linux-call layer and the runtime's shim: `std` is proved and compiled with `--feature std/linux-calls`, so
   it makes Linux's system calls, and `compiler/backend/runtime/darwin/shim.c` carries each one out with

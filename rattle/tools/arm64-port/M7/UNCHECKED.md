@@ -42,3 +42,16 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 | --- | --- |
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |
+
+## What a macOS verdict says that isn't macOS
+
+A verdict for `aarch64-macos` reads `IsVerified x86_64 limits macos_calls linux_loader code main guarantee`. Only the table of
+calls is macOS's in it.
+
+| Part | What isn't known |
+| --- | --- |
+| Page size | `x86_64` has 4096 bytes and a Mac 16384, so the statement allows unmapping or remapping a part aligned to 4096, which macOS doesn't do as stated |
+| Past a mapping | nothing promises a fault: an access past a mapping's end, or in an unmapped part, is a fault of the MIR, which a verified program is proved never to make, and the theorem says nothing of what the machine does there. A part that a program unmaps is so no guard page on a Mac, and the statement never said that it was |
+| Target | the fix is an `aarch64_macos` target through the backend's proofs, which rewrite the target to `x86_64` in many places (237 by roscopeco's count). Not done |
+| Loader | nothing `linux_loader` says is false of macOS's data, but the claim it makes about the start is proved for Linux's start. On a Mac a reader has to trust the start, which this verdict doesn't cover: a `macos_loader` of its own isn't written |
+| Executable | the theorem is about MIR. The executable comes from the baseline generator and the runtime |

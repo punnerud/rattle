@@ -14,8 +14,8 @@ sys.path.insert(0, str(HERE.parent / "M7-writes"))
 from measure import section
 
 # The corresponding M5-quick/atomic.rt functions and instruction indices.
-SITES = {"publish": ("publish", 1), "observe": ("observe", 3),
-         "atomic": ("add", 1), "bits": ("attempt", 6)}
+SITES = {"publish": ("publish", 1), "observe": ("observe", 1),
+         "atomic": ("add", 1), "bits": ("attempt", 5)}
 
 
 def extract(obj):

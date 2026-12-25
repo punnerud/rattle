@@ -34,6 +34,13 @@ ir=$work/optimized.build/llvm/optimized.ll
 grep -q '^define ' "$ir"
 if grep -qE ' (nsw|nuw) ' "$ir"; then echo "FAIL: LLVM was told a proof's facts" >&2; exit 1; fi
 
+# Another build takes the library's MIR from the store, and is the same.
+"$build" "$programs/app.crates" -o "$work/again/optimized" --unproved-o3 2>&1 | tee "$work/again.log"
+grep -q 'phase mir .*(from the store: core os access global alloc heap std)' "$work/again.log"
+for file in "$work"/optimized.build/llvm/*.mir "$ir"; do
+  cmp "$file" "$work/again/optimized.build/llvm/$(basename "$file")" || { echo 'FAIL: the store changed the build' >&2; exit 1; }
+done
+
 refuses() { # MESSAGE CRATES OPTION...
   local message=$1 crates=$2
   shift 2

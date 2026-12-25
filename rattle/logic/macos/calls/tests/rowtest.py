@@ -53,7 +53,9 @@ S("pipe","",None); S("fcopyfile_data",F+'int g=mk("g.tmp",""); lseek(f,0,0);',"f
 S("poll",'int v[2]; pipe(v); struct pollfd q[3]={{v[0],POLLIN,0},{v[1],POLLOUT,0},{-1,0,0}};','PUT(p,q,sizeof q)',"3","0")
 S("kqueue","")
 K='int k=kqueue(); int v[2]; pipe(v); struct kevent q[2]; EV_SET(q,v[1],EVFILT_WRITE,EV_ADD|EV_RECEIPT,0,0,0); EV_SET(q+1,v[0],EVFILT_READ,EV_ADD|EV_RECEIPT,0,0,0); struct timespec z={0,0};'
-S("kevent",K,"k","PUT(p,q,sizeof q)","2",None,"2","PUT(p,&z,16)"); S("kevent_change",K+"q[0].flags=q[1].flags=EV_ADD;","k","PUT(p,q,sizeof q)","2","0","0","0")
+# Events that wait to be taken: the pipe can be written and read.
+W=K+'write(v[1],"x",1); q[0].flags=q[1].flags=EV_ADD; kevent(k,q,2,0,0,0);'
+S("kevent",W,"k","0","0",None,"2","PUT(p,&z,16)"); S("kevent_change",K+"q[0].flags=q[1].flags=EV_ADD;","k","PUT(p,q,sizeof q)","2","0","0","0")
 S("socket","","2","1","0"); S("socketpair","","1","1","0",None)
 A='struct sockaddr_in q={16,2,0,{htonl(0x7f000001)}}; int f=socket(2,1,0);'; L=A+'bind(f,(void*)&q,16); listen(f,3); socklen_t n=16; getsockname(f,(void*)&q,&n); int c=socket(2,1,0);'
 CC=L+'connect(c,(void*)&q,16);'
@@ -124,6 +126,13 @@ def run(rows):
     with tempfile.TemporaryDirectory() as folder:
         return run_in(folder, rows)
 
+def header_of_messages():
+    """What `SystemCalls` says of `recvmsg`'s header, which no row says (`msghdr.c`)."""
+    with tempfile.TemporaryDirectory() as folder:
+        program = os.path.join(folder, "msghdr")
+        subprocess.run(["clang", "-Wall", "-Werror", os.path.join(HERE, "msghdr.c"), "-o", program], check=True)
+        return subprocess.run([program]).returncode
+
 def main():
     rows = parse(table(os.path.abspath(sys.argv[1])))
     if len(rows) < 60: sys.exit(f"read only {len(rows)} rows")
@@ -131,6 +140,6 @@ def main():
     for name, _, _, _ in rows: print(found[name][1])
     wrong = [name for name, (ended, _) in found.items() if ended != "ok" and EXPECTED.get(name) != ended]
     print(f"{len(rows)} functions, {len(wrong)} wrong" + "".join(f" {name}" for name in wrong))
-    sys.exit(1 if wrong else 0)
+    sys.exit(1 if header_of_messages() or wrong else 0)
 
 if __name__ == "__main__": main()

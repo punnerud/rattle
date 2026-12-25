@@ -16,9 +16,9 @@
 #   6. link       `rattle link --unproved --target aarch64-macos` (a Mach-O object with `_main`).
 #   7. mac-link   cc -arch arm64 linked.o shim.o threads.o C-objects librattle_foreign.a, then codesign -v.
 #                 With --self-link, P5.1's writer instead of cc (see README: what it cannot carry).
-# With --prove, the proof driver (tools/prove/rattle-prove) proves the Rattle crates and compiles them itself, from
-# the sources that its verdict holds for, the Mac's std among them. Step 2 is skipped. Without Rust or C, OUT is the executable that the driver links;
-# with them, steps 3 to 7 link the driver's objects (and its C half) with theirs.
+# With --prove, the proof driver (tools/prove/rattle-prove) proves the Rattle crates, the Mac's std among them. Step 2
+# is skipped. Without Rust or C, OUT is what the driver's verdict compiled from the MIR that it checked; with them, the
+# driver compiles the sources, and steps 3 to 7 link its objects (and its C half) with theirs.
 #
 # Options:
 #   -o OUT                 the executable (required)
@@ -59,6 +59,7 @@
 #                          crates with it. No verdict covers the program, and LLVM isn't told of any proof's facts.
 #                          Only numbers and pointers, and structs around one, may cross extern "C"; Rust crates
 #                          are refused
+#                          The library's MIR is made once and kept in the store (library_mir.py)
 # Environment: RATTLE_BIN (default: `rattle` on PATH), RUSTC (default Homebrew's rustc, or
 #   rustup's stable one if Homebrew's standard library is for a newer macOS than OUT), CARGO, CC, OBJCOPY,
 #   MACHO_EXEC (the writer's driver, for --self-link with a `rattle` that has no `link --executable`),
@@ -263,8 +264,7 @@ fi
 
 # --- 0. --prove: the driver proves the Rattle crates, and OUT is built from what it proved --------------------
 # The driver gets the Rattle crates only, as `NAME=FOLDER,DEPENDENCY...` with the library's left out; Rust and C
-# crates are never proved. It compiles every Rattle crate itself (`object --baseline`), from the sources that the
-# verdict holds for. selfbuild's store is not used under --prove.
+# crates are never proved. It compiles the Rattle crates itself. selfbuild's store is not used under --prove.
 rust_importers=$(for r in $(q 'print(" ".join(r["root"] for r in p["rattle"] if not r["library"]))'); do
   grep -rlqs 'extern "Rust"' "$(dirname "$r")" && echo "$r"; done)
 proved_objects=
@@ -311,10 +311,9 @@ if [ $prove = 1 ]; then
          folder=$pdir/stage/$name; fi
     specs+=("$name=$folder${deps:+,$deps}")
   done < <(q 'print("\n".join("%s\t%s\t%s" % (r["name"], r["root"], ",".join(r["direct"])) for r in p["rattle"] if not r["library"]))')
-  # The driver writes the executable (and the MIR that the verdict checked, beside it as .mir) in the work folder,
-  # under OUT's name, since an ad hoc signature names the file. OUT is removed first: a refused proof leaves none.
+  # The driver writes the executable in the work folder, under OUT's name, since an ad hoc signature names the file. OUT is removed first: a refused proof leaves none.
   proved=$pdir/$(basename "$out") proved_objects=$pdir/objects.tsv
-  rm -f "$out" "$proved" "$proved_objects"
+  rm -f "$out" "$out.sha256" "$proved" "$proved.sha256" "$proved_objects"
   if [ "$validate" = 1 ]; then
     rm -f "$proved.mir" || fail_prove "cannot clear the previous verdict"
   fi
@@ -334,7 +333,9 @@ if [ $prove = 1 ]; then
     pargs=(--rattle "$RATTLE_BIN" --source "$tree" --work "$pdir/work")
     proof_mode_args=(--target aarch64-macos --output "$proved_mir" --mir)
   else
-    pargs=(--rattle "$RATTLE_BIN" --source "$tree" --output "$proved" --work "$pdir/work" --objects "$proved_objects")
+    pargs=(--rattle "$RATTLE_BIN" --source "$tree" --output "$proved" --work "$pdir/work")
+    # Without these, the driver's verdict compiles the MIR that it proved. With them, the sources are compiled again.
+    [ $foreign$validate = 00 ] || pargs+=(--objects "$proved_objects")
     [ $foreign = 0 ] || pargs+=(--no-link)
   fi
   t=$(now)
@@ -373,7 +374,9 @@ if [ $prove = 1 ]; then
     check_with_rustc
     exit 0
   fi
-  [ -s "$proved_objects" ] || fail_prove "the driver listed no objects ($proved_objects)"
+  if [ $foreign$validate != 00 ]; then
+    [ -s "$proved_objects" ] || fail_prove "the driver listed no objects ($proved_objects)"
+  fi
   if [ $foreign = 0 ]; then
     [ -x "$proved" ] || fail_prove "the driver wrote no executable $proved"
     if [ "$validate" = 1 ]; then
@@ -404,8 +407,15 @@ with open(sys.argv[1]) as report, open(sys.argv[2], "rb") as image, open(sys.arg
     else
       cp "$proved" "$out" && codesign -v "$out" 2> "$work/codesign.log" || { cat "$work/codesign.log" >&2; die "codesign -v rejects $out"; }
     fi
-    say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for;" \
-      "its objects: $proved_objects"
+    # The record of the program's SHA-256, which `shasum -a 256 -c` reads from the program's folder.
+    [ ! -e "$proved.sha256" ] || cp "$proved.sha256" "$out.sha256" || die "can't write $out.sha256"
+    if [ "$validate" = 1 ]; then
+      say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for;" \
+        "its objects: $proved_objects"
+    else
+      say "proved: $out is the driver's executable, compiled from the MIR that the verdict verified;" \
+        "no theorem covers the file or the runtime in C"
+    fi
     say "built $out in $(since "$t_all") s"
     [ $check = 1 ] || exit 0
     check_with_rustc
@@ -648,15 +658,22 @@ if [ "$unproved_o3" = 1 ]; then
   optimized=$llvm_dir/$(basename "$out")
   mkdir -p "$llvm_dir" || die "cannot create $llvm_dir"
   rm -f "$out" "$optimized" "$optimized.report.json"
-  mirs=()
-  while IFS=$'\t' read -r name root; do
+  mirs=() kept=
+  while IFS=$'\t' read -r name is_library root; do
     opts=(); while IFS= read -r line; do opts+=("$line"); done < <(deps_options "$name")
-    "$RATTLE_BIN" mir --library-crates $LIBS --crate-name "$name" --target aarch64-macos ${opts[@]+"${opts[@]}"} \
-      --output "$llvm_dir/$name.mir" "$root" > "$llvm_dir/$name.mir.log" 2>&1 ||
+    mir=("$RATTLE_BIN" mir --library-crates $LIBS --crate-name "$name" --target aarch64-macos ${opts[@]+"${opts[@]}"})
+    # The library's MIR is kept in the store. The program's own crates are made every time.
+    if [ "$is_library" = True ]; then
+      mir=(python3 "$here/library_mir.py" "$store" "$name" "$llvm_dir/$name.mir" "${mir[@]}")
+    else
+      mir+=(--output "$llvm_dir/$name.mir")
+    fi
+    "${mir[@]}" "$root" > "$llvm_dir/$name.mir.log" 2>&1 ||
       { tail -20 "$llvm_dir/$name.mir.log" >&2; die "rattle mir $name failed"; }
+    ! grep -qx "library MIR: $name kept" "$llvm_dir/$name.mir.log" || kept="$kept $name"
     mirs+=("$llvm_dir/$name.mir")
-  done < <(q 'print("\n".join("%s\t%s" % (r["name"], r["root"]) for r in p["rattle"]))')
-  say "phase mir $(since "$t") s"
+  done < <(q 'print("\n".join("%s\t%s\t%s" % (r["name"], r["library"], r["root"]) for r in p["rattle"]))')
+  say "phase mir $(since "$t") s (from the store:${kept:- none})"
   t=$(now)
   MIR2LL_FLAGS=--strict RT_CACHE="$llvm_dir/runtime" LINK_OBJECTS="${c_objects[*]-}" \
     "$tree/tools/variant-b-llvm/build.sh" "$optimized" macos-arm64 O3 "${mirs[@]}" > "$work/llvm.log" 2>&1 ||

@@ -40,8 +40,9 @@ REFUSED = [
         (LEAVES, "\n        && (!moves_base || is_apart(word / 32 % 32))", "")]),
     ("CASAL may hand back in any register", "is_low", LEAVING, [
         (LEAVES, "\n        && (word / 0x200000 % 512 != 71 || is_apart(word / 0x10000 % 32))", "")]),
-    # The proof is left as it is, so this shows only that the premise is used.
-    ("an image of nearly 4 GiB", "stays_small", TO_PROGRAMS, [
+    # The proof is left as it is. It is refused where the theorem hands the bound to `stays_small`, so this shows only that the
+    # premise is used.
+    ("an image of nearly 4 GiB", "runs_with", TO_PROGRAMS, [
         ("theorems/specs/Runs.antt",
          "use ℕ, ◌≤◌",
          "use ℕ, ◌+◌, ◌≤◌"),

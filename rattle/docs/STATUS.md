@@ -351,8 +351,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - Wrong variants, sorted by what their refusals show. Order between threads: 183 refused, of which 50 break the code or what a word means, 98
       show only that the proof uses a premise, and 35 show nothing. AnTT alone refused them, with stored results, on copies of the files. The
       wrong variants of the theorem about a process are the 45 above.
-    - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
-      yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
+    - [ ] **Thread starts.** [`order`](../compiler/backend/arm64/order/README.md#threads-that-a-program-starts) has it for the words that
+      run: a run with an end that Arm's rules allow, in which threads are started as it goes, is one in turns, if the code with a gate for
+      each new thread has no race (`threads_in_turns` in [`Spawned.antt`](../compiler/backend/arm64/order/lemmas/Spawned.antt)). A small
+      run meets all that it takes ([`Handed.antt`](../compiler/backend/arm64/order/lemmas/Handed.antt)), and with its store after the call
+      there is a race ([`Late.antt`](../compiler/backend/arm64/order/lemmas/Late.antt)). Accepted with stored results only, so far.
+      Still open: `NoRaces` from a safe source, and the words of the call that starts a thread. The theorem from a safe source still takes
+      one point of the run where all threads exist already. Runs without an end and threads that C code makes aren't covered.
+    - [ ] System calls other than these. The theorem follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](../tools/arm64-port/M7-fetch-add/) and
@@ -362,9 +368,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     they hand out has no such word, and `arm64_leaving` that such a word decodes to nothing or to an instruction that leaves those registers alone.
     Of the baseline, `arm64_theory` says the same of each instruction's own words. These are accepted with the proof store, not from nothing, for
     the sources as for x86_64-linux. Before a Mach-O writer fills in a relocation, it asks that an instruction of the relocation's kind stands
-    there, and refuses the program otherwise. `arm64_theory` says of each such filling that words by the rule stay by the rule. Not covered:
-    a whole list of relocations filled in one after another, data words among the code, relocations that Apple's `ld` fills in, the ELF linker
-    and relinking, routines written by hand, and C. It hasn't been counted how often a function is refused.
+    there, and refuses the program otherwise. `arm64_theory` says of each such filling that words by the rule stay by the rule, and of a
+    definition's whole list of relocations, filled in one after another, that they do if every relocation fills in an instruction, lies
+    inside the code and passed that look (`relocated_low`); they need not lie apart. Not covered: that this is what each writer's caller has,
+    data words among the code, relocations that Apple's `ld` fills in, the ELF linker and relinking, routines written by hand, and C.
   - [ ] **M7.5 — Linking.** Prove that [relocations](../tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
     Open: `with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`, which add the runtime to a Mac program, have no contract.

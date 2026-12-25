@@ -178,49 +178,8 @@ pub fn with_macos_runtime(
     Ok(objects)
 }
 
-/// Like [`with_macos_runtime`], for a program of the macOS system: its calls go to `runtime::macos_arm64`'s routines by
-/// name. No theorem covers that object yet, so this claims nothing.
-#[never_panics]
-pub fn with_named_macos_runtime(
-    mut objects: Vec<Object>,
-    main_crate: &str,
-    limits: CompilationConfig,
-    config: RuntimeConfig,
-    pool: &Pool,
-) -> Result<Vec<Object>, BuildError> {
-    let fills = fills::unproved(&[fills::holders(&objects, pool)])?;
-    let reserve = tables::stack_reserve();
-    if !config.is_for(reserve) {
-        return Err(BuildError::OtherReserve);
-    }
-    note_depth(limits);
-    let (main, calls) = (declare_main(main_crate), Calls::all());
-    let mut runtime = named_macos_runtime(main, &calls, &fills, limits, config, reserve);
-    objects.append(&mut runtime);
-    Ok(objects)
-}
-
-/// The runtime's objects for a program of the macOS system. No theorem covers them yet, so this claims nothing.
-#[never_panics]
-fn named_macos_runtime(
-    main: Declaration,
-    calls: &Calls,
-    fills: &Fills,
-    limits: CompilationConfig,
-    config: RuntimeConfig,
-    reserve: u32,
-) -> Vec<Object>
-    requires fits { reserve < 2 ^ 31 }
-    requires few { AreFew fills.now.ids fills.now.holes }
-{
-    vec![
-        runtime::macos_arm64::named_object(main, calls, fills, config, reserve),
-        tables::object(limits),
-        byte_routines(),
-    ]
-}
-
-/// The runtime's objects for arm64 macOS, whose start calls `main`. It fails unless `config` counts the runtime's room.
+/// The runtime's objects for arm64 macOS, whose start calls `main`. It fails unless `config` counts the runtime's room,
+/// and for code whose calls don't push, which the runtime has no routines of system calls for.
 #[never_panics]
 pub(crate) fn macos_runtime_objects(
     main: Declaration,
@@ -241,9 +200,12 @@ pub(crate) fn macos_runtime_objects(
     if !config.is_for(reserve) {
         return Err(BuildError::OtherReserve);
     }
+    if !runtime::macos_arm64::PUSHES {
+        return Err(BuildError::NoNamedCalls);
+    }
     note_depth(limits);
     Ok(vec![
-        runtime::unproved_object(main, Starter::MacosArm64, calls, fills, config, reserve),
+        runtime::macos_arm64::named_object(main, calls, fills, config, reserve),
         tables::object(limits),
         byte_routines(),
     ])
@@ -263,16 +225,17 @@ pub fn with_hosted_macos_runtime(
     if hosted::IS_BESIDE_C {
         // C's stack isn't ours, so `foreign_stack` is no part of the reserve.
         let (main, reserve) = (declare_main(main_crate), tables::stack_reserve());
-        let calls = Calls::all();
+        let (calls, starter) = (Calls::all(), Starter::MacosArm64);
         let standalone =
-            named_macos_runtime(hosted::entry(), &calls, &fills, limits, config, reserve);
+            unproved_runtime(hosted::entry(), starter, &calls, &fills, limits, config, reserve);
         objects.append(&mut hosted::runtime_beside_c(&standalone, main, reserve, foreign_stack));
         return Ok(objects);
     }
     let reserve = hosted_reserve(foreign_stack)?;
     let (entry, calls) = (hosted::entry(), Calls::all());
-    let standalone = named_macos_runtime(
+    let standalone = unproved_runtime(
         entry,
+        Starter::MacosArm64,
         &calls,
         &fills,
         limits,
