@@ -332,6 +332,19 @@ wrong |= {
     "a row of pread beside IsDarwin's word": (BH, '\n    && not (same_name row.name "pread" && Pread.asks (word 2) (word 3))', "", "at_call"),
     "proc_pidpath answers as an int": (BH, "| true ↦ zero_answer", "| true ↦ int_answer", "every_function_is_named"),
 }
+# The two halves of calls by name, `lemmas/Matching.antt` and `runs_row` of `lemmas/Named.antt`.
+MT = "lemmas/Matching.antt"
+wrong |= {
+    # MIR's call is taken to be any that the row without its test allows.
+    "a row asked without its test": (MT, "→ (meaning row).footprint header listed operands ≡ some footprint",
+        "→ (meaning (record row {test = Table.anything})).footprint header listed operands ≡ some footprint", "is_matched"),
+    "a routine that calls another row's function": ("lemmas/Named.antt",
+        ("pub runs_row : (row : Table.Row) (name", "    runs_row row name called",
+         "                (address_of (Assumed.symbol_of_row row)) quiet.finds_error quiet.adds)\n        → Requests"),
+        ("pub runs_row : (row other : Table.Row) (name", "    runs_row row other name called",
+         "                (address_of (Assumed.symbol_of_row other)) quiet.finds_error quiet.adds)\n        → Requests"),
+        "runs_row"),
+}
 W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"
 wrong |= {
     # `ADD SP, SP, #0` for the first barrier. SP has the same value after it, but the instruction writes it.
