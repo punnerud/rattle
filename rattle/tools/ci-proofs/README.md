@@ -31,7 +31,7 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | --- | --- | --- |
 | `plan` | Lists the steps, and runs `plan.sh`. Run `plan.sh PARTS` on a commit yourself before you start a run on it. Sees that the jobs together run `check.sh --slow`'s commands | |
 | `build` | The compiler, AnTT, `antt-core` and the three sources that the build computes | the seed |
-| `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py`. Then AnTT reads the crates of [macOS's table of functions](../../logic/macos/calls/README.md), which the compiler doesn't use yet | `build` |
+| `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py`. Then AnTT reads the crates of [macOS's table of functions](../../logic/macos/calls/README.md), which the compiler doesn't use yet. A theorem there says that what crates assume of each call is what is proved of the table | `build` |
 | `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
 | `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |

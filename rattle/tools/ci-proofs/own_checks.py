@@ -43,10 +43,10 @@ def steps(job):
 
 # The crates of macOS's table of functions. Nothing of the compiler mounts them, so no step of a proof reads them.
 MAC_TABLES = [f"logic/macos/{name}" for name in ("calls", "signatures", "system", "descriptors", "host")]
-MAC_SHAPES = "macOS's table: the signatures' shapes are those that the proofs give"
 
 
-def mac_steps(): return [*(f"macOS's table {folder}" for folder in MAC_TABLES), MAC_SHAPES]
+# That what crates assume of each call is what is proved of the table is a theorem there, in host/src/Agrees.antt.
+def mac_steps(): return [f"macOS's table {folder}" for folder in MAC_TABLES]
 
 
 def run_mac_tables(result):
@@ -56,7 +56,6 @@ def run_mac_tables(result):
         if more := axioms_of(f"{RATTLE}/{folder}") - AXIOMS:
             print(f"{name}: a project file lists {', '.join(sorted(more))}"); result.step(name, "refused"); continue
         run_antt(result, name, [antt, "check", "-j", threads, folder + "/src"], RATTLE, lambda text: re.search(r" \d+ declaration\(s\) admitted, 0 not\b", text))
-    run_antt(result, MAC_SHAPES, [sys.executable, "-B", RATTLE + "/logic/macos/generate.py", antt, "--check"], RATTLE)
 
 
 def projects(folder, found=None):

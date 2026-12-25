@@ -120,8 +120,9 @@ def stand_in(prove, seen, out):
         if hasattr(prove, "WRONG_PROGRAMS") and crate == "codegen":
             for _, file, edits, module in prove.WRONG_PROGRAMS:
                 if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
-            if step == "theorem" and all(differs(tree, file) for _, file, *_ in prove.WRONG_CODE):
-                return "".join(f"\nerror: the goal fails, {claim}\n --> x/another/Claim.antt:1:1" for *_, claim in prove.WRONG_CODE)
+            if step == "theorem":  # each row of the code alone
+                for _, file, old, new, _, claim in prove.WRONG_CODE:
+                    if differs(tree, file) == edited(file, [(old, new)]): return f"\nerror: the goal fails, {claim}\n --> x/another/Claim.antt:1:1"
         for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
             if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: the goal fails, {why}\n --> x/another/Claim.antt:1:1"
         # One variant may hold all of another's changes, and more besides. So the one with most changes is meant, and it may be one that has to be accepted.
@@ -199,9 +200,6 @@ def play(what, out):
                 sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
                 own = ci_proofs.own_checks  # it needs cargo and a real Mac
                 own.run_memory = lambda result: [result.step(name) for name in (own.NUMBERS, own.MEMORY)]
-            if what == "arm64-ground":  # the stand-in AnTT checks nothing
-                own = ci_proofs.own_checks
-                own.run_mac_tables = lambda result: [result.step(name) for name in own.mac_steps()]
             ci_proofs.run(what, out)
     lines = [l for l in said.getvalue().splitlines() if re.match(r"accepted: control|refused |the model agrees", l)]
     print(json.dumps([seen, lines]))
@@ -218,7 +216,7 @@ def stand_in_tools(at):
     """Files with the tools' names. AnTT is asked only for the text of the listings."""
     os.makedirs(at + "/generated/compiler")
     for n in ("rattle", "antt", "antt-core"):
-        put(f"{at}/{n}", f"#!/bin/sh\n# {n}\necho '\"COUNT\"'\n"); os.chmod(f"{at}/{n}", 0o755)
+        put(f"{at}/{n}", f"#!/bin/sh\n# {n}\n[ \"$1\" != check ] || {{ echo ' 1 declaration(s) admitted, 0 not'; exit; }}\necho '\"COUNT\"'\n"); os.chmod(f"{at}/{n}", 0o755)
     return {"RATTLE": at + "/rattle", "ANTT": at + "/antt", "GENERATED": at + "/generated"}
 
 
@@ -501,7 +499,8 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
                 return json.loads(text_of(out + "/arm64-ground.json")), len(text_of(at + "/ran").splitlines())
             first, ran = go(at + "/out", "1")
-            self.assertEqual((len(first["kept"]), len(first["commands"]), first["reused"]), (ran, ran, {}))
+            tables = len(ci_proofs.own_checks.mac_steps())  # AnTT runs them each time, so no later run takes them
+            self.assertEqual((len(first["kept"]), len(first["commands"]), first["reused"]), (ran, ran + tables, {}))
             put(at + "/out/result.json", json.dumps(first))
             again, count = go(at + "/again", "2", EARLIER=at + "/out")
             self.assertEqual((count, set(again["reused"].values()), len(again["reused"])), (0, {"1"}, ran))
@@ -543,7 +542,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 with contextlib.redirect_stdout(said), self.assertRaises(SystemExit) as end: ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
             finally: ci_proofs.faults = faults
             self.assertEqual(end.exception.code, 10)
-            self.assertIn(f"ACCEPTED, {ran} OF {ran} STEPS REUSED from runs 1, BUT THIS IS NO FULL CHECK FROM NOTHING", said.getvalue().splitlines()[0])
+            self.assertIn(f"ACCEPTED, {ran} OF {ran + tables} STEPS REUSED from runs 1, BUT THIS IS NO FULL CHECK FROM NOTHING", said.getvalue().splitlines()[0])
             print(f"\n{ran} steps of a ground job, all taken by a second run")
 
     def test_the_verdict_works_out_the_lists_of_the_logic(self):
