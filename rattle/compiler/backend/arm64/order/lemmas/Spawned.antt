@@ -10,7 +10,7 @@
 
 from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌, ◌≤◌
 from Arm64.State use Registers
-from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, Stores, up_to
+from Rattle.arm64_order.specs.Graph use Accesses, Graph, IsAllowed, IsFormed, Ob, Stores, up_to
 from Rattle.arm64_order.specs.Lemmas.Followed use HasDependencies
 from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, has_of_words, is_run_of_words, of_words, run_of_words, words_depend
 from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun
@@ -31,7 +31,7 @@ from std.List use List
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from Rattle.arm64_order.specs.Lemmas.Lifted use
-    graph_place, lifted_atomic, lifted_ends, lifted_kept, lifted_load, lifted_memory, lifted_order, lifted_run, lifted_there
+    graph_place, lifted_atomic, placed_event, placed_versions, lifted_ends, lifted_kept, lifted_load, lifted_memory, lifted_order, lifted_run, lifted_there
 from Rattle.arm64_order.specs.Lemmas.Started use J, bound, gets, gives, its_reach, reaches, wide
 from Rattle.arm64_order.specs.Lemmas.Widened use more
 
@@ -115,18 +115,26 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
         pub written : (a x : ℕ) → a < parts.limit → Stores its_graph x → its_graph.location x ≡ a
             → ((y : ℕ) → Stores its_graph y → its_graph.location y ≡ a → its_graph.version y ≤ its_graph.version x)
             → (run gated_code ram turns).memory a ≡ its_graph.value x
-        -- Atomic accesses are made in the order that they have in the graph.
-        pub in_order : (t s u i : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+        -- **The turns of atomic accesses keep to Arm's order.** Of two that are made in this order, each has an event of the graph
+        -- such that the later one's isn't ordered before the earlier one's.
+        pub not_ob : (t s u i : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
             → i < parts.first u (suc (parts.number u i)) → r.ran u (parts.number u i)
-            → (code (arm64 word_at) start parts).is_atomic t s (gives word_at is_spawn start parts its_graph its_run its_is_run
-                ram its_events formed size is_size asked t) ≡ true
-            → (code (arm64 word_at) start parts).is_atomic u i (gives word_at is_spawn start parts its_graph its_run its_is_run
-                ram its_events formed size is_size asked u) ≡ true
+            → (code (arm64 word_at) start parts).is_atomic t s (gives word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked t) ≡ true
+            → (code (arm64 word_at) start parts).is_atomic u i (gives word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked u) ≡ true
             → (run gated_code ram turns).time t (done_at t s) < (run gated_code ram turns).time u (done_at u i)
-            → graph_place word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked
-                allowed ordered is_known all_started asks t s
-              < graph_place word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked
-                allowed ordered is_known all_started asks u i
+            → (x : ℕ) × (y : ℕ)
+              × Accesses its_graph x × (its_graph.thread x ≡ suc t) × (its_graph.slot x ≡ parts.number t s)
+              × Accesses its_graph y × (its_graph.thread y ≡ suc u) × (its_graph.slot y ≡ parts.number u i)
+              × (Ob its_graph y x → ⊥)
+        -- Where two atomic accesses write a byte, the graph's versions come in the turns' order.
+        pub versions : (t s u i a n m : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+            → i < parts.first u (suc (parts.number u i)) → r.ran u (parts.number u i)
+            → (code (arm64 word_at) start parts).writes t s (gives word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked t) a ≡ some n
+            → (code (arm64 word_at) start parts).writes u i (gives word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked u) a ≡ some m
+            → (code (arm64 word_at) start parts).is_atomic t s (gives word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked t) ≡ true
+            → (code (arm64 word_at) start parts).is_atomic u i (gives word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked u) ≡ true
+            → (run gated_code ram turns).time t (done_at t s) < (run gated_code ram turns).time u (done_at u i)
+            → its_graph.version (its_run.store t (parts.number t s) a) < its_graph.version (its_run.store u (parts.number u i) a)
 
       -- **The theorem.**
       pub threads_in_turns : InTurnsToo
@@ -141,16 +149,19 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
             it.gave ends.last t (done_at t s) a done ∙ got.2;
         untouched = λ a low none_stores. (in_memory a low).0 none_stores;
         written = λ a x low stores at_a newest. (in_memory a low).1 x stores at_a newest;
-        in_order = λ t s u i low_s ran_s low_i ran_i atomic_s atomic_i earlier.
-            lifted_order word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked
-              allowed ordered is_known all_started asks t s u i low_s low_i
-              (it.in_order ends.last t (done_at t s) u (done_at u i)
-                (ends.is_all t (done_at t s) (there_now t s low_s ran_s)) (ends.is_all u (done_at u i) (there_now u i low_i ran_i))
-                (lifted_atomic word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked
-                  allowed ordered is_known all_started asks t s low_s ran_s atomic_s)
-                (lifted_atomic word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked
-                  allowed ordered is_known all_started asks u i low_i ran_i atomic_i)
-                earlier);
+        not_ob = λ t s u i low_s ran_s low_i ran_i atomic_s atomic_i earlier.
+            let first = placed_event word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked allowed ordered is_known all_started asks t s low_s ran_s in
+            let second = placed_event word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked allowed ordered is_known all_started asks u i low_i ran_i in
+            let places = as_placed t s u i low_s ran_s low_i ran_i atomic_s atomic_i earlier in
+            (first.0, second.0, first.1, first.2, first.3, second.1, second.2, second.3,
+             λ ob.
+               let kept = ordered.at.keeps ob in
+               let one = first.4 in
+               let two = second.4 in
+               absurd (omega only (kept, places, one, two)));
+        versions = λ t s u i a n m low_s ran_s low_i ran_i writes_s writes_i atomic_s atomic_i earlier.
+            placed_versions word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked allowed ordered is_known all_started asks t s u i a n m low_s ran_s low_i ran_i writes_s writes_i atomic_s atomic_i
+              (as_placed t s u i low_s ran_s low_i ran_i atomic_s atomic_i earlier);
       }
         where
           the_run : Weak gated_code ram
@@ -181,6 +192,22 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
           there_now t s low ran =
               lifted_there word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked
                 allowed ordered is_known all_started asks t s low ran
+
+          -- The places of the graph come in the order of the turns.
+          as_placed : (t s u i : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+              → i < parts.first u (suc (parts.number u i)) → r.ran u (parts.number u i)
+              → (code (arm64 word_at) start parts).is_atomic t s (gives word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked t) ≡ true
+              → (code (arm64 word_at) start parts).is_atomic u i (gives word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked u) ≡ true
+              → (run gated_code ram (it.turns ends.last)).time t (done_at t s)
+                < (run gated_code ram (it.turns ends.last)).time u (done_at u i)
+              → graph_place word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked allowed ordered is_known all_started asks t s < graph_place word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked allowed ordered is_known all_started asks u i
+          as_placed t s u i low_s ran_s low_i ran_i atomic_s atomic_i earlier =
+              lifted_order word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked allowed ordered is_known all_started asks t s u i low_s low_i
+                (it.in_order ends.last t (done_at t s) u (done_at u i)
+                  (ends.is_all t (done_at t s) (there_now t s low_s ran_s)) (ends.is_all u (done_at u i) (there_now u i low_i ran_i))
+                  (lifted_atomic word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked allowed ordered is_known all_started asks t s low_s ran_s atomic_s)
+                  (lifted_atomic word_at is_spawn start parts its_graph its_run its_is_run ram its_events formed size is_size asked allowed ordered is_known all_started asks u i low_i ran_i atomic_i)
+                  earlier)
 
           in_memory : (a : ℕ) → a < parts.limit
               → (((y : ℕ) → Stores its_graph y → its_graph.location y ≡ a → ⊥)

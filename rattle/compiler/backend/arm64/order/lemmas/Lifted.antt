@@ -7,7 +7,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Arm64.State use Registers
-from Rattle.arm64_order.specs.Graph use Graph, In, IsAllowed, IsFormed, Stores, initial, up_to
+from Rattle.arm64_order.specs.Graph use Accesses, Graph, In, IsAllowed, IsFormed, Stores, initial, up_to
 from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, P, changes_means, drawn_is_kept, drawn_weak, its_event, loud, silent, the_root
 from Rattle.arm64_order.specs.Lemmas.Places use is
 from Rattle.arm64_order.specs.Lemmas.Followed use HasDependencies, Keeps, follows_any, is_its_drawing, its_drawing, its_needs
@@ -3111,6 +3111,114 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
       let as_graph = drawing_place t s in
       let other = drawing_place u i in
       omega only (under, as_graph, other)
+
+  -- Each access of the steps' own has an event of the graph, at the place that is its own.
+  pub placed_event : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → (x : ℕ) × Accesses g x × (g.thread x ≡ suc t) × (g.slot x ≡ parts.number t s) × (graph_place t s ≡ ordered.at.place x)
+  placed_event t s bound_is ran =
+      let it = its_event run_drawing ram is_run_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+            (laws (arm64 word_at) start parts).covers_low t s (drawn_there t s bound_is ran) in
+      (it.0, it.1, it.2, it.3 ∙ drawing_number t s, it.4)
+
+  stored_by : (t s a : ℕ) → run_drawing.store t s a ≡ r.store t (parts.number t s) a
+  unfolding its_drawing
+  stored_by t s a = refl
+
+  -- Two atomic accesses that write a byte write it in the order of their places.
+  pub placed_versions : (t s u i a n m : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → i < parts.first u (suc (parts.number u i)) → r.ran u (parts.number u i)
+      → old_code.writes t s (run_drawing.gave t) a ≡ some n → old_code.writes u i (run_drawing.gave u) a ≡ some m
+      → old_code.is_atomic t s (run_drawing.gave t) ≡ true → old_code.is_atomic u i (run_drawing.gave u) ≡ true
+      → graph_place t s < graph_place u i
+      → g.version (r.store t (parts.number t s) a) < g.version (r.store u (parts.number u i) a)
+  placed_versions t s u i a n m bound_t ran_t bound_u ran_u writes_t writes_u atomic_t atomic_u earlier =
+      let one = there_before t s bound_t ran_t in
+      let two = there_before u i bound_u ran_u in
+      let wrote_t : writes_byte before t s a ≡ some n = ap (λ h. old_code.writes t s h a) (drawing_gave t) ∙ writes_t in
+      let wrote_u : writes_byte before u i a ≡ some m = ap (λ h. old_code.writes u i h a) (drawing_gave u) ∙ writes_u in
+      let places : before.place t s < before.place u i =
+        let first = drawing_place t s in
+        let second = drawing_place u i in
+        omega only (first, second, earlier) in
+      let ranks : before.rank a t s < before.rank a u i = elim (ℕ_discrete t u) [
+        | yes same ↦
+            by_slot same (elim (dec_lt s i) [
+              | yes forth ↦ inl forth
+              | no not_forth ↦ inr (omega only (not_forth))
+            ])
+        | no other ↦ elim (dec_lt (before.rank a t s) (before.rank a u i)) [
+            | yes it ↦ it
+            | no not_it ↦ elim (ℕ_discrete (before.rank a t s) (before.rank a u i)) [
+                | yes equal ↦
+                    let versions : g.version (run_drawing.store t s a) ≡ g.version (run_drawing.store u i a) =
+                      sym (drawing_rank a t s) ∙ equal ∙ drawing_rank a u i in
+                    absurd (other (same_writer versions))
+                | no differs ↦
+                    let back = before_kept.overwritten a u i t s m n two one wrote_u wrote_t (λ is. other (sym is))
+                          (omega only (not_it, differs)) in
+                    absurd (omega only (back, places))
+              ]
+          ]
+      ] in
+      let left = drawing_rank a t s ∙ ap g.version (stored_by t s a) in
+      let right = drawing_rank a u i ∙ ap g.version (stored_by u i a) in
+      omega only (ranks, left, right)
+    where
+      written : (t s n : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+          → old_code.writes t s (run_drawing.gave t) a ≡ some n
+          → Stores g (run_drawing.store t s a) × (g.location (run_drawing.store t s a) ≡ a)
+            × (g.thread (run_drawing.store t s a) ≡ suc t)
+      written t s n bound_is ran writes =
+          let there = drawn_there t s bound_is ran in
+          let wrote = is_run_drawing.wrote_it t s a n there writes in
+          let it = is_run_drawing.stores t s a there wrote.0 (old_code.writes_covered t s a n (run_drawing.gave t) writes) in
+          (it.0, it.1.2, it.1.0)
+
+      by_slot : t ≡ u → (s < i) ⊎ (i ≤ s) → before.rank a t s < before.rank a u i
+      by_slot same (inl forth) =
+          let there : before.there t i = subst (λ w. before.there w i) (sym same) (there_before u i bound_u ran_u) in
+          let wrote : writes_byte before t i a ≡ some m =
+            subst (λ w. writes_byte before w i a ≡ some m) (sym same)
+              (ap (λ h. old_code.writes u i h a) (drawing_gave u) ∙ writes_u) in
+          let it = before_kept.not_reversed t s i a n m there forth
+                (ap (λ h. old_code.writes t s h a) (drawing_gave t) ∙ writes_t) wrote in
+          subst (λ w. before.rank a t s < before.rank a w i) same it
+      by_slot same (inr back) =
+          absurd (no_place (elim (ℕ_discrete i s) [
+            | yes equal ↦ inl equal
+            | no differs ↦ inr (omega only (back, differs))
+          ]))
+        where
+          no_place : (i ≡ s) ⊎ (i < s) → ⊥
+          no_place which =
+              let places : before.place t s < before.place u i =
+                let first = drawing_place t s in
+                let second = drawing_place u i in
+                omega only (first, second, earlier) in
+              elim which [
+                | inl equal ↦
+                    let is : before.place u i ≡ before.place t s =
+                      ap (before.place u) equal ∙ ap (λ w. before.place w s) (sym same) in
+                    absurd (omega only (places, is))
+                | inr less ↦
+                    let first_atomic : atomic before t i ≡ true =
+                      subst (λ w. atomic before w i ≡ true) (sym same)
+                        (ap (λ h. old_code.is_atomic u i h) (drawing_gave u) ∙ atomic_u) in
+                    let second_atomic : atomic before t s ≡ true =
+                      ap (λ h. old_code.is_atomic t s h) (drawing_gave t) ∙ atomic_t in
+                    let it = before_kept.atomics_in_order t i s (there_before t s bound_t ran_t) less first_atomic second_atomic in
+                    let is : before.place u i ≡ before.place t i = ap (λ w. before.place w i) (sym same) in
+                    absurd (omega only (it, is, places))
+              ]
+
+      same_writer : g.version (run_drawing.store t s a) ≡ g.version (run_drawing.store u i a) → t ≡ u
+      same_writer versions =
+          let one = written t s n bound_t ran_t writes_t in
+          let two = written u i m bound_u ran_u writes_u in
+          let same = formed.are_distinct (run_drawing.store t s a) (run_drawing.store u i a) one.0 two.0
+                (one.1 ∙ sym two.1) versions in
+          let threads : suc t ≡ suc u = sym one.2 ∙ ap g.thread same ∙ two.2 in
+          omega only (threads)
 
   pub lifted_memory : (it : InTurns lifted_run) → (ends : AtTheEnd lifted_run it) → (a : ℕ) → a < parts.limit
       → (((y : ℕ) → Stores g y → g.location y ≡ a → ⊥) → (run code_now ram (it.turns ends.last)).memory a ≡ ram a)
