@@ -1048,7 +1048,7 @@ WRONG_ROUTINES = [
     # Every routine that there should be is there, so only `IsMade` can refuse it.
     ("a routine too many, which isn't made of words", "runtime", MACOS, "        crate::inputs::bounds(),\n    ];",
      '        crate::inputs::bounds(),\n        crate::routine(Runtime::Copy, "_copy", crate::breakpoint()),\n    ];', "runtime/proofs/Answers/MacObject.antt"),
-    ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&pushed::tail(), main));",
+    ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&begin::ends(), main));",
      "asm.append(&crate::breakpoint());", "macos_arm64-start_code-returns-goal"),
     # The claim is about how many words the frame has. That they keep C's registers isn't said yet: M7.6.
     ("a frame for C without q14 and q15", "runtime", START, "for pair in 0..4u32 {\n        w.put(runtime_words::stp_q(", "for pair in 0..3u32 {\n        w.put(runtime_words::stp_q(",
@@ -1157,8 +1157,8 @@ WRONG_STEPS = [
      "asked.max(8192).min(pages::ADDRESS_SPACE_BYTES)"),
     (MACOS, "macos_arm64-code_reserve", "    most + 16\n",
      "    most\n"),
-    (MACOS, "macos_arm64-start_code", "pushed::head(stack, tables, reserve, slots)",
-     "pushed::head(tables, stack, reserve, slots)"),
+    (MACOS, "macos_arm64-start_code", "begin::picks_sizes(default_stack)",
+     "begin::picks_sizes(tables)"),
     (MACOS, "macos_arm64-spawn_code", "pushed::spawn_itself(code_reserve(reserve))",
      "pushed::spawn_itself(code_reserve(reserve) / 2)"),
     (MACOS, "macos_arm64-object", "&spawn_code(reserve), entry)",
