@@ -327,7 +327,7 @@ theorem above.
 - A program whose start fills tables isn't covered. A table comes from a static that holds a `dyn` pointer or a pointer
   to an instance of a generic function, as `static SHOWN: &(dyn Display + Sync) = &7u32;` or
   `static TWICE: fn(u64) -> u64 = double::<u64>;`. The start of such a program calls `_table_0` and so on.
-- Not covered: a stack limit under 128 KiB (`ulimit -s`). `IsLoaded` promises 64 KiB and 128 bytes below SP at the
+- Not covered: a stack limit under 128 KiB (`ulimit -s`). `IsLoaded` promises 64 KiB and 208 bytes below SP at the
   start, and macOS gives the process a stack of the limit's size, which the arguments and the environment take from too.
   With a limit of 64 KiB, `main` of a C program had about 59 KiB below it, and writing further down ended it with
   SIGSEGV. A Rattle program that was tried ran at 32 KiB all the same, since what it called used less, but nothing says

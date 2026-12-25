@@ -15,8 +15,8 @@
 --   `IsLoaded`       `loaded`; with `stack_is_apart`, that the image is off the stack
 --   `counting_stack` `counts` and `counts_writable`
 --   macOS            `is_darwin`, `is_started`, `closes_pages`
---   the start's SP   `may` and the first, second and last of `may_start` follow from `IsLoaded.has_stack`; the two at
---                    SP - 128 don't, since it promises 2^16 bytes below SP and no more
+--   the environment  `may` (what `quiet` asks) and `may_room`: every room for a call follows from `may_room` and
+--                    `IsLoaded.has_stack`
 
 use Rattle.arm64_darwin.specs.Dyld
 use Rattle.runtime.specs.Begin as begin
@@ -68,7 +68,7 @@ from Rattle.arm64_darwin.specs.MachO use File, Name
 from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
 from Rattle.arm64_darwin.specs.StartCalls use
     IsStarted, count_symbol, ignore_symbol, leave_symbol, limits_symbol
-from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, Returns, argument, maps_pages, service_for, symbol_of,
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, Returns, argument, maps_pages, on_stack as has_library_room, service_for, symbol_of,
     break_word, writes_file
 from Rattle.arm64_darwin.specs.Threads use close_symbol
 from Rattle.arm64_darwin.specs.Turning use start_moves, starting_chip
@@ -304,14 +304,9 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         -- What the object's specification bounds: the reserve, and the tables' space.
         (sizes_fit : (reserve < 2 ^ 31) × (tables < 2 ^ 64))
         (may : MayCall quiet may_call process.registers.sp)
-        (may_start : (may_call ignore_symbol process.registers.sp ≡ true)
-          × (may_call leave_symbol process.registers.sp ≡ true)
-          × (may_call limits_symbol (process.registers.sp - 128) ≡ true)
-          × (may_call count_symbol (process.registers.sp - 128) ≡ true)
-          × (may_call close_symbol process.registers.sp ≡ true))
-        -- A refusal's `write` is called below the bytes of its message.
-        (may_write : (may_call (symbol_of writes_file) (process.registers.sp - 80) ≡ true)
-          × (may_call (symbol_of writes_file) (process.registers.sp - 208) ≡ true)) where
+        -- A function of libSystem may be called where there is room for it, as `Correct.antt` has it.
+        (may_room : (name : Name) (at : ℕ) → has_library_room process.stack name at ≡ true
+          → may_call name at ≡ true) where
       -- The state at `main`'s first instruction: its stack is mapped, and the word after the call is pushed.
       pub record AtMain (mapped : (address : ℕ) → Bool) (cpu : Cpu Registers) : Type 0 where
         -- The main stack's end, where the copy of the arguments and the environment begins.
@@ -446,6 +441,45 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
 
       are_bytes : AreBytes process.bytes
       are_bytes = loaded.are_bytes
+
+      -- Down to what `IsLoaded.has_stack` keeps for the start.
+      room_at : (name : Name) (at : ℕ) → process.registers.sp - 208 ≤ at → at ≤ process.registers.sp
+          → at % 16 ≡ 0 → may_call name at ≡ true
+      room_at name at above below square =
+          let stack_is = loaded.has_stack in
+          may_room name at
+            (grind_qf only (above, below, square, stack_is.3, stack_is.4))
+
+      -- At the start's SP and 128 below it.
+      may_start : (may_call ignore_symbol process.registers.sp ≡ true)
+          × (may_call leave_symbol process.registers.sp ≡ true)
+          × (may_call limits_symbol (process.registers.sp - 128) ≡ true)
+          × (may_call count_symbol (process.registers.sp - 128) ≡ true)
+          × (may_call close_symbol process.registers.sp ≡ true)
+      may_start =
+          let top = process.registers.sp in
+          let stack_is = loaded.has_stack in
+          let near : top - 208 ≤ top = omega only in
+          let same : top ≤ top = omega only in
+          let low : top - 208 ≤ top - 128 = omega only in
+          let high : top - 128 ≤ top = omega only in
+          let down : (top - 128) % 16 ≡ 0 = omega only (stack_is.1, stack_is.3) in
+          (room_at ignore_symbol top near same stack_is.1,
+            room_at leave_symbol top near same stack_is.1,
+            room_at limits_symbol (top - 128) low high down,
+            room_at count_symbol (top - 128) low high down,
+            room_at close_symbol top near same stack_is.1)
+
+      -- A refusal's `write`: the deepest is that of a bad setting, 128 bytes of the start's and 80 of the message.
+      may_write : (may_call (symbol_of writes_file) (process.registers.sp - 80) ≡ true)
+          × (may_call (symbol_of writes_file) (process.registers.sp - 208) ≡ true)
+      may_write =
+          let top = process.registers.sp in
+          let stack_is = loaded.has_stack in
+          (room_at (symbol_of writes_file) (top - 80) (omega only) (omega only)
+              (omega only (stack_is.1, stack_is.3)),
+            room_at (symbol_of writes_file) (top - 208) (omega only) (omega only)
+              (omega only (stack_is.1, stack_is.3)))
 
       -- Where the two lists and the strings lie.
       places : (process.registers.sp + 8 ≤ process.registers.x 1)
