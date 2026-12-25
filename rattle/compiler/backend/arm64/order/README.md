@@ -91,7 +91,8 @@ wording was needed for it: a byte that one thread is about to read plainly may o
   `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
 
 It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
-program that starts a thread in the middle of its run isn't covered. And it takes that only a word outside the model asks the system (`asks`).
+program that starts a thread in the middle of its run isn't covered. A first piece is there: [`Starting.antt`](lemmas/Starting.antt) makes,
+of any code, the code in which a started thread first looks at a byte until it isn't 0. Nothing uses it yet. And it takes that only a word outside the model asks the system (`asks`).
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
