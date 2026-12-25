@@ -215,6 +215,9 @@ names.
 A module that isn't proved yet is named in `macos/unproved` and is empty in the std that proofs are built on
 (`lay_std.py --proved`): builds without a proof have it, and only there does the Mac's std declare C functions.
 
+The Mac offers at most 0x7fff_f000 bytes to one read or write: std's own limit, since macOS refuses a count above
+`INT_MAX`.
+
 What belongs in the layer: a number, a struct's layout, a call, or one call made of another system's two. A public
 contract in a shared file says what is true on every system, in the words of `specs.sys`: on Linux those are by
 definition what it said before. What a system alone has stays in its own module (`os::linux`, `os::macos`).
