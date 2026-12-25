@@ -43,13 +43,27 @@ wrong = {
     "a trap that is a NOP": (S, "break_word = 0xD4200020", "break_word = 0xD503201F", "traps"),
     "the wrong trap panics": (S, "HasWord image registers.pc 0\n", "HasWord image registers.pc break_word\n", "is_darwin"),
     "a kernel that ignores the fourth byte": (LS, "\n    && byte_is image address word 3", "", "one_word"),
-    "a call that asks for anything": (S, "→ service_for image call (argument registers) ≡ some service\n      → kernel.service_at",
-                                      "→ kernel.service_at", "is_darwin"),
+    "a call that asks for anything": (f"{S} lemmas/System.antt lemmas/Transferring.antt lemmas/Begun.antt lemmas/Leaving.antt lemmas/Correct.antt lemmas/Witness.antt",
+        ("→ service_for image call (argument registers) ≡ some service\n      → kernel.service_at",
+         "is_served registers call is ∙ asks;",
+         "(rw there.has_sp (has_room.of_call call)) due in",
+         "(ap (λ n. some (ends_process (exited n)))\n                                (omega only (same_status, has_status))),",
+         "(rw there.has_sp (has_room.of_call exits))\n                          (ap (λ word. some (ends_process (exited (Exit.code_of word))))\n                            (read_of 0 there refl)),",
+         "knows.at can served))",
+         "(rw (same_sp, same_there) has_room)\n                    (ap (λ n. some (ends_process (exited n)))\n                      (omega only (same_status, ended.has_status)))))"),
+        ("→ kernel.service_at",
+         "is_served registers call is ∙ refl;",
+         "(rw there.has_sp (has_room.of_call call)) in",
+         ",",
+         "(rw there.has_sp (has_room.of_call exits)),",
+         "knows.at can))",
+         "(rw (same_sp, same_there) has_room)))"), "is_darwin"),
     "a return that keeps PC": (S, "after.pc ≡ before.x 30 % 2 ^ 64", "after.pc ≡ before.pc", "gets_pages"),
     "arguments of mmap in another order": (S, "(x 2) (x 3) (x 4) (x 5)", "(x 3) (x 2) (x 4) (x 5)", "asks_for_pages"),
     "an action that is read elsewhere": (S, "Sigaction.asks image.bytes (x 0) (x 1)", "Sigaction.asks image.bytes (x 0) (x 1 + 4)", "asks_to_ignore"),
     "a sigaction that never fails": (S, "Gives (sets_up _) _ word = Sigaction.Gives word", "Gives (sets_up _) _ word = int word ≡ 0", "has_answer"),
-    "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", "found_call"),
+    "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", "found_call",
+        "`found_call` says which call a name finds, and with one name for two it finds another"),
     "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "calls_are_outside"),
     "pages that aren't whole": (LE, "2 ^ 42", "2 ^ 42 + 4096", "gets_pages"),
     "SP not at 16": (LE, "2 ^ 41 + 2 ^ 20;", "2 ^ 41 + 2 ^ 20 + 8;", "asks_for_pages"),
@@ -71,8 +85,9 @@ wrong = {
     "start code that skips a word of the settings": (LX + " " + LT, "0xF8008211", "0xF8010211", "stores_size"),
     "settings a little too far below": (LT, "start + 44 < settings", "start < settings", "lands"),
     "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 + kept_below_sp ≤", "process.stack.start + 2 ^ 24 + kept_below_sp ≤", "is_loaded"),
-    "a relocation of the wrong word": (LM, "offset = 16; field", "offset = 12; field", "filled_in"),
-    "a stack without its return address": (LX, "0xF8000090", "0xD503201F", "calls"),
+    "a relocation of the wrong word": (LM, "offset = 16; field", "offset = 12; field", "filled_in",
+        "`filled_in` says what the start's words are once filled, and the changed table fills another word"),
+    "a stack without its return address": (LX, "0xF8000090", "0xF800008F", "calls"),
     "a return address a word early": (LX, "0x100000F0", "0x100000D0", "calls"),
     "_exit kept where main may write": (LX, "0xF840020D", "0xF840020B", "reads_leave"),
     "a stack limit a page higher": (LX, "0xD2820211", "0xD2840211", "sets_stack"),
@@ -96,7 +111,8 @@ wrong = {
     "another status": (LW, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code + 1))))", "runs_main"),
     "an address after _exit's": (LW, "leave = process.address_of (symbol_of exits)", "leave = process.address_of (symbol_of exits) + 4", "has_leave"),
     "libSystem without its room": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 23", "runs_main"),
-    "a return with another value": (LW, "is_answer : exit.result ≡ int u8 (pos code)", "is_answer : exit.result ≡ int u8 (pos (code + 1))", "has_an_end"),
+    "a return with another value": (LW, "is_answer : exit.result ≡ int u8 (pos code)", "is_answer : exit.result ≡ int u8 (pos (code + 1))", "has_an_end",
+        "the changed text is the claim of what the program ends with"),
     "the rights of another item": (LW, "may_set 1 room_item", "may_set 0 room_item", "is_whole_program"),
     "less room for the tables": (LW, "tables = space;", "tables = 4095;", "can_start"),
     "settings from another slot": (LW, "settings = definition_in it.code it.fits space settings_slot;", "settings = definition_in it.code it.fits space 262;", "can_start"),
@@ -109,17 +125,19 @@ wrong = {
         ("is_call r.field && has_slot r.target", "(is_call r.field && (has_slot r.target ||"), "each_arrives_there"),
     "a branch with a shorter reach": (LI, "is_call Branch26 = true", "is_call Cond19 = true", "is_a_branch"),
     "tables that a branch reaches across": ("lemmas/Sample.antt", "(is_layout_there all is_complete.can_lay_out fits_pages.fits are_plain) refl", "refl", "sample"),
-    "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
+    "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program",
+        "the row is about a hole, and the hole is what is refused"),
     "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use_slot"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
     "a program without a room": (LI, "∷ item_of first\n            ∷ callee_item", "∷ callee_item", "number_of_items"),
     # The loop that fills in the pointers of constants.
     "a list read in steps of 16": (LX, "0xF840852C", "0xF841052C", "reads_target"),
     "a pointer written over the list": (LX, "0xF800016C", "0xF800012C", "adds"),
-    "a pointer without the load address": (LX, "0x8B10018C", "0xD503201F", "adds"),
+    "a pointer without the load address": (LX, "0x8B10018C", "0x8B11018C", "adds"),
     "a loop back to a word too early": (LX, "0xB5FFFF51", "0xB5FFFF71", "turns"),
     "a loop that enters before its test": (LX, "0x14000006", "0x14000001", "fills_in"),
-    "a list that starts at its end": (LM, "offset = 16; field = NearWord; target = Marker PointersStart", "offset = 16; field = NearWord; target = Marker PointersEnd", "filled_in"),
+    "a list that starts at its end": (LM, "offset = 16; field = NearWord; target = Marker PointersStart", "offset = 16; field = NearWord; target = Marker PointersEnd", "filled_in",
+        "as above: the changed table fills in another address"),
     "a list without its last entry": (LJ, "i < length list_bytes → readable", "i + 24 < length list_bytes → readable", "is_listed"),
     "thread locals with an alignment of 16 KiB": ("lemmas/Image.antt", "→ layout.sizes.widest.align ≡ 4096", "→ layout.sizes.widest.align ≡ 16384", "by_kind"),
     "a constant that points elsewhere": (LW, "≡ address_in the_image callee_symbol", "≡ address_in the_image main_symbol", "is_whole_program"),
@@ -136,22 +154,23 @@ wrong = {
 }
 # Any program that asks the system for nothing: its start code, the check and the third program.
 wrong |= {
-    "a sigaction whose answer isn't looked at": (LX, "0x34000040", "0xD503201F", "goes_to_main"),
-    "a sigaction that failed taken for one that worked": (LX, "0x34000040", "0x35000040", "goes_to_main"),
+    "a sigaction whose answer isn't looked at": (f"{LX} lemmas/Opening.antt", "0x34000040", "0x34000041", "goes_to_main"),
+    "a sigaction that failed taken for one that worked": (f"{LX} lemmas/Opening.antt", "0x34000040", "0x35000040", "goes_to_main"),
     "another signal": (LX, "0xD28001A0", "0xD28001C0", "asks"),
     "an action a word too early": (LX, "0x10000401", "0x100003E1", "asks"),
     "an action that doesn't ignore": (LX, "size ∷ 1 ∷ 0", "size ∷ 0 ∷ 0", "ignores"),
     "a test of the stack the wrong way round": (f"{LX} {LO1}", ("0xCB140091", "sum sub 17 4 20", "(floor + (2 ^ 64 - table))"),
         ("0xCB040291", "sum sub 17 20 4", "(table + (2 ^ 64 - floor))"), "compares"),
     "a stack that libSystem's room is part of": (LX, "0xD2A00031", "0xD2800031", "compares"),
-    "a limit without its reserve": (LX, "0x8B1101EF", "0xD503201F", "gives"),
+    "a limit without its reserve": (LX, "0x8B1101EF", "0x8B1001EF", "gives"),
     "a stack of more than macOS promises": (LC1, "(size ≤ 2 ^ 23)", "(size ≤ 2 ^ 24)", "stack_is_given"),
     "an overflow that a word of zeros stands for": (LC1, "(Runtime Overflow) break_word", "(Runtime Overflow) 0", "stubs"),
     "a check that lets a system call pass": (LU, "calls = λ _. false", "calls = λ _. true", "panics_is_refused"),
     "a check of the first function only": (LU, "asks_only allows f.body && keeps_to allows rest", "asks_only allows f.body", "each_keeps_to"),
     "a table with another entry": (LT1, "(entry 21)", "(entry 22)", "starts"),
     "a status of 41": (LT1, "sum = 42", "sum = 41", "reads"),
-    "a list without the called function": (LT4, "functions = [ case.main, add_checked ]", "functions = [ case.main ]", "are_all"),
+    "a list without the called function": (LT4, "functions = [ case.main, add_checked ]", "functions = [ case.main ]", "are_all",
+        "`are_all` says that the list has every function that is found, and at index 1 it now asks for ⊥"),
     # No word writes SP.
     # The program that writes and exits.
     "a read past the static": (f"{LZ1} lemmas/Hearing.antt", ("copy 0, constant Ty.usize 3", "(pos 3)"), ("copy 0, constant Ty.usize 4", "(pos 4)"), "speaks"),
@@ -197,11 +216,12 @@ wrong |= {
     "one that asks for `read`, which takes a datagram": (LG2, "loads_empty = 0xF8490210", "loads_empty = 0xF8410210", "has_read"),
     "one that goes on as any other": (LT3, "empty_word = 0xB4000BE2", "empty_word = 0xD503201F", "runs_read"),
     "one that hides a bad file number": (LN, "eqb number 6 ||", "eqb number 9 ||", "tables_are_there"),
-    "one at an offset that the caller left": (LT3, "move 19 4, move 3 2", "move 19 4, move 3 4", "from_empty_front"),
-    "one that loses X3": (LT3, "(base + 4 * 95) (move 20 3)", "(base + 4 * 95) (move 20 2)", "runs_read"),
-    "any read told as one with no room": (TD, "&& eqb (get_or it.arguments 1 1) 0", "&& eqb 0 0", "runs_read"),
-    "a routine with file and buffer swapped": (LT3, "move 0 7, move 1 6", "move 0 6, move 1 7", "from_front"),
-    "a routine that doesn't save X15": (LB2 + " " + LT3, "move 27 15", "move 27 14", "keeps"),
+    "one at an offset that the caller left": (LT3, ("move 19 4, move 3 2", "1 3 2 a omega"), ("move 19 4, move 3 4", "1 3 4 a omega"), "from_empty_front"),
+    "one that loses X3": (LT3, "(base + 4 * 95) (move 20 3)", "(base + 4 * 95) (move 20 2)", "runs_read",
+        "the changed text says which word stands at base + 380, and the routine's real word is another"),
+    "any read told as one with no room": (f"{TD} {LT3}", ("&& eqb (get_or it.arguments 1 1) 0", "in rw some_room refl)"), ("&& eqb 0 0", "in refl)"), "runs_read"),
+    "a routine with file and buffer swapped": (LT3, ("move 0 7, move 1 6", "7 0 7 ", "8 1 6 "), ("move 0 6, move 1 7", "7 0 6 ", "8 1 7 "), "from_front"),
+    "a routine that doesn't save X15": (LB2 + " " + LT3, ("move 27 15", "6 27 15 "), ("move 27 14", "6 27 14 "), "keeps"),
     "a routine that asks for no room": (LT3, "(has_room : MayCall quiet may_call start.registers.sp)", "(has_room : MayCall quiet may_call start.registers.pc)", "asks_it"),
     # A call of C.
     "a C function that changes X29": (SC, "leb 19 number && ltb number 30", "leb 19 number && ltb number 29", "calls_c"),
@@ -217,7 +237,8 @@ wrong |= {
          "(has_saved changed 4 omega, has_saved changed 5 omega)", "(places.fits_all 12, places.fits_all 13)"),
         "comes_back"),
     # Nothing here is about the note that `_call_c` clears: `IsBack` leaves that place out.
-    "a C function that is given the second word for the first": (CW, "(0, load 8 (v 10) ram),", "(0, load 8 (v 10 + 8) ram),", "calls_c"),
+    "a C function that is given the second word for the first": (CW, "(0, load 8 (v 10) ram),", "(0, load 8 (v 10 + 8) ram),", "calls_c",
+        "the changed text is the claim of what C is given in x0"),
     "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
         ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
     "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at 0", "(λ _ there. arrives there)"),
@@ -271,7 +292,8 @@ wrong |= {
     "a stub that is a word early": (LG2, ("0x94000020", "{imm26 = 32}"), ("0x9400001F", "{imm26 = 31}"), "has_body"),
     "write's row for read": (LS2, "values are_listed.1", "values are_listed.0", "does_write"),
     "a signature a byte too early": (I, "file.resize(plan.signature as usize, 0)", "file.resize(plan.signature as usize - 1, 0)", "write"),
-    "no look at the alignment": (I, "layout.sizes().align() > MACOS_PAGE_BYTES", "false", "write"),
+    "no look at the alignment": (f"image/proofs/Answers/Root.antt {I}",
+        ("layout.sizes().align() > MACOS_PAGE_BYTES", "if-align-gt16384"), ("layout.sizes().align() > u64::MAX", "if-align-gt18446744073709551615"), "write"),
 }
 # What a spawn does, in the caller and the new thread.
 SP1, SP2, TH = "lemmas/Spawns.antt", "lemmas/Spawned.antt", "specs/Threads.antt"
@@ -497,6 +519,14 @@ def changed(text, old, new):
     for a, b in zip(old, new) if isinstance(old, tuple) else [(old, new)]: text = text.replace(a, b)
     return text
 
+def shown(said, texts):
+    """What `prove.py`'s judge, `refused.py`, says about the refusal. So there is one judge for both."""
+    def text_of(at):
+        for file, text in texts.items():
+            if at.endswith(("darwin/" + file, "macho/" + file)): return text
+        return open(f"{prove.REPO}/{at}").read() if os.path.exists(f"{prove.REPO}/{at}") else ""
+    return prove.refused.judge(said, text_of)
+
 def keep(name, said):
     """The whole text of a refusal, to be read: it shows something only where it's about what the code does, or what a word
     means, and not where a lemma spells the old word, a name is missing or types no longer fit."""
@@ -511,10 +541,14 @@ for name, (path, old, *_) in {**wrong, **controls}.items():
     for file in path.split():
         if old not in read(file): sys.exit(f"{name}: not found in {file}: {old!r}")
 bad = 0
+# What the last line counts. A row whose refusal only its reason explains counts as a control, not as a refusal.
+sum_of = {"refused": 0, "premise": 0, "accepted": 0, "kept": 0}
 for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not names else [])]:
     path, old, new, *step = controls.get(name) or wrong[name]
-    code, said, found = check({file: changed(read(file), old, new) for file in path.split()})
+    texts = {file: changed(read(file), old, new) for file in path.split()}
+    code, said, found = check(texts)
     os.makedirs(f"{prove.OUT}/said", exist_ok=True); open(f"{prove.OUT}/said/{name.replace('/', '-')}.txt", "w").write(said)
+    kept = False
     if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
     else:
         # A change that can't even be read shows nothing, as where it names what no `use` line brings in.
@@ -523,8 +557,14 @@ for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not na
         good = code != 0 and any(f == step[0] or path.endswith(".rt") and f.startswith(step[0]) for f in found) and errors and not unread
         text = f"refused in {', '.join(found)}: {(unread or errors or [said])[0][:120]}" if code else "ACCEPTED"
         if unread: text = "NOT READ, " + text
+        # A row where the judge can't tell brings its reason, after the name of what refuses it.
+        it = shown(said, texts)
+        if code and not it.shown:
+            if len(step) > 1: kept, text = True, f"held as a control, {text} (read: {step[1]})"
+            else: good, text = False, f"SHOWS NOTHING at {it.place}: {it.reason[:160]}; " + text
         if name in premises:
             good = good and "the goal fails" in said; text += " (the premise is used)"
+    if good: sum_of["accepted" if name in controls else "kept" if kept else "refused"] += 1; sum_of["premise"] += name in premises and not kept
     bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
 if not names or "alarms" in names:
     code, said, found = check({"lemmas/Alarm.antt": read("tests/Alarm.antt"), "specs/Lemmas.antt": read("specs/Lemmas.antt") + "pub mod Alarm\n"})
@@ -536,5 +576,6 @@ if not names or "alarms" in names:
     for name in rings: print(f"{'BROKEN' if name in found else 'rings'}: {name}")
     if not good: print(f"{len(errors)} errors", *([e for e in errors if "`grind`" not in e] or [said[:6000]]), sep="\n"); bad += 1
 restore(); proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
-print(f"{'FAILED' if bad else 'passed'}: {bad} surprises")
+print(f"{'FAILED' if bad else 'passed'}: {bad} surprises; {sum_of['refused']} refusals that show something ({sum_of['premise']} with the premise used); "
+      f"controls: {sum_of['accepted']} accepted, {sum_of['kept']} refused where only the row's reason tells what that shows")
 sys.exit(bad > 0)
