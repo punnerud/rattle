@@ -32,7 +32,8 @@ ALLOWANCES = re.compile(r"^(abbrev )?(pub )?(call_named|calls_named|call_on|IsKn
 
 
 # The layer itself: each system's std has its own, under one name.
-LAYER = {"specs/System/Sys.antt", "proofs/System/Sys.antt", "proofs/System/SysCalls.antt"}
+LAYER = {"specs/System/Sys.antt", "specs/System/Offered.antt", "specs/Lemmas/Offered.antt", "proofs/System/Sys.antt",
+         "proofs/System/SysCalls.antt"}
 
 
 def under(folder):
