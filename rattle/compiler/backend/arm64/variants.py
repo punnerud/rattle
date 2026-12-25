@@ -40,7 +40,8 @@ REFUSED = [
         (LEAVES, "\n        && (!moves_base || is_apart(word / 32 % 32))", "")]),
     ("CASAL may hand back in any register", "is_low", LEAVING, [
         (LEAVES, "\n        && (word / 0x200000 % 512 != 71 || is_apart(word / 0x10000 % 32))", "")]),
-    ("an image of nearly 4 GiB", "is_small", TO_PROGRAMS, [
+    # The proof is left as it is, so this shows only that the premise is used.
+    ("an image of nearly 4 GiB", "stays_small", TO_PROGRAMS, [
         ("theorems/specs/Runs.antt",
          "use ℕ, ◌≤◌",
          "use ℕ, ◌+◌, ◌≤◌"),
@@ -55,20 +56,7 @@ REFUSED = [
          "from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌"),
         ("over/compiler/backend/codegen/lemmas/Theorem.antt",
          "      let can : image_size objects ≤ MAX_OFFSET → CanStart objects = λ small.",
-         """      let can : image_size objects ≤ MAX_OFFSET + MAX_OFFSET → CanStart objects = λ large.
-        let small = is_small objects large in"""),
-        ("over/compiler/backend/codegen/lemmas/Theorem.antt",
-         """        implements = λ small region.
-            linked_implements source chosen code fits has_foreign (can small) region bytes""",
-         """        implements = λ large region.
-            let small = is_small objects large in
-            linked_implements source chosen code fits has_foreign (can large) region bytes"""),
-        ("over/compiler/backend/codegen/lemmas/Theorem.antt",
-         "pub in_objects : (objects",
-         """is_small : (objects : List Object) → image_size objects ≤ MAX_OFFSET + MAX_OFFSET → image_size objects ≤ MAX_OFFSET
-is_small objects large = omega only large
-
-pub in_objects : (objects"""),
+         "      let can : image_size objects ≤ MAX_OFFSET + MAX_OFFSET → CanStart objects = λ small."),
     ]),
     ("a program that isn't closed", "closes", TO_PROGRAMS, [
         ("over/compiler/backend/codegen/specs/Program.antt",

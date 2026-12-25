@@ -349,8 +349,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - **An exception, by name: the older encoder.** `--compact`, `--quick-arm64` and O3 without `--proved-quick` use it. It writes the barrier after
       every compare-exchange, which a test checks, but nothing is proved about it.
     - Wrong variants, sorted by what their refusals show. Order between threads: 183 refused, of which 50 break the code or what a word means, 98
-      show only that the proof uses a premise, and 35 show nothing. The theorem about a process: 47 refused, with 11, 35 and 1. AnTT alone
-      refused them, with stored results, on copies of the files.
+      show only that the proof uses a premise, and 35 show nothing. AnTT alone refused them, with stored results, on copies of the files. The
+      wrong variants of the theorem about a process are the 45 above.
     - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
       yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
