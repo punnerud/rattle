@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start measures the arguments and the environment with the encoder's code (`inputs::measure_strings`). It is
+-- proved by `runtime_theory`'s lemma about it, followed on the processor.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Following use followed
+from Rattle.arm64_processor.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
+from Rattle.assembler.specs.Assembler use Fragment, Placement
+from Rattle.assembler.specs.Follows use HasCode, Runs, core_of
+from Rattle.assembler.specs.Machine use Core
+from Rattle.assembler.types use R12, R13, Rbx, Rsi, Rsp
+from Rattle.runtime.specs.Inputs use MeasuresStrings
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
+from Rattle.runtime_theory.specs.Lemmas.Copying use
+    Agrees, AreTexts, HasList, copy_bytes, list_bytes, measures, variables_at
+from Rattle.runtime_theory.specs.Lemmas.Runs use Site, Task, stops
+from Rattle.runtime_theory.specs.Lemmas.Showing use shows_itself
+from RattleFunction.Processor use Cpu, Image, plain
+from std.Bool use Bool, false, false≢true, true
+from std.List use List
+from std.Option use some
+from X86.Std.List use length
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (image : Image) (readable : ℕ → Bool)
+    (image_bytes : (address n : ℕ) → image.bytes address ≡ some n → n < 256)
+    (image_is_read : (address n : ℕ) → image.bytes address ≡ some n → readable address ≡ true)
+    (at : Placement) (has_code : HasCode image at.image)
+    (source : ℕ → Bool) (ram : ℕ → ℕ)
+    (may_read : (address : ℕ) → source address ≡ true → readable address ≡ true)
+    (arguments variables : List (List ℕ)) (rsp envp : ℕ)
+    (has_arguments : HasList source ram arguments (rsp + 8))
+    (has_variables : HasList source ram variables (variables_at rsp (length arguments) envp))
+    (are_low : (rsp + 8 + 8 * length arguments < 2 ^ 47)
+      × (8 ≤ variables_at rsp (length arguments) envp)
+      × (variables_at rsp (length arguments) envp < 2 ^ 47))
+    (is_small : copy_bytes arguments variables < 2 ^ 47) where
+  -- Nothing is written, so the image stays. x3 has the address 8 before the arguments, and x13 the environment's
+  -- list, or 0.
+  pub measures_strings :
+      {Does : Cpu Registers → Type 0} {from to : ℕ} {now : Cpu Registers}
+      → MeasuresStrings at from to
+      → AreBytes ram
+      → ((address n : ℕ) → image.bytes address ≡ some n → ram address ≡ n)
+      → now.registers.pc ≡ from
+      → now.bytes ≡ ram
+      → now.registers.x 3 % 2 ^ 64 ≡ rsp
+      → now.registers.x 13 % 2 ^ 64 ≡ envp
+      → ((last : Cpu Registers)
+          → last.registers.pc ≡ to
+          → last.bytes ≡ ram
+          → last.registers.sp ≡ now.registers.sp
+          → (last.registers.x 6 % 2 ^ 64 ≡ copy_bytes arguments variables)
+            × (last.registers.x 12 % 2 ^ 64 ≡ list_bytes arguments variables)
+            × (last.registers.x 13 % 2 ^ 64 ≡ variables_at rsp (length arguments) envp)
+            × (last.registers.x 3 % 2 ^ 64 ≡ rsp)
+            × (last.registers.x 4 % 2 ^ 64 ≡ now.registers.x 4 % 2 ^ 64)
+          → Runs arm64_chip image (plain readable (λ _. false)) Does last)
+      → Runs arm64_chip image (plain readable (λ _. false)) Does now
+  measures_strings {Does} {from} {to} {now = record { registers = registers; bytes = bytes }} code
+        are_bytes has_image is_at same in_rbx in_r13 rest =
+      let s : Core = record (core_of arm64_chip
+          (record { registers = registers; bytes = bytes })) { bytes = ram } in
+      let writable : ℕ → Bool = λ _. false in
+      let Facts : Core → Type 0 = λ last.
+        (last.register Rsi ≡ copy_bytes arguments variables)
+          × (last.register R12 ≡ list_bytes arguments variables)
+          × (last.register R13 ≡ variables_at rsp (length arguments) envp)
+          × (last.register Rbx ≡ rsp)
+          × (last.register Rsp ≡ s.register Rsp) in
+      let task : Task = record {
+        site = record { image = image; at = at; has_code = has_code };
+        readable = readable;
+        writable = writable;
+        Then = λ pc last. (pc ≡ to) × (last.bytes ≡ ram) × Facts last;
+      } in
+      -- What comes after the code: that it is where it ends.
+      let Ends : Fragment = λ _ start _. start ≡ to in
+      let performed =
+        measures task source ram may_read arguments variables rsp envp has_arguments
+          has_variables are_low {Rest = Ends} s is_small (in_rbx, in_r13) (λ _ _. refl)
+          λ last facts kept.
+            record { from = λ done. stops (done, kept, facts) } in
+      let start : ram ≡ bytes = sym same in
+      subst⁻¹
+        (λ (memory : ℕ → ℕ). Runs arm64_chip image (plain readable writable) Does
+            (record { registers = registers; bytes = memory }))
+        same
+        (followed image readable writable image_bytes image_is_read (λ _ _ _. refl) Does
+          (performed.from {from = from} {to = to} (record { middle = to; first = code; rest = refl }))
+          (record {
+            is_at = is_at;
+            register = refl;
+            xmm = refl;
+            wide = refl;
+            flags = arm64_follows.has_unknown_flags registers;
+          })
+          are_bytes has_image
+          λ end last there done shown stays _.
+            rest (record { registers = there; bytes = last.bytes })
+              (shown.is_at ∙ done.0) done.1 stays
+              (ap (λ f. f Rsi) shown.register ∙ done.2.0,
+                ap (λ f. f R12) shown.register ∙ done.2.1,
+                ap (λ f. f R13) shown.register ∙ done.2.2,
+                ap (λ f. f Rbx) shown.register ∙ done.2.3,
+                ap (λ f. f Rsp) shown.register ∙ done.2.4))
