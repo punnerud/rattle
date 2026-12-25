@@ -609,7 +609,8 @@ def with_proof(tree, name):
 def text_in(tree):
     """Gives the text of a file as it was tried, so while the variant is still in the tree."""
     def text_of(at):
-        for path in (at, f"{tree}/{at}", f"{tree}/rattle/{at}"):
+        # A relative path is the tree's, never the current folder's: that file is the one without the variant's edits.
+        for path in ([at] if os.path.isabs(at) else [f"{tree}/{at}", f"{tree}/rattle/{at}"]):
             if os.path.isfile(path): return open(path).read()
         return ""
     return text_of
