@@ -27,10 +27,13 @@ from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
-from Rattle.arm64_darwin.specs.Lemmas.Early use Early, view
+from Rattle.arm64_darwin.specs.Lemmas.Early use Early, Within, view
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
 from Rattle.arm64_darwin.specs.Lemmas.Exiting use ends_with
 from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear
+from Rattle.arm64_darwin.specs.Lemmas.Kickoff use takes
+from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
+from Rattle.arm64_darwin.specs.Lemmas.Tying use words_at
 from Rattle.arm64_darwin.specs.MachO use File, Name
 from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
 from Rattle.arm64_darwin.specs.StartCalls use
@@ -42,6 +45,7 @@ from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
 from Rattle.assembler.specs.Assembler use HasFragment
 from Rattle.assembler.specs.Follows use HasCode, Runs
+from Rattle.arm64_darwin.specs.Dyld use user_end
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Loaded use IsLoaded, Linked
 from Rattle.assembler.specs.Machine use stored
@@ -56,12 +60,15 @@ from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use is_some
 from RattleThreads.Kernel use Kernel, closes, ends_process
-from RattleThreads.Machine use Host, Process
+from RattleThreads.Machine use Host, Process, code_bytes
+from RattleFunction.Proofs.Blocks use by_test
 from native.Bool use ltb
-from std.Bool use Bool, false, true
+from native.List use drop, replicate, take
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
 from std.List use List, [], ◌∷◌
-from std.Option use none, some
-from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from std.Option use Option, none, some
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
     (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
@@ -95,6 +102,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
   -- What the linker has to give, besides the loading of the start. `ram` is the memory at the start.
   pub record IsLinked (image : Image) (ram : ℕ → ℕ) (address_of : Name → ℕ) : Type 0 where
     pub has_code : HasCode image linked
+    pub is_low : linked.end + 4096 ≤ 2 ^ 47
     pub ignores : IsNear image ram (base + 16) (address_of ignore_symbol)
     pub limits : IsNear image ram (sizes_at + 12) (address_of limits_symbol)
     pub counts : IsNear image ram (sizes_at + 36) (address_of count_symbol)
@@ -120,6 +128,18 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         → kernel.service_at before ≡ some (closes bytes)
         → kernel.Resumes before result after
         → Returns (closes bytes) before result after
+
+  none_is_not_some : is_some {A = ℕ} none ≡ true → ⊥
+  none_is_not_some never = absurd (false≢true never)
+
+  some_byte : (byte : Option ℕ) → is_some byte ≡ true → (n : ℕ) × (byte ≡ some n)
+  some_byte (some n) _ = (n, refl)
+  some_byte none never = absurd (false≢true never)
+
+  moved_words : {image : Image} {a b : ℕ} {words : List ℕ}
+      → a ≡ b → HasWords image a words → HasWords image b words
+  moved_words {image} {words = words} same there =
+      subst (λ (at : ℕ). HasWords image at words) same there
 
   mod _ (abi : Running.Abi (starting_chip moves quiet))
       (darwin_abi : Running.Abi (darwin_chip quiet))
@@ -155,6 +175,10 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         (bounds_are_writable : (address : ℕ)
           → in_range (range (linked.address bounds_symbol) 48) address ≡ true
           → (writable_memory address ≡ true) × (host.image.bytes address ≡ none))
+        (enters : process.registers.pc ≡ base)
+        -- What the host counts as writable it counts as loaded.
+        (writable_is_read : (address : ℕ)
+          → writable_memory address ≡ true → memory address ≡ true)
         (may : MayCall quiet may_call process.registers.sp)
         (may_start : (may_call ignore_symbol process.registers.sp ≡ true)
           × (may_call leave_symbol process.registers.sp ≡ true)
@@ -177,12 +201,117 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
               [ (4, floor - 8), (14, 0), (15, floor - size + 4112) ]
               (stored 8 (floor - 8) ends_at ram) cpu
 
+      -- The image is loaded memory, and so is all that the start may write.
+      image_is_loaded : (address : ℕ) → is_some (host.image.bytes address) ≡ true
+          → host.is_loaded address ≡ true
+      image_is_loaded address is =
+          let found = some_byte (host.image.bytes address) is in
+          ap (λ (f : ℕ → Bool). f address) counts
+          ∙ ap (λ (b : Bool). b || in_range process.stack address)
+              (image_is_there address found.0 found.1).1
+
+      writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true
+          → host.is_loaded address ≡ true
+      writable_is_loaded address may =
+          let written : Dyld.counting_stack process writable_memory address ≡ true =
+            sym (ap (λ (f : ℕ → Bool). f address) counts_writable) ∙ may in
+          ap (λ (f : ℕ → Bool). f address) counts
+          ∙ by_test (writable_memory address)
+              (λ yes. ap (λ (b : Bool). b || in_range process.stack address)
+                  (writable_is_read address yes))
+              (λ no.
+                let on_stack : in_range process.stack address ≡ true =
+                  grind_qf only (written, no) in
+                grind_qf only (on_stack))
+
+      within_loaded : (mapped : ℕ → Bool)
+          → Within host mapped (plain host.is_loaded host.is_loaded_writable)
+      within_loaded mapped = record {
+        reads = λ address may. ap (λ (b : Bool). b || mapped address) may;
+        writes = λ address may. ap (λ (b : Bool). b || mapped address) may;
+        reads_enough = λ address _ either.
+            by_test (host.is_loaded_writable address)
+              (λ yes. writable_is_loaded address yes)
+              (λ no.
+                let is_code : is_some (code_bytes host.image address) ≡ true =
+                  grind_qf only (either, no) in
+                image_is_loaded address
+                  (by_test (in_range host.image.code address)
+                    (λ inside.
+                      sym (ap (λ (b : Bool). is_some (cond b (host.image.bytes address) none))
+                          inside)
+                      ∙ is_code)
+                    (λ outside.
+                      absurd (none_is_not_some (
+                        sym (ap (λ (b : Bool). is_some (cond b (host.image.bytes address) none))
+                            outside)
+                        ∙ is_code)))));
+      }
+
       -- The start gets to `main`, or ends the process.
       pub starts_main :
           (now : Process (processor_of (starting_chip moves quiet) abi))
           → view host now ≡ process.bytes
           → Early host AtMain now process.registers
-      starts_main now sees = ?start
+      unfolding replicate
+      starts_main now sees =
+          let sp = process.registers.sp in
+          let list = process.registers.x 1 in
+          let variables = process.registers.x 2 in
+          let arguments_are = loaded.has_arguments in
+          let stack_is = loaded.has_stack in
+          let low : (list < 2 ^ 47) × (variables < 2 ^ 47) × (8 ≤ list) =
+            grind_qf only (arguments_are, stack_is, user_end) in
+          let loaded_takes = found.meets.first.0 in
+          let W = begin.takes.words in
+          let opening : HasWords host.image base
+                [ 0xD1002033, 0xAA0203F4, 0xD28001A0, 0xD2800021 ] =
+            moved_words (omega only)
+              (words_at [] [ 0xD1002033, 0xAA0203F4, 0xD28001A0, 0xD2800021 ] (drop 4 W)
+                linking.has_code loaded_takes refl (all_fit _ refl)
+                (inl refl, inr (omega only), (inl refl, inr (omega only),
+                  (inl refl, inr (omega only), tt)))) in
+          let looks_back : HasWords host.image (base + 20) [ 0x91000408, 0xB5000408 ] =
+            words_at (take 5 W) [ 0x91000408, 0xB5000408 ] (drop 7 W)
+              linking.has_code loaded_takes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inr (omega only),
+                (inl refl, inr (omega only), tt))) in
+          let leaves_takes : HasWords host.image (base + 152) [ 0xAA1303E3, 0xAA1403ED ] =
+            words_at (take 38 W) [ 0xAA1303E3, 0xAA1403ED ] (drop 40 W)
+              linking.has_code loaded_takes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only),
+                (inl refl, inl (omega only), tt))) in
+          let within : Within host now.mapped
+                (plain host.is_loaded host.is_loaded_writable) =
+            within_loaded now.mapped in
+          let base_low : base + 4096 < 2 ^ 47 =
+            omega only (loaded_takes.is_inside, linking.is_low) in
+          takes quiet moves abi host AtMain
+            {base = base} {sp = sp} {list = list} {variables = variables}
+            {ignores = process.address_of ignore_symbol} {ram = process.bytes}
+            {readable = host.is_loaded} {writable = host.is_loaded_writable}
+            {now = now} {registers = process.registers}
+            opening linking.ignores looks_back leaves_takes image_is_loaded within
+            (loaded_start.is_aligned, base_low, low.2)
+            (λ before there same_sp first second.
+              ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  k.service_at before) is_carried
+              ∙ is_started.serves_ignores before there (rw same_sp may_start.0)
+                  (omega only first) second)
+            (λ before after result there resumed.
+              is_started.ignored_back before after result there
+                (subst
+                  (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                    k.Resumes before result after)
+                  is_carried resumed))
+            (record {
+              at = enters;
+              has_sp = refl;
+              has = (omega only low, (omega only low, tt));
+              has_ram = sees;
+            })
+            (λ next after same_mapped seen knows. ?measuring)
+            λ next after same_mapped seen knows. ?signal_refused
 
       -- From `main`'s return to `exit`, whose status is the low byte of what `main` left.
       pub finishes : (readable writable : (address : ℕ) → Bool) (now : Cpu Registers)
