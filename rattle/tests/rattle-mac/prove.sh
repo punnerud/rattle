@@ -8,13 +8,10 @@
 #   std  M4.3's example on std (prove-std.crates), built with --prove and without it:
 #        1. --prove exits 0, and OUT is the driver's executable, byte for byte (its --output, OUT.build/prove/);
 #        2. every object that the driver lists (objects.tsv) is what its recorded words (NAME.object.words)
-#           compile to when run again here, and std's words have --feature std/linux-calls, the feature it was
-#           proved with; without that feature, std compiles to other bytes, and those are the unproved build's
-#           std (its selfbuild store): the proved build has the Linux-call layer, the unproved one libSystem's;
+#           compile to when run again here, and std's words name the Mac's std that the driver laid (mac-std/);
 #        3. both programs exit 42.
 #   io   a proved hello on std (prove-io.crates), built with --prove and without it: both print
-#        `Hello, world!`; with RATTLE_SHIM_LOG=2, the proved one's write goes through the runtime's shim (the
-#        Linux-call layer) and the unproved one's doesn't (std's libSystem layer).
+#        `Hello, world!`; with RATTLE_SHIM_LOG=2, neither makes a call through the runtime's shim.
 #   c    the same crates and a C file that they don't call (prove-c.crates): the driver stops before the link
 #        (--no-link), and build.sh links exactly the driver's objects, in its order (link.objects against
 #        objects.tsv), and its runtime C half, with the C object; OUT exits 42 and the C constructor's line shows.
@@ -42,16 +39,13 @@ check() { # NAME OK? TEXT
 run() { (cd "$(dirname "$1")" && perl -e 'alarm 60; exec @ARGV' "$1" > /dev/null 2>&1 < /dev/null); echo $?; }
 sha() { shasum -a 256 "$1" | cut -c 1-16; }
 
-# again WORDS-FILE OUT [drop-feature]: runs `rattle object` with the recorded words, --output OUT in place of the
-# recorded one; with drop-feature, without --feature and its value.
+# again WORDS-FILE OUT: runs `rattle object` with the recorded words, --output OUT in place of the recorded one.
 again() {
-  local w=() line skip=0 next_out=0
+  local w=() line next_out=0
   while IFS= read -r line; do
     if [ $next_out = 1 ]; then w+=("$2"); next_out=0; continue; fi
-    if [ $skip = 1 ]; then skip=0; continue; fi
     case $line in
       --output) w+=("$line"); next_out=1 ;;
-      --feature) if [ "${3:-}" = drop-feature ]; then skip=1; else w+=("$line"); fi ;;
       *) w+=("$line") ;;
     esac
   done < "$1"
@@ -79,19 +73,12 @@ for c in $cases; do
       check "std/object-$name" $? "$name.rto ($(sha "$dir/$name.rto")) is what its recorded words compile to"
     done < "$list"
     stdir=$(awk -F '\t' '$1 == "crate" && $2 == "std" { print $3 }' "$list")
-    paste -s -d ' ' "$stdir/std.object.words" | grep -q -- '--feature std/linux-calls'
-    check std/feature $? "std's object words have --feature std/linux-calls"
-    again "$stdir/std.object.words" "$d/std-libsystem.rto" drop-feature
-    ! cmp -s "$d/std-libsystem.rto" "$stdir/std.rto"
-    check std/feature-matters $? "without the feature, std compiles to other bytes ($(sha "$d/std-libsystem.rto"))"
+    grep -q '/mac-std/' "$stdir/std.object.words"
+    check std/laid $? "std's object words name the laid std"
     "$build" "$here/prove-std.crates" -o "$d/app-unproved" "${opts[@]}" > "$d/unproved.build.log" 2>&1
     st=$?
     check std/unproved "$st" "build.sh without --prove exit $st ($d/unproved.build.log)"
     if [ $st = 0 ]; then
-      store=$(sed -n 's/^rattle-mac: rattle .*, store \(.*\), work .*/\1/p' "$d/unproved.build.log")
-      key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"]["std"])' "$d/app-unproved.build/last-build.json")
-      cmp -s "$store/crates/std/$key/std.object" "$d/std-libsystem.rto"
-      check std/unproved-std $? "the unproved build's std object is the libSystem one, not the proved one"
       s=$(run "$d/app-unproved"); [ "$s" = 42 ]; check std/unproved-runs $? "the unproved program exits $s"
     fi
     s=$(run "$d/app"); [ "$s" = 42 ]; check std/runs $? "the proved program exits $s"
@@ -115,10 +102,8 @@ for c in $cases; do
     [ "$(cat "$d/hi.status")" = 0 ] && [ "$(cat "$d/hi.stdout")" = "Hello, world!" ] &&
       [ "$(cat "$d/hi-unproved.status")" = 0 ] && [ "$(cat "$d/hi-unproved.stdout")" = "Hello, world!" ]
     check io/runs $? "both print Hello, world! and exit 0"
-    grep -q '^rattle-shim: write(0x1, ' "$d/hi.shim"
-    check io/proved-shim $? "the proved program's write goes through the shim: $(grep -m1 '^rattle-shim: ' "$d/hi.shim")"
-    ! grep -q '^rattle-shim: ' "$d/hi-unproved.shim"
-    check io/unproved-libsystem $? "the unproved program makes no call through the shim ($(grep -c '^rattle-shim: ' "$d/hi-unproved.shim") lines)"
+    ! grep -q '^rattle-shim: ' "$d/hi.shim" "$d/hi-unproved.shim"
+    check io/no-shim $? "neither program makes a call through the shim"
     ;;
   c)
     d=$work/c
