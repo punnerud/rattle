@@ -36,9 +36,12 @@ from Rattle.arm64_darwin.specs.Lemmas.Launching use keeps_measures
 from Rattle.arm64_darwin.specs.Lemmas.Measuring use measures_strings
 from Rattle.arm64_darwin.specs.Lemmas.Moving use moves_make_room
 from Rattle.arm64_darwin.specs.Lemmas.Sizing use
-    cap_words, choose_words, count_words, limit_words, picks_sizes
+    cap_words, choose_words, count_words, limit_words, main_size, picks_sizes, thread_size
 from Rattle.arm64_runtime_words.specs.Lemmas.Others use is_number, is_part
 from Rattle.arm64_darwin.specs.Lemmas.Strings use has_list
+from Rattle.arm64_darwin.specs.Lemmas.Listed use passes
+from Rattle.arm64_darwin.specs.Lemmas.Setting use moved_variables, picked, reads_setting, setting_of
+use Rattle.arm64_darwin.specs.Lemmas.Setting
 from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
 from Rattle.runtime_theory.specs.Lemmas.Copying use HasList, copy_bytes, list_bytes, text_bytes, variables_at
 from Rattle.assembler.specs.Follows use arrives
@@ -54,7 +57,7 @@ from Rattle.arm64_darwin.specs.Turning use start_moves, starting_chip
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
 from Rattle.assembler.specs.Assembler use HasFragment
-from Rattle.assembler.specs.Follows use HasCode, Runs
+from Rattle.assembler.specs.Follows use AllPass, HasCode, Runs
 from Rattle.arm64_darwin.specs.Dyld use strings_size, user_end
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Loaded use IsLoaded, Linked
@@ -72,9 +75,9 @@ from RattleLanguage.Options use is_some
 from RattleThreads.Kernel use Kernel, Service, closes, ends_process, memory_size, reads_size
 from RattleThreads.Machine use Host, Process, code_bytes
 from RattleFunction.Proofs.Blocks use by_test
-from native.Bool use eqb, ltb
+from native.Bool use eqb, leb, ltb
 from native.List use drop, length, replicate, take
-from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Logic use inl, inr, ◌⊎◌
@@ -266,6 +269,28 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
                         ∙ is_code)))));
       }
 
+      -- Where `reads_setting` leaves the start: with the main stack's size, or about to refuse the setting.
+      abbrev pub Settled : (ram : ℕ → ℕ) (main_s other : ℕ) → Cpu Registers → Type 0
+      Settled ram main_s other last =
+          ((k : ℕ) × (new : ℕ → ℕ)
+              × (picked main_s (setting_of process.environment) ≡ some k)
+              × (((address : ℕ) → (address < process.registers.sp - 128)
+                    ⊎ (process.registers.sp - 128 + 24 ≤ address) → new address ≡ ram address))
+              × Knows (setting_at + 4 * 97) (process.registers.sp - 128)
+                  [ (24, k), (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                    (21, list_bytes process.arguments process.environment),
+                    (22, copy_bytes process.arguments process.environment), (25, other) ]
+                  new last)
+          ⊎ ((new : ℕ → ℕ)
+              × (picked main_s (setting_of process.environment) ≡ none)
+              × (((address : ℕ) → (address < process.registers.sp - 128)
+                    ⊎ (process.registers.sp - 128 + 24 ≤ address) → new address ≡ ram address))
+              × Knows (setting_at + 4 * 46) (process.registers.sp - 128)
+                  [ (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                    (21, list_bytes process.arguments process.environment),
+                    (22, copy_bytes process.arguments process.environment), (25, other) ]
+                  new last)
+
       -- The arguments and the environment, as the parts take them.
       stack_holds : (address : ℕ) → in_range process.stack address ≡ true
           → host.is_loaded address ≡ true
@@ -388,6 +413,113 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
               is_started.comes_back before after count_symbol service result (inr refl) at served
                 resumed
 
+      -- From `reads_setting`'s first word.
+      settles : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers) (ram : ℕ → ℕ) (main_s other : ℕ)
+          → view host next ≡ after.bytes
+          → ((address : ℕ) → (address < process.registers.sp - 128)
+              ⊎ (process.registers.sp - 16 ≤ address) → ram address ≡ process.bytes address)
+          → Knows setting_at (process.registers.sp - 128)
+              [ (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                (21, list_bytes process.arguments process.environment),
+                (22, copy_bytes process.arguments process.environment), (24, main_s), (25, other) ]
+              ram after
+          → Early host AtMain next after.registers
+      unfolding replicate
+      settles next after ram main_s other seen kept knows =
+          let sp = process.registers.sp in
+          let low_sp = sp - 128 in
+          let variables = process.registers.x 2 in
+          let loaded_setting = found.meets.rest.rest.rest.rest.first.0 in
+          let W = begin.reads_setting.words in
+          let names : HasWords host.image setting_at Setting.name_words =
+            moved_words (omega only)
+              (words_at [] Setting.name_words (drop 16 W)
+                linking.has_code loaded_setting refl (all_fit _ refl)
+                (inl refl, inr (omega only), (inl refl, inr (omega only), tt))) in
+          let entering : HasWords host.image (setting_at + 64) Setting.entry_words =
+            words_at (take 16 W) Setting.entry_words (drop 20 W)
+              linking.has_code loaded_setting refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), tt)) in
+          let comparing : HasWords host.image (setting_at + 80) Setting.compare_words =
+            words_at (take 20 W) Setting.compare_words (drop 28 W)
+              linking.has_code loaded_setting refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), tt)) in
+          let finding : HasWords host.image (setting_at + 112) Setting.found_words =
+            words_at (take 28 W) Setting.found_words (drop 33 W)
+              linking.has_code loaded_setting refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), tt)) in
+          let digits : HasWords host.image (setting_at + 132) Setting.digit_words =
+            words_at (take 33 W) Setting.digit_words (drop 46 W)
+              linking.has_code loaded_setting refl (all_fit _ refl)
+              (inl refl, inr (omega only), (inl refl, inr (omega only), tt)) in
+          let above : (address : ℕ) → Bool =
+            λ address. leb sp address && in_range process.stack address in
+          let above_is : (address : ℕ) → above address ≡ true
+              → (sp ≤ address) × (in_range process.stack address ≡ true) =
+            λ address is. (grind_qf only (is), grind_qf only (is)) in
+          let is_above : (address : ℕ) → (sp ≤ address) × (address < end_of process.stack)
+              → above address ≡ true =
+            λ address inside. grind_qf only (inside, places) in
+          let entries_before : HasList above process.bytes process.environment variables =
+            has_list above process.bytes are_bytes process.environment variables
+              (process.strings + strings_size process.arguments) loaded.has_arguments.3
+              (omega only (places), grind_qf only (places, user_end),
+                grind_qf only (places, user_end))
+              (λ address inside. is_above address
+                  (omega only (inside, places), omega only (inside, places)))
+              λ address inside. is_above address
+                  (omega only (inside, places), omega only (inside, places)) in
+          let entries : HasList above ram process.environment variables =
+            moved_variables above above process.bytes ram
+              (λ address is. (is,
+                kept address (inr (omega only (above_is address is)))))
+              process.environment variables entries_before in
+          let stack_room : (address : ℕ) → (low_sp ≤ address) × (address < low_sp + 24)
+              → in_range process.stack address ≡ true =
+            λ address inside. grind_qf only (inside, places) in
+          let can_read : AllPass host.is_loaded (range low_sp 24) =
+            passes host.is_loaded low_sp 24 (grind_qf only (places, user_end))
+              (λ i few. stack_holds (low_sp + i) (stack_room (low_sp + i) (omega only few))) in
+          let can_write : AllPass host.is_loaded_writable (range low_sp 24) =
+            passes host.is_loaded_writable low_sp 24 (grind_qf only (places, user_end))
+              (λ i few.
+                ap (λ (f : ℕ → Bool). f (low_sp + i)) counts_writable
+                ∙ ap (λ (b : Bool). writable_memory (low_sp + i) || b)
+                    (stack_room (low_sp + i) (omega only few))
+                ∙ grind_qf only) in
+          let low : setting_at + 4096 < 2 ^ 47 =
+            omega only (loaded_setting.is_inside, linking.is_low) in
+          let Picks : Type 0 =
+            (k : ℕ) × (picked main_s (setting_of process.environment) ≡ some k) in
+          running quiet moves abi host AtMain
+            {readable = host.is_loaded} {writable = host.is_loaded_writable}
+            {Then = Settled ram main_s other}
+            {now = next} {cpu = after}
+            (within_loaded next.mapped host.is_loaded_writable (λ _ may. may))
+            seen
+            (reads_setting {image = host.image} {readable = host.is_loaded}
+              {writable = host.is_loaded_writable} (Settled ram main_s other) setting_at low_sp
+              loaded_setting.is_aligned low names entering comparing finding digits
+              {source = above} {x19 = process.registers.x 1 - 8} {envp = variables}
+              {x21 = list_bytes process.arguments process.environment}
+              {x22 = copy_bytes process.arguments process.environment} {main = main_s}
+              {other = other} {ram = ram} process.environment {now = after} entries
+              (λ address is.
+                let at = above_is address is in
+                (stack_holds address at.1, inr (omega only (at.0, places))))
+              (grind_qf only (places, loaded.has_stack.1), grind_qf only (places, user_end))
+              can_read can_write
+              (record {
+                at = knows.at ∙ omega only;
+                has_sp = knows.has_sp;
+                has = knows.has;
+                has_ram = knows.has_ram;
+              })
+              (λ k last new is outside there. arrives (inl (k, new, is, outside, there)))
+              λ last new is outside there. arrives (inr (new, is, outside, there)))
+            λ last there later same_mapped same_view. ?settled
+
       -- From `picks_sizes`'s first word.
       sizes : (next : Process (processor_of (starting_chip moves quiet) abi))
           (after : Cpu Registers)
@@ -486,7 +618,20 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
               let came = sizes_came_back before after result service which served resumed in
               (came.to_caller, came.keeps_stack, came.keeps))
             knows
-            λ last there later limit status pages same_mapped seen outside knows_now. ?setting
+            λ last there later limit status pages same_mapped seen outside knows_now.
+              settles last there.registers later (main_size status limit pages)
+                (thread_size d status limit pages) seen
+                (λ address is. outside address is)
+                (record {
+                  at = knows_now.at ∙ omega only (found.meets.rest.rest.rest.first.1);
+                  has_sp = knows_now.has_sp;
+                  has = (knows_now.has.1.1.0,
+                    (knows_now.has.1.1.1.0,
+                      (knows_now.has.1.1.1.1.0,
+                        (knows_now.has.1.1.1.1.1.0,
+                          (knows_now.has.1.0, (knows_now.has.0, tt))))));
+                  has_ram = knows_now.has_ram;
+                })
 
       after_takes : (next : Process (processor_of (starting_chip moves quiet) abi))
           (after : Cpu Registers)
