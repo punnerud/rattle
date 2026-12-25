@@ -1,0 +1,290 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A graph of a run with the two events of each started thread's gate added.** The call that starts a thread gets a release store to
+-- the thread's gate, and the thread gets an acquire load of it before all that it does. Neither is an event of the program: both are
+-- made here from who started whom. `GatedAllowed.antt` shows that the graph with them is allowed if the graph without them is.
+--
+-- The events of the graph `g` keep their numbers, times 3. Between them lie the gate's: for thread `k`, the store at `3 * k + 1` and
+-- the load at `3 * k + 2`. Each instruction moves one slot up, so that the load has slot 0 and the store the slot of the call, which
+-- has no access of its own.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use Graph, In, Kind, Size, acquire_load, endless, initial, release_store, up_to
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The numbers
+
+pub data Ev : Type 0 where
+  old : (a : ℕ) → Ev
+  gate_store : (k : ℕ) → Ev
+  gate_load : (k : ℕ) → Ev
+
+abbrev pub later : Ev → Ev
+later (old a) = old (suc a)
+later (gate_store k) = gate_store (suc k)
+later (gate_load k) = gate_load (suc k)
+
+unfoldable pub ev : ℕ → Ev
+ev zero = old 0
+ev (suc zero) = gate_store 0
+ev (suc (suc zero)) = gate_load 0
+ev (suc (suc (suc n))) = later (ev n)
+
+pub data Num : Type 0 where
+  of : (x : ℕ) → Num
+
+pub of_old : ℕ → ℕ
+of_old a = 3 * a
+
+mod _ where
+  unfolding ev
+
+  pub ev_old : (a : ℕ) → ev (3 * a) ≡ old a
+  ev_old zero = refl
+  ev_old (suc a) =
+      let three : 3 * suc a ≡ suc (suc (suc (3 * a))) = omega in
+      ap ev three ∙ ap later (ev_old a)
+
+  pub ev_store : (k : ℕ) → ev (3 * k + 1) ≡ gate_store k
+  ev_store zero = refl
+  ev_store (suc k) =
+      let three : 3 * suc k + 1 ≡ suc (suc (suc (3 * k + 1))) = omega in
+      ap ev three ∙ ap later (ev_store k)
+
+  pub ev_load : (k : ℕ) → ev (3 * k + 2) ≡ gate_load k
+  ev_load zero = refl
+  ev_load (suc k) =
+      let three : 3 * suc k + 2 ≡ suc (suc (suc (3 * k + 2))) = omega in
+      ap ev three ∙ ap later (ev_load k)
+
+  abbrev pub NumberOf : Ev → ℕ
+  NumberOf (old a) = 3 * a
+  NumberOf (gate_store k) = 3 * k + 1
+  NumberOf (gate_load k) = 3 * k + 2
+
+  later_is : (e : Ev) → NumberOf (later e) ≡ suc (suc (suc (NumberOf e)))
+  later_is (old _) = omega
+  later_is (gate_store _) = omega
+  later_is (gate_load _) = omega
+
+  -- Each number is the one of what it stands for.
+  pub number_of : (x : ℕ) → NumberOf (ev x) ≡ x
+  number_of zero = refl
+  number_of (suc zero) = refl
+  number_of (suc (suc zero)) = refl
+  number_of (suc (suc (suc n))) = later_is (ev n) ∙ ap (λ m. suc (suc (suc m))) (number_of n)
+
+-- ## The graph
+
+-- Who started whom: whether thread `k` was started in the run, by which thread and at which step of it, and whether it took a step.
+pub record Starts : Type 0 where
+  pub started : (k : ℕ) → Bool
+  pub parent : (k : ℕ) → ℕ
+  pub step : (k : ℕ) → ℕ
+  pub runs : (k : ℕ) → Bool
+  pub bound : ℕ  -- every started thread's number is lower
+  pub limit : ℕ  -- every byte that the program can access is lower
+
+mod _ (g : Graph) (s : Starts) where
+  abbrev pub present : (a : ℕ) → Bool
+  present a = elim g.size [ | up_to n ↦ ltb a n | endless ↦ true ]
+
+  abbrev pub looks : (k : ℕ) → Bool
+  looks k = cond (s.started k) (s.runs k) false
+
+  -- A location that no program access reaches is moved out of the gates' way, one to one. Gates are one up from a fourth.
+  abbrev pub moved : (location : ℕ) → ℕ
+  moved l = cond (ltb l s.limit) l (s.limit + 4 * (l - s.limit))
+
+  abbrev pub gate : (k : ℕ) → ℕ
+  gate k = s.limit + (4 * k + 1)
+
+  abbrev pub kind_of : Ev → Kind
+  kind_of (old a) = cond (present a) (g.kind a) initial
+  kind_of (gate_store k) = cond (s.started k) release_store initial
+  kind_of (gate_load k) = cond (looks k) acquire_load initial
+
+  abbrev pub thread_of : Ev → ℕ
+  thread_of (old a) = cond (present a) (g.thread a) 0
+  thread_of (gate_store k) = cond (s.started k) (suc (s.parent k)) 0
+  thread_of (gate_load k) = cond (looks k) (suc k) 0
+
+  abbrev pub slot_of : Ev → ℕ
+  slot_of (old a) = cond (present a) (suc (g.slot a)) 0
+  slot_of (gate_store k) = cond (s.started k) (suc (s.step k)) 0
+  slot_of (gate_load _) = 0
+
+  abbrev pub location_of : Ev → ℕ
+  location_of (old a) = cond (present a) (moved (g.location a)) (s.limit + (4 * a + 2))
+  location_of (gate_store k) = gate k
+  location_of (gate_load k) = cond (looks k) (gate k) (s.limit + (4 * k + 3))
+
+  abbrev pub source_of : Ev → ℕ
+  source_of (old a) = 3 * g.source a
+  source_of (gate_store _) = 0
+  source_of (gate_load k) = 3 * k + 1
+
+  abbrev pub version_of : Ev → ℕ
+  version_of (old a) = g.version a
+  version_of (gate_store _) = 0
+  version_of (gate_load _) = 0
+
+  abbrev pub value_of : Ev → ℕ
+  value_of (old a) = cond (present a) (g.value a) 0
+  value_of (gate_store k) = cond (s.started k) 1 0
+  value_of (gate_load _) = 0
+
+  abbrev pub system_of : Ev → Bool
+  system_of (old a) = cond (present a) (g.by_system a) false
+  system_of (gate_store _) = false
+  system_of (gate_load _) = false
+
+  -- Of an event that isn't there, `g` may say anything, so neither is asked of it.
+  abbrev pub both_present : (a b : ℕ) → (it : Bool) → Bool
+  both_present a b it = cond (present a) (cond (present b) it false) false
+
+  abbrev pub depends_of : Ev → Ev → Bool
+  depends_of (old a) (old b) = both_present a b (g.depends a b)
+  depends_of _ _ = false
+
+  abbrev pub one_of : Ev → Ev → Bool
+  one_of (old a) (old b) = both_present a b (g.is_one a b)
+  one_of _ _ = false
+
+  abbrev most : (one other : ℕ) → ℕ
+  most one other = cond (ltb one other) other one
+
+  abbrev pub size_of : Size
+  size_of = elim g.size [ | up_to n ↦ up_to (3 * most n s.bound) | endless ↦ endless ]
+
+  abbrev pub gated : Graph
+  gated = record {
+    size = size_of;
+    kind = λ x. kind_of (ev x);
+    thread = λ x. thread_of (ev x);
+    slot = λ x. slot_of (ev x);
+    location = λ x. location_of (ev x);
+    source = λ x. source_of (ev x);
+    version = λ x. version_of (ev x);
+    value = λ x. value_of (ev x);
+    depends = λ x y. depends_of (ev x) (ev y);
+    is_one = λ x y. one_of (ev x) (ev y);
+    by_system = λ x. system_of (ev x);
+    started_by = g.started_by;
+    started_at = λ t. cond (ltb 0 (g.started_at t)) (suc (g.started_at t)) 0;
+  }
+
+  -- ## Without the gates' events it's the graph that it was made from
+
+  pub is_present : (a : ℕ) → In a g.size → present a ≡ true
+  is_present a it = go g.size refl
+    where
+      go : (z : Size) → g.size ≡ z → present a ≡ true
+      go endless is = rw is refl
+      go (up_to n) is =
+          let low : a < n = subst (In a) is it in
+          let under : ltb a n ≡ true = grind_qf only low in
+          rw (is, under) refl
+
+  pub was_there : (a : ℕ) → present a ≡ true → In a g.size
+  was_there a it = go g.size refl
+    where
+      go : (z : Size) → g.size ≡ z → In a g.size
+      go endless is = subst⁻¹ (In a) is tt
+      go (up_to n) is =
+          let so : present a ≡ ltb a n = rw is refl in
+          let under : ltb a n ≡ true = sym so ∙ it in
+          let low : a < n = grind_qf only under in
+          subst⁻¹ (In a) is low
+
+  pub old_in : (a : ℕ) → In a g.size → In (3 * a) gated.size
+  old_in a it = go g.size refl
+    where
+      go : (z : Size) → g.size ≡ z → In (3 * a) size_of
+      go endless is = rw is tt
+      go (up_to n) is =
+          let low : a < n = subst (In a) is it in
+          let most_low : n ≤ most n s.bound = above (ltb n s.bound) refl in
+          let under : 3 * a < 3 * most n s.bound = omega only (low, most_low) in
+          rw is under
+        where
+          above : (b : Bool) → ltb n s.bound ≡ b → n ≤ most n s.bound
+          above true is = let less : n < s.bound = grind_qf only is in
+              let so : most n s.bound ≡ s.bound = rw is refl in
+              omega only (less, so)
+          above false is = let so : most n s.bound ≡ n = rw is refl in omega only (so)
+
+  pub old_kind : (a : ℕ) → In a g.size → gated.kind (3 * a) ≡ g.kind a
+  old_kind a it = ap kind_of (ev_old a) ∙ ap (λ p. cond p (g.kind a) initial) (is_present a it)
+
+  pub old_thread : (a : ℕ) → In a g.size → gated.thread (3 * a) ≡ g.thread a
+  old_thread a it = ap thread_of (ev_old a) ∙ ap (λ p. cond p (g.thread a) 0) (is_present a it)
+
+  pub old_slot : (a : ℕ) → In a g.size → gated.slot (3 * a) ≡ suc (g.slot a)
+  old_slot a it = ap slot_of (ev_old a) ∙ ap (λ p. cond p (suc (g.slot a)) 0) (is_present a it)
+
+  -- A location that the program can access is the same, and two that differed still do.
+  pub old_location : (a : ℕ) → In a g.size → gated.location (3 * a) ≡ moved (g.location a)
+  old_location a it = ap location_of (ev_old a) ∙ ap (λ p. cond p (moved (g.location a)) (s.limit + (4 * a + 2))) (is_present a it)
+
+  pub low_stays : (l : ℕ) → l < s.limit → moved l ≡ l
+  low_stays l low =
+      let under : ltb l s.limit ≡ true = grind_qf only low in
+      rw under refl
+
+  pub moved_apart : (l m : ℕ) → moved l ≡ moved m → l ≡ m
+  moved_apart l m same = go (ltb l s.limit) (ltb m s.limit) refl refl
+    where
+      go : (p q : Bool) → ltb l s.limit ≡ p → ltb m s.limit ≡ q → l ≡ m
+      go true true one other =
+          let first : moved l ≡ l = rw one refl in
+          let second : moved m ≡ m = rw other refl in
+          sym first ∙ same ∙ second
+      go true false one other =
+          let first : moved l ≡ l = rw one refl in
+          let second : moved m ≡ s.limit + 4 * (m - s.limit) = rw other refl in
+          let low : l < s.limit = grind_qf only one in
+          let is : l ≡ s.limit + 4 * (m - s.limit) = sym first ∙ same ∙ second in
+          absurd (omega only (low, is))
+      go false true one other =
+          let first : moved l ≡ s.limit + 4 * (l - s.limit) = rw one refl in
+          let second : moved m ≡ m = rw other refl in
+          let low : m < s.limit = grind_qf only other in
+          let is : s.limit + 4 * (l - s.limit) ≡ m = sym first ∙ same ∙ second in
+          absurd (omega only (low, is))
+      go false false one other =
+          let first : moved l ≡ s.limit + 4 * (l - s.limit) = rw one refl in
+          let second : moved m ≡ s.limit + 4 * (m - s.limit) = rw other refl in
+          let high : s.limit ≤ l = grind_qf only one in
+          let also : s.limit ≤ m = grind_qf only other in
+          let is : s.limit + 4 * (l - s.limit) ≡ s.limit + 4 * (m - s.limit) = sym first ∙ same ∙ second in
+          omega only (high, also, is)
+
+  pub old_source : (a : ℕ) → gated.source (3 * a) ≡ 3 * g.source a
+  old_source a = ap source_of (ev_old a)
+
+  pub old_version : (a : ℕ) → gated.version (3 * a) ≡ g.version a
+  old_version a = ap version_of (ev_old a)
+
+  pub old_value : (a : ℕ) → In a g.size → gated.value (3 * a) ≡ g.value a
+  old_value a it = ap value_of (ev_old a) ∙ ap (λ p. cond p (g.value a) 0) (is_present a it)
+
+  pub old_system : (a : ℕ) → In a g.size → gated.by_system (3 * a) ≡ g.by_system a
+  old_system a it = ap system_of (ev_old a) ∙ ap (λ p. cond p (g.by_system a) false) (is_present a it)
+
+  both_are : (a b : ℕ) (it : Bool) → In a g.size → In b g.size → both_present a b it ≡ it
+  both_are a b it one two = rw (is_present a one, is_present b two) refl
+
+  pub old_depends : (a b : ℕ) → In a g.size → In b g.size → gated.depends (3 * a) (3 * b) ≡ g.depends a b
+  old_depends a b one two =
+      ap (λ e. depends_of e (ev (3 * b))) (ev_old a) ∙ ap (depends_of (old a)) (ev_old b) ∙ both_are a b (g.depends a b) one two
+
+  pub old_one : (a b : ℕ) → In a g.size → In b g.size → gated.is_one (3 * a) (3 * b) ≡ g.is_one a b
+  old_one a b one two =
+      ap (λ e. one_of e (ev (3 * b))) (ev_old a) ∙ ap (one_of (old a)) (ev_old b) ∙ both_are a b (g.is_one a b) one two
+
+  -- So a load reads in the graph with the gates what it read without them.
+  pub old_read : (a : ℕ) → In (g.source a) g.size → gated.value (gated.source (3 * a)) ≡ g.value (g.source a)
+  old_read a it = ap gated.value (old_source a) ∙ old_value (g.source a) it
