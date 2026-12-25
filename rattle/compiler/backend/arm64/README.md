@@ -14,6 +14,8 @@ options (`--quick-arm64`, `--m6-...` or `--compact`) have it, and it goes away w
   Three kinds of program still link `threads.c`: one that uses std, whose calls of libSystem make it a program that
   calls C (until those calls are rows of our table), one that C calls, and one built with the older encoder. For now a
   build without a proof links it too, for the report that such a build writes.
+  Open: no contract says that the object's imports list each foreign name that the start's words refer to, and no
+  other for the start. A wrong name there is found by the link, or not at all if another function has that name.
 - what the adapters for calls to and from C do, and the runtime's C code: `shim.c` and `threads.c`,
 - Apple's linker and the stubs that it adds,
 - `codegen`'s two functions that add the runtime to a Mac program, `with_macos_runtime` and `with_hosted_macos_runtime`. The rest of
