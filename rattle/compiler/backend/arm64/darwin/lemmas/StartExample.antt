@@ -2,15 +2,19 @@
 
 -- A kernel that keeps `IsDarwin`, `HasThreads` and `IsStarted` together, so that what takes all three as premises doesn't
 -- take what nothing meets. It is `ThreadExample`'s, and at the four functions of `StartCalls.antt` it serves what a row
--- there names. The addresses are `Example`'s.
+-- there names. The addresses and the stack are `Example`'s, which are those of the loaded process in `Loads.antt`. It is
+-- over any program whose code is below libSystem and names no function of it.
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.arm64_darwin.specs.Chip use
     Silent, adds_zero, asks_error, closes_map, detaches_itself, opens_map, silent_symbol, tells_id,
     tells_self, tells_task
-from Rattle.arm64_darwin.specs.Lemmas.Example use example_address, example_chip, example_image, example_stack
-from Rattle.arm64_darwin.specs.Lemmas.ThreadExample use hold_together, kernel
+from Rattle.arm64_darwin.specs.Lemmas.Example use
+    are_distinct, example_address, example_chip, example_stack
+from Rattle.arm64_darwin.specs.Lemmas.System use AreOutside, none_beside, none_called
+from Rattle.arm64_darwin.specs.Lemmas.ThreadSystem use
+    ThreadsAreDistinct, both_darwin, both_threads, thread_kernel
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.StartCalls use
     IsStarted, count_symbol, ignore_symbol, leave_symbol, limits_symbol
@@ -25,7 +29,7 @@ use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 use RattleDarwin.Exit
 from RattleBehavior.Behavior use exited
-from RattleFunction.Processor use Cpu, Rights
+from RattleFunction.Processor use Cpu, Image, Rights
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use in_range, range
 from RattleLists.Cases use by_test
@@ -35,7 +39,7 @@ from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub limits_at : ℕ
 limits_at = example_address limits_symbol
@@ -109,37 +113,52 @@ exit_apart = (λ s. omega only s, λ s. omega only s, λ s. omega only s, λ s. 
 mapping_apart : Apart (example_address [ 109, 97, 112, 112, 105, 110, 103 ])
 mapping_apart = (λ s. omega only s, λ s. omega only s, λ s. omega only s, λ s. omega only s)
 
--- Nor is a word of the program: its code ends far below the four.
-word_apart : {address word : ℕ} → HasWord example_image address word → Apart address
-word_apart has =
-    let low = has.is_code 0 omega in
-    (λ s. absurd (grind_qf only (low, s)), λ s. absurd (grind_qf only (low, s)),
-      λ s. absurd (grind_qf only (low, s)), λ s. absurd (grind_qf only (low, s)))
-
 at_apart : {at other : ℕ} → at ≡ other → Apart other → Apart at
 at_apart is apart = rw is apart
 
-mod _ (abi : Running.Abi example_chip) where
+mod _ (abi : Running.Abi example_chip) (image : Image) (outside : AreOutside example_address image)
+    (threads_apart : ThreadsAreDistinct example_address image)
+    (below : (address : ℕ) → in_range image.code address ≡ true → address < 2 ^ 46 + 2 ^ 40) where
+  -- A word of the program isn't at one of the four places: its code ends below them.
+  word_apart : {address word : ℕ} → HasWord image address word → Apart address
+  word_apart {address} has =
+      let there : address + 0 ≡ address = omega only in
+      let low = below address (subst (λ (at : ℕ). in_range image.code at ≡ true) there
+          (has.is_code 0 omega)) in
+      (λ s. absurd (omega only (low, s)), λ s. absurd (omega only (low, s)),
+        λ s. absurd (omega only (low, s)), λ s. absurd (omega only (low, s)))
+
+  abbrev pub kernel : Kernel (processor_of example_chip abi)
+  kernel = thread_kernel example_address (on_stack example_stack) [] image abi
+
+  hold_together : IsDarwin abi kernel image example_address (on_stack example_stack)
+      × HasThreads abi kernel example_address (on_stack example_stack)
+  hold_together =
+      (both_darwin example_address (on_stack example_stack) [] image abi are_distinct
+          outside threads_apart none_called none_beside λ _ never. absurd never,
+        both_threads example_address (on_stack example_stack) [] image abi are_distinct
+          outside threads_apart none_called none_beside λ _ never. absurd never)
+
   abbrev pub started_kernel : Kernel (processor_of example_chip abi)
   started_kernel = record {
     service_at = λ r. elim (start_serves r) [
       | some service ↦ some service
-      | none ↦ (kernel abi).service_at r
+      | none ↦ kernel.service_at r
     ];
     Resumes = λ before result after. elim (start_serves before) [
       | some service ↦ Returns service before result after
-      | none ↦ (kernel abi).Resumes before result after
+      | none ↦ kernel.Resumes before result after
     ];
-    Forks = (kernel abi).Forks;
+    Forks = kernel.Forks;
   }
 
-  same_service : (r : Registers) → Apart r.pc → started_kernel.service_at r ≡ (kernel abi).service_at r
+  same_service : (r : Registers) → Apart r.pc → started_kernel.service_at r ≡ kernel.service_at r
   same_service r apart = rw (unserved r apart) refl
 
   same_resumes : (before : Registers) (result : ℤ) (after : Registers)
       → Apart before.pc
       → started_kernel.Resumes before result after
-      → (kernel abi).Resumes before result after
+      → kernel.Resumes before result after
   same_resumes before result after apart it = rw (unserved before apart) at it
 
   keeps_sp : (before : Registers) (result : ℤ) (after : Registers)
@@ -149,14 +168,14 @@ mod _ (abi : Running.Abi example_chip) where
     where
       by_found : (found : Option Service) → start_serves before ≡ found
           → started_kernel.Resumes before result after → after.sp ≡ before.sp
-      by_found none same it = (hold_together abi).0.keeps_stack before after result (rw same at it)
+      by_found none same it = hold_together.0.keeps_stack before after result (rw same at it)
       by_found (some service) same it =
           let back : Returns service before result after = rw same at it in back.keeps_stack
 
   keeps_darwin :
-      IsDarwin abi started_kernel example_image example_address (on_stack example_stack)
+      IsDarwin abi started_kernel image example_address (on_stack example_stack)
   keeps_darwin =
-      let base = (hold_together abi).0 in
+      let base = hold_together.0 in
       record {
         is_quiet = base.is_quiet;
         asks_room = base.asks_room;
@@ -193,7 +212,7 @@ mod _ (abi : Running.Abi example_chip) where
 
   keeps_threads : HasThreads abi started_kernel example_address (on_stack example_stack)
   keeps_threads =
-      let base = (hold_together abi).1 in
+      let base = hold_together.1 in
       let was = λ (r : Registers) (other : ℕ) (is : r.pc ≡ other) (apart : Apart other).
         same_service r (at_apart is apart) in
       let resumed = λ (before after : Registers) (result : ℤ) (other : ℕ) (is : before.pc ≡ other)
