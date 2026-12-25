@@ -226,6 +226,10 @@ with the barrier only where it fails is refused in each generator's own proof.
 Still asked for, not shown of a compiled program:
 - that a thread never reaches a jump's distance, which is data and could look like a CASAL,
 - that no jump leads in between the words of a call's form (`ComesFrom`), and that the runtime's call of `munmap` has its form.
+  `ComesFrom` is one premise for all such forms: the calls which map and unmap pages (`Fenced`), and the call which starts a
+  thread (`GatedRun`),
+- that a started thread begins at `DMB ISH` (`FromRun.child_begins` in `GatedRun`). `darwin/lemmas/ThreadBarriers` shows it of
+  the words of `spawn_itself`, which isn't joined to where the threads of a run start.
 
 **The graph may have a store that the model hasn't.** Arm lets a CASAL that fails store what it found, and the theorem holds of such a run too. The source is
 Arm's A64 instruction set as XML, release 2026-06 (`ISA_A64_xml_A_profile-2026-06.tar.gz`, SHA-256
@@ -280,6 +284,15 @@ only, `M7-arm-events`.
 | `Meets` | A run that meets all of it (`meets_all`, `meets_by_words`): a CASALB that fails, its barrier, an LDP, and a store of one of the LDP's registers |
 | `Mapped`, `Reused` | A page that one thread unmaps and another then gets, by the kernel's table of pages |
 | `Both` | A run where two threads do something and the theorem holds (`both_in_turns`). One finds its own store by way of the other's LDADDALB, and the other calls `munmap`, in two steps by a small kernel |
+
+**What is asked of a run** (`IsRun` and `HasEvents` in `OfRun`, `IsFormed` in `Graph`). `IsRun`: the steps are the model's,
+from what their loads found, and the pieces of a step have its bytes, each once. `HasEvents`: the graph is the graph of this run.
+It has an event for each byte that a step loads or stores, with the step's kind, thread and place, and a barrier for each barrier
+word. It has no load, no store but the first values, and no barrier that no step makes. It has each start that `spawns` says a
+step makes (`started_by`, `started_at`), and no other; for programs on ARM64 that is `spawns_at`, a granted `pthread_create`.
+The single-copy atomic parts of an access are one, and the calls of the system lie between the program's barriers. `IsFormed`:
+thread 0 has the first values alone, each load has a source, the stores to a byte come one after the other, the halves of an
+update are paired, and what is one with an access is an access.
 
 A store needs an access and not a whole step. The second half of an LDP gives the second register only, and the second half
 of an STP stores the second register only, so Arm promises no dependency by way of the other half. `Needs` first went by the
