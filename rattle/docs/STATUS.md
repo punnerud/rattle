@@ -461,6 +461,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     objects hold the program's code and statics, which is what a theorem about a Mac process asks of the compiler. Three
     things are missing: a contract for `with_macos_runtime`, saying that the start code, the traps and the routines are in the objects;
     a statement of `codegen` that ends at the objects and not at the file; and a compiler that writes its programs with `macho_image`.
+    The compiler now does that last one for a program without C, but not for every program: `macho_image` writes no rebase fixups,
+    so it refuses a program with a pointer in a static other than the slots that the start fills, and every program on std has one.
+    Such a program is written through Apple's `ld`, **verified or not, and that step isn't proved.**
     - [ ] **What a call from C keeps.** C calls our code at the program's start, in a new thread, through a callback and to
       drop a thread's locals. After each, x19 to x29, sp and the low halves of v8 to v15 have to be as before. No proof says so
       yet: the runtime's contracts count the words of these routines and say that each has a meaning, not what they do.
