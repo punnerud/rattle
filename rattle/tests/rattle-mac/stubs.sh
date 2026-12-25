@@ -54,7 +54,7 @@ run_std pr "hello 7 from println"
 cat > "$work/spawn.rt" <<'END'
 fn main() {
     let thread = std::thread::spawn(|| 6u32 * 7);
-    let answer = thread.join().unwrap();
+    let answer = thread.join();
     println!("the thread says {answer}");
 }
 END
