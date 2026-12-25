@@ -135,6 +135,9 @@ shim's conversion logic independently of what a given kernel returns.
 ## What changes for a program
 
 - `std::os::linux` isn't there; `std::os::macos` has the calls of macOS's table.
+- A read or write of one buffer asks for at most 0x7ffff000 bytes, as Linux's kernel does, so a larger one does a part
+  on both. A vectored one (`read_vectored`, `write_vectored`) whose buffers hold more than `INT_MAX` bytes together gives
+  `InvalidInput` on a Mac, where Linux does a part.
 - No `io::read_vectored_with` or `write_vectored_with`, and no `os::unix::net::SocketAddrExt` (see the table below).
 - Numbers that the system gives are macOS's: errno values in `raw_os_error` (`ErrorKind` is the same on both), and signal
   numbers.

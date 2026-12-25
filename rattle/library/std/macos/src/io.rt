@@ -76,6 +76,18 @@ pub(crate) const STANDARD_ERROR: u32 = 2;
 #[derive(Clone, Copy)]
 pub struct Errno(pub u16);
 
+/// The most bytes that one read or write asks for: Linux's kernel takes no more in one call and does a part, where
+/// macOS refuses more than `INT_MAX`. roscopeco's std asks for all of them.
+pub(crate) const MOST: usize = 0x7fff_f000;
+
+#[inline]
+pub(crate) fn most(size: usize) -> usize
+    ensures* { specs.fact (result ≡ min size MOST) }
+    spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run }
+{
+    if size > MOST { MOST } else { size }
+}
+
 /// Fills the start of the buffer, and returns how many bytes that was. It is 0 at the end of the file.
 /// The rest of the buffer may change too, even on an error.
 #[partial]
@@ -86,14 +98,15 @@ pub fn read(file: u32, buffer: &mut [u8]) -> result::Result<usize, Errno>
     panics_only_if { ⊥ }
 
     requires io { 0 < length buffer.old }
-    always io { specs.io.Own (specs.io.Reads file (length buffer.old) io.old) io.log }
+    always io { specs.io.Own (specs.io.Reads file (min (length buffer.old) MOST) io.old) io.log }
     ensures io {
-        (it : specs.io.Reads file (length buffer.old) io.old io.new)
+        (it : specs.io.Reads file (min (length buffer.old) MOST) io.old io.new)
         × specs.io.StartsWith buffer.new it.call
         × (result ≡ specs.io.decode Ok (λ error. Err (record { field-0 = error })) it.call.result)
     }
 {
-    decode(macos::read(file, buffer))
+    let size = most(buffer.len());
+    decode(macos::read(file, &mut buffer[..size]))
 }
 
 /// Writes the start of the bytes, and returns how many that was.
@@ -105,13 +118,14 @@ pub fn write(file: u32, bytes: &[u8]) -> result::Result<usize, Errno>
     spec { λ run. limited_to (λ _ file _. call_on "write" file) this-clauses run }
 
     requires io { 0 < length bytes.now }
-    always io { specs.io.Own (specs.io.Writes file bytes.now io.old) io.log }
+    always io { specs.io.Own (specs.io.Writes file (take MOST bytes.now) io.old) io.log }
     ensures io {
-        (it : specs.io.Writes file bytes.now io.old io.new)
+        (it : specs.io.Writes file (take MOST bytes.now) io.old io.new)
         × (result ≡ specs.io.decode Ok (λ error. Err (record { field-0 = error })) it.call.result)
     }
 {
-    decode(macos::write(file, bytes))
+    let size = most(bytes.len());
+    decode(macos::write(file, &bytes[..size]))
 }
 
 /// macOS checks even an empty buffer's address, and nothing says that a slice's is low enough.
