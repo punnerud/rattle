@@ -1103,22 +1103,27 @@ def origins(results): return sorted({run for r in results for run in r.get("reus
 
 
 def lists(side, at):
-    """The sums of the lists of the logic's sums. prove.py writes them from the commit's sources, and no step makes them. So the verdict
-    works them out by itself, in prove.py's own way and without running a step, and trusts no job's word for them."""
+    """The sums of the files that steps read and no step makes: the lists of the logic's sums, and the modules of a crate with modules
+    left out that lose lines. prove.py writes them from the commit's sources. So the verdict works them out by itself, in prove.py's
+    own way and without running a step, and trusts no job's word for them."""
     os.makedirs(at, exist_ok=True); at = os.path.realpath(at)
     load(at).ANTT = shutil.which("true")  # laying out the tree prints a crate's source with it, which isn't logic
     if side in SCRIPTS: its = load_script(side, at); prove = its.prove; (its.lay_out_all if side == "quick" else prove.lay_out)(at + "/tree"); Proof = prove.Proof
     elif side == "x86": prove = load(at); Proof = for_x86(prove); lay_out_x86(prove, at + "/tree")
     else: prove = load(at); prove.only_contracts(); prove.lay_out(at + "/tree"); Proof = prove.Proof
-    Proof(at + "/tree", at + "/proved").logic(lambda *_: None)
+    proof = Proof(at + "/tree", at + "/proved")
+    proof.logic(lambda *_: None)
+    for crate in prove.CRATES:
+        for part, prefix in (("specs", ""), ("lemmas", "Lemmas/")): proof.antt(crate, part, prefix)
     import layers  # beside prove.py, which `load` has put in the path
-    return {f"hashes-{l}": sum_of(f"{at}/proved/hashes-{l}") for l in layers.LAYERS}
+    modules = [os.path.basename(p) for p in glob.glob(glob.escape(at) + "/proved/*.antt")]
+    return {n: sum_of(f"{at}/proved/{n}") for n in [*(f"hashes-{l}" for l in layers.LAYERS), *modules]}
 
 
 def lists_read(results):
-    """`lists` of each side of the check that read one. Each has a process of its own, as they change prove.py in different ways."""
+    """`lists` of each side of the check that read one of those files. Each has a process of its own, as they change prove.py in different ways."""
     found = {}
-    for side in sorted({r["job"].split("-")[0] for r in results for it in r.get("kept", {}).values() if any(n.startswith("hashes-") for n in it.get("reads", {}))}):
+    for side in sorted({r["job"].split("-")[0] for r in results for it in r.get("kept", {}).values() if any(n.startswith("hashes-") or n.endswith(".antt") for n in it.get("reads", {}))}):
         with tempfile.TemporaryDirectory() as at:
             r = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), "lists", side, at], capture_output=True, text=True, env={**os.environ, "GENERATED": os.environ.get("GENERATED", "/none")})
         # Without them, whatever read one is a fault.
