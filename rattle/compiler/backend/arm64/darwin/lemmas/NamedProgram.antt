@@ -49,7 +49,7 @@ from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleBehavior.Budget use bytes_for, thread_size
 from RattleDenotation.Platform use Event, Exchange, SystemCall, calls_in
 from RattleFunction.Function use Implements
-from RattleFunction.Processor use Routine, overflow, panic
+from RattleFunction.Processor use Image, Routine, overflow, panic
 from RattleInstances.Behavior use IsSafe, Source
 from RattleInstances.Proofs.Calls.Trees use ForeignAsks
 from RattleLanguage.Bytes use Range
@@ -62,7 +62,7 @@ from RattleThreads.Build use Build, IsRegion, IsRegionSize, Region, guarded_size
 from RattleThreads.Loaded use IsLaidOut
 from RattleThreads.Machine use Host, Process
 from RattleThreads.Runs use FollowsSource
-from RattleThreads.Start use IsStartWith, Layouts
+from RattleThreads.Start use IsStartWith, Layouts, with_cache
 from RattleThreads.Stubs use Stubs
 from std.Bool use Bool, false, true
 from std.List use List
@@ -74,43 +74,44 @@ mod _ {quiet : Quiet} {interface : Interface}
     (source : Source) (layouts : Layouts host source) where
   -- What `IsLinked` of the threads' theorem asks of each build, but for `stubs`. **The stubs are what T is about**: the
   -- proof has to make them from `routines`, `traps`, `keeps` and the assumptions.
-  pub record IsBuilt (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
-      : Type 1 where
+  pub record IsBuilt (place : layouts.Place) : Type 1 where
     pub implements : (region : Region)
-        → IsRegion build region
+        → IsRegion (layouts.build place) region
         → (f : FunctionId)
         → Implements
-            (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
-            (setting_of build region) f
-    pub is_laid_out : IsLaidOut build
+            (with_cache (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+              (layouts.cache place))
+            (setting_of (layouts.build place) region) f
+    pub is_laid_out : IsLaidOut (layouts.build place)
     pub region_fits : (asked : ℕ)
-        → IsRegionSize build (build.region_size asked)
-          × bytes_for (guarded_size build (build.region_size asked)) ≤ thread_size build.source.config asked
-          × (bytes_for (guarded_size build (build.region_size asked)) ≡ 0
-              → bytes_for (asked + build.source.config.thread_overhead) ≡ 0)
-    pub is_x86 : build.source.program.declarations.target ≡ x86_64
-    pub same_calls :
-        (name : String) → build.host.system_calls name ≡ build.source.program.system_calls name
+        → IsRegionSize (layouts.build place) ((layouts.build place).region_size asked)
+          × bytes_for (guarded_size (layouts.build place) ((layouts.build place).region_size asked))
+              ≤ thread_size (layouts.build place).source.config asked
+          × (bytes_for (guarded_size (layouts.build place) ((layouts.build place).region_size asked)) ≡ 0
+              → bytes_for (asked + (layouts.build place).source.config.thread_overhead) ≡ 0)
+    pub is_x86 : (layouts.build place).source.program.declarations.target ≡ x86_64
+    pub same_calls : (name : String)
+        → (layouts.build place).host.system_calls name
+          ≡ (layouts.build place).source.program.system_calls name
     pub ignores_refusals : (name : String) (row : SystemCall) (trace : List Event) (it : Exchange)
-        → build.host.system_calls name ≡ some row
+        → (layouts.build place).host.system_calls name ≡ some row
         → row.allows trace it ≡ row.allows (calls_in trace) it
 
   -- At `name`'s entry are the words of the routine that calls `symbol` and answers as `answer` says.
   abbrev HasRoutineFor
-      : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
-      → (address_of : Name → ℕ) → String → Answer → Name → Type 0
-  HasRoutineFor build address_of name answer symbol =
-      (base : ℕ) × (build.host.image.entry (Routine.system_call name) ≡ some base) × (base % 4 ≡ 0)
+      : Image → (address_of : Name → ℕ) → String → Answer → Name → Type 0
+  HasRoutineFor image address_of name answer symbol =
+      (base : ℕ) × (image.entry (Routine.system_call name) ≡ some base) × (base % 4 ≡ 0)
       × (base + 4480 < 2 ^ 47)
       × ((ram : ℕ → ℕ)
-          → Holds ram build.host.image.bytes
-          → HasNamed answer build.host.image ram base (address_of symbol) quiet.finds_error quiet.adds)
+          → Holds ram image.bytes
+          → HasNamed answer image ram base (address_of symbol) quiet.finds_error quiet.adds)
 
   -- **T.**
   pub named_program_follows : (given : Option Range)
       (first : Process (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
       (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : String → Bool)
-      → ((place : layouts.Place) → IsBuilt (layouts.build place))
+      → ((place : layouts.Place) → IsBuilt place)
       → (of_macos : source.program.system_calls ≡ macos_calls)
       -- What it leaves out.
       → called "report" ≡ false → called "pread" ≡ false
@@ -128,19 +129,19 @@ mod _ {quiet : Quiet} {interface : Interface}
       -- `routines`: of a row's name, `read` and `write` among them, and of `exit`, which has no row.
       → ((place : layouts.Place) (name : String) (row : Table.Row) → called name ≡ true
           → row_of name ≡ some row
-          → HasRoutineFor (layouts.build place) address_of name (answer_of_row row) (symbol_of_row row))
+          → HasRoutineFor (layouts.build place).host.image address_of name (answer_of_row row) (symbol_of_row row))
       → ((place : layouts.Place) → called "exit" ≡ true
-          → HasRoutineFor (layouts.build place) address_of "exit" int_answer (symbol_of exits))
+          → HasRoutineFor (layouts.build place).host.image address_of "exit" int_answer (symbol_of exits))
       -- `room`: where there is room for `Call`'s functions there is room for the functions of the program's rows.
       → ((sp : ℕ) → MayCall quiet may_call sp → (name : String) (row : Table.Row) → called name ≡ true
           → row_of name ≡ some row → may_call (symbol_of_row row) sp ≡ true)
       -- macOS.
       → ((place : layouts.Place)
-          → IsDarwin (abi_for (darwin_chip quiet) interface) (layouts.build place).host.kernel
+          → IsDarwin (abi_for (darwin_chip quiet) interface) host.kernel
               (layouts.build place).host.image address_of may_call)
       → ((place : layouts.Place)
           → Behaves called {quiet = quiet} (abi_for (darwin_chip quiet) interface)
-              (layouts.build place).host.kernel address_of may_call)
+              host.kernel address_of may_call)
       → IsAssumedBeyond (abi_for (darwin_chip quiet) interface) host.kernel address_of may_call
       -- The state at `main`: a named parameter, which the start's theorem is to give.
       → IsStartWith host layouts given first
