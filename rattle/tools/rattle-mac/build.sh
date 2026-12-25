@@ -60,6 +60,7 @@
 #                          crates with it. No verdict covers the program, and LLVM isn't told of any proof's facts.
 #                          Only numbers and pointers, and structs around one, may cross extern "C"; Rust crates
 #                          are refused
+#                          The library's MIR is made once and kept in the store (library_mir.py)
 # Environment: RATTLE_BIN (default: `rattle` on PATH), RUSTC (default Homebrew's rustc, or
 #   rustup's stable one if Homebrew's standard library is for a newer macOS than OUT), CARGO, CC, OBJCOPY,
 #   MACHO_EXEC (the writer's driver, for --self-link with a `rattle` that has no `link --executable`),
@@ -647,15 +648,22 @@ if [ "$unproved_o3" = 1 ]; then
   optimized=$llvm_dir/$(basename "$out")
   mkdir -p "$llvm_dir" || die "cannot create $llvm_dir"
   rm -f "$out" "$optimized" "$optimized.report.json"
-  mirs=()
-  while IFS=$'\t' read -r name root; do
+  mirs=() kept=
+  while IFS=$'\t' read -r name is_library root; do
     opts=(); while IFS= read -r line; do opts+=("$line"); done < <(deps_options "$name")
-    "$RATTLE_BIN" mir --library-crates $LIBS --crate-name "$name" --target aarch64-macos ${opts[@]+"${opts[@]}"} \
-      --output "$llvm_dir/$name.mir" "$root" > "$llvm_dir/$name.mir.log" 2>&1 ||
+    mir=("$RATTLE_BIN" mir --library-crates $LIBS --crate-name "$name" --target aarch64-macos ${opts[@]+"${opts[@]}"})
+    # The library's MIR is kept in the store. The program's own crates are made every time.
+    if [ "$is_library" = True ]; then
+      mir=(python3 "$here/library_mir.py" "$store" "$name" "$llvm_dir/$name.mir" "${mir[@]}")
+    else
+      mir+=(--output "$llvm_dir/$name.mir")
+    fi
+    "${mir[@]}" "$root" > "$llvm_dir/$name.mir.log" 2>&1 ||
       { tail -20 "$llvm_dir/$name.mir.log" >&2; die "rattle mir $name failed"; }
+    ! grep -qx "library MIR: $name kept" "$llvm_dir/$name.mir.log" || kept="$kept $name"
     mirs+=("$llvm_dir/$name.mir")
-  done < <(q 'print("\n".join("%s\t%s" % (r["name"], r["root"]) for r in p["rattle"]))')
-  say "phase mir $(since "$t") s"
+  done < <(q 'print("\n".join("%s\t%s\t%s" % (r["name"], r["library"], r["root"]) for r in p["rattle"]))')
+  say "phase mir $(since "$t") s (from the store:${kept:- none})"
   t=$(now)
   MIR2LL_FLAGS=--strict RT_CACHE="$llvm_dir/runtime" LINK_OBJECTS="${c_objects[*]-}" \
     "$tree/tools/variant-b-llvm/build.sh" "$optimized" macos-arm64 O3 "${mirs[@]}" > "$work/llvm.log" 2>&1 ||
