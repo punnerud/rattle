@@ -6,7 +6,7 @@ its targets. A program_test gives one row per upstream variant: `baseline` and `
 from the two code generators, `interpret` runs the MIR. Resumable: a row in OUT/verdicts.tsv is kept.
 
 The interpreter models Linux's system calls and not libSystem, so for `interpret` std is compiled with
-`--feature std/linux-calls`, as tools/prove/rattle-prove proves it. Native programs get std's Darwin layer.
+`--feature std/linux-calls`, as tools/prove/rattle-prove proves it. Native programs get the Mac's std.
 """
 import argparse
 import collections
@@ -23,6 +23,8 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools/rattle-mac"))
+import lay_std  # noqa: E402
 UPSTREAM = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 BASH = "/opt/homebrew/bin/bash"
 PANICKED, OVERFLOWED = 132, 133
@@ -191,8 +193,15 @@ class Runner:
         targets = self.targets
         self.store = out / ("crates-linux-calls" if linux_calls else "crates")
         self.crates, self.guard, self.locks = {}, threading.Lock(), collections.defaultdict(threading.Lock)
+        # Native programs get the Mac's std, laid from library/std and library/std/macos.
+        self.laid = None if linux_calls else out / "mac"
+        if self.laid:
+            lay_std.lay(str(self.laid / "library"), str(ROOT / "library"))
         for name in LIBRARY:
-            build = ROOT / "library" / name / "BUILD.bazel"
+            folder = ROOT / "library" / name
+            if name == "std" and self.laid:
+                folder = self.laid / "library" / name
+            build = folder / "BUILD.bazel"
             exec(compile(build.read_text(), str(build), "exec"), Names(build.parent, f"library/{name}", targets))
         if linux_calls:
             self.targets["library/std:std"]["crate_features"] = ["linux-calls"]
@@ -286,6 +295,8 @@ class Runner:
         try:
             root = self.root(t)
             base = self.top if root.is_relative_to(self.top) else ROOT  # The library is the port's.
+            if self.laid and root.is_relative_to(self.laid):
+                base = self.laid
             if root.is_relative_to(base):  # Bazel names it so, and panics print it.
                 self.step(folder / "build.log", *step, *words, "--output", output, root.relative_to(base), cwd=base)
             else:
