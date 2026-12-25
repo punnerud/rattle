@@ -1,0 +1,306 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start's runs on the model of the processor as steps of `Early`, and what comes of its calls that map nothing.
+
+use Arm64.Execute
+use Arm64.RicherRuns
+from Arm64.Decode use branch_nonzero, decode, decode_more
+from Arm64.State use Registers
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Asking use branches_unless
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows, is_free, keeping, sets, step, word_of
+from Rattle.arm64_darwin.specs.Lemmas.Launching use moved
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear, near_calls
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.System use is_kept
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, word_at
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
+from Rattle.arm64_darwin.specs.Lemmas.Early use
+    Early, Keeps, Served, Within, asks, cpu_in, drains, moves, runs_one, served, view
+from Rattle.arm64_darwin.specs.Turning use starting_chip
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use Runs, advances, arrives
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use Range, range
+from RattleThreads.Kernel use sets_up
+from RattleThreads.Machine use Host, Process, answered, entered, has_set_up, set_up, working
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
+    (abi : Running.Abi (starting_chip moves_sp quiet))
+    (host : Host (processor_of (starting_chip moves_sp quiet) abi)) where
+  -- Instructions that only read and write, and leave SP alone, then whatever comes after them. The store buffer is the
+  -- kernel's to drain, so what comes after is known of the view and the pages alone.
+  pub running :
+      (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
+      {readable writable : (address : ℕ) → Bool}
+      {Then : Cpu Registers → Type 0}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {cpu : Cpu Registers}
+      → Within host now.mapped (plain readable writable)
+      → view host now ≡ cpu.bytes
+      → Runs arm64_chip host.image (plain readable writable) Then cpu
+      → ((last : Cpu Registers) → Then last
+          → (next : Process (processor_of (starting_chip moves_sp quiet) abi))
+          → next.mapped ≡ now.mapped
+          → view host next ≡ last.bytes
+          → Early host Arrived next last.registers)
+      → Early host Arrived now cpu.registers
+  running _ _ same (arrives there) goes = goes _ there _ refl same
+  running Arrived {readable = readable} {writable = writable} {Then} {now} {cpu} within same (advances may next) goes =
+      let started : arm64_chip.MayRun host.image (plain readable writable)
+            (cpu_in host now cpu.registers) =
+        subst (λ (bytes : ℕ → ℕ). arm64_chip.MayRun host.image (plain readable writable)
+            (record { registers = cpu.registers; bytes = bytes }))
+          (sym same) may in
+      runs_one (plain readable writable) within (inl (inl started))
+        λ after stepped following keeps.
+          let before : Cpu Registers = cpu_in host now cpu.registers in
+          let went : arm64_chip.Step host.image (plain readable writable) cpu after =
+            subst (λ (bytes : ℕ → ℕ). arm64_chip.Step host.image (plain readable writable)
+                (record { registers = cpu.registers; bytes = bytes }) after)
+              same
+              (runs_code quiet host.image {rights = plain readable writable} {before = before}
+                {after = after} started stepped) in
+          running Arrived {now = following}
+            (subst (λ (mapped : ℕ → Bool). Within host mapped (plain readable writable))
+              (sym keeps.same_mapped) within)
+            keeps.sees (next after went)
+            λ last there later pages seen.
+              goes last there later (pages ∙ keeps.same_mapped) seen
+
+  -- ## A call that changes no memory and no page
+
+  abbrev pub Unchanged :
+      (before after : Process (processor_of (starting_chip moves_sp quiet) abi)) → Type 0
+  Unchanged before after =
+      (after.mapped ≡ before.mapped) × (view host after ≡ view host before)
+
+  done_keeps :
+      {registers : Registers} {settings : Range} {value result : ℤ}
+      {now later : Process (processor_of (starting_chip moves_sp quiet) abi)}
+      → Served host registers (sets_up settings) (answered value) now result later
+      → Unchanged now later
+  done_keeps served = (refl, refl)
+  done_keeps (moves step _) = elim step [ ]
+  done_keeps (drains keeps rest) =
+      let more = done_keeps rest in
+      (more.0 ∙ keeps.same_mapped, more.1 ∙ keeps.sees)
+
+  working_keeps :
+      {registers : Registers} {settings : Range} {result : ℤ}
+      {now later : Process (processor_of (starting_chip moves_sp quiet) abi)}
+      → Served host registers (sets_up settings) working now result later
+      → Unchanged now later
+  working_keeps (drains keeps rest) =
+      let more = working_keeps rest in
+      (more.0 ∙ keeps.same_mapped, more.1 ∙ keeps.sees)
+  working_keeps (moves (has_set_up _) rest) = done_keeps rest
+
+  pub set_up_keeps :
+      {registers : Registers} {settings : Range} {result : ℤ}
+      {now later : Process (processor_of (starting_chip moves_sp quiet) abi)}
+      → Served host registers (sets_up settings) entered now result later
+      → Unchanged now later
+  set_up_keeps (drains keeps rest) =
+      let more = set_up_keeps rest in
+      (more.0 ∙ keeps.same_mapped, more.1 ∙ keeps.sees)
+  set_up_keeps (moves set_up rest) = working_keeps rest
+
+  -- What `takes` does with `signal`'s answer: -1 goes on to the message, anything else to the two moves.
+  after_signal :
+      {base sp list variables : ℕ} {ram : ℕ → ℕ} {readable writable : (address : ℕ) → Bool}
+      {now : Cpu Registers}
+      → base + 4096 < 2 ^ 47
+      → base % 4 ≡ 0
+      → HasWords host.image (base + 20) [ 0x91000408, 0xB5000408 ]
+      → HasWords host.image (base + 152) [ 0xAA1303E3, 0xAA1403ED ]
+      → Knows (base + 20) sp [ (20, variables), (19, list - 8) ] ram now
+      → Runs arm64_chip host.image (plain readable writable)
+          (λ last.
+            Knows (base + 160) sp
+              [ (13, variables), (3, list - 8), (19, list - 8), (20, variables) ] ram last
+            ⊎ Knows (base + 28) sp [ (19, list - 8), (20, variables) ] ram last)
+          now
+  unfolding decode decode_more Arm64.Richer.decode_richer
+  after_signal {base} {sp} {list} {variables} {ram} {readable} {writable} {now} is_low is_aligned
+        looks last knows =
+      step Goal base sp {i = _} knows.at (omega only is_aligned) (word_at omega (word_of looks 0 omega)) refl refl
+        tt
+        (after_add (record {
+          at = rw knows.at (omega only is_low);
+          has_sp = knows.has_sp;
+          has = knows.has;
+          has_ram = knows.has_ram;
+        }))
+    where
+      Goal : Cpu Registers → Type 0
+      Goal last =
+          Knows (base + 160) sp
+            [ (13, variables), (3, list - 8), (19, list - 8), (20, variables) ] ram last
+          ⊎ Knows (base + 28) sp [ (19, list - 8), (20, variables) ] ram last
+
+      after_add : {later : Cpu Registers}
+          → Knows (base + 24) sp [ (20, variables), (19, list - 8) ] ram later
+          → Runs arm64_chip host.image (plain readable writable) Goal later
+      after_add {later} here =
+          branches_unless Goal base sp is_aligned is_low
+            {known = [
+              (8, later.registers.x 8 % 2 ^ 64), (20, variables), (19, list - 8) ]}
+            6 8 32 38
+            (record {
+              at = here.at;
+              has_sp = here.has_sp;
+              has = (refl, here.has);
+              has_ram = here.has_ram;
+            })
+            omega (word_at omega (word_of looks 1 omega)) refl refl refl (omega only is_low)
+            (λ _ one a.
+              sets Goal base sp {i = _} 152 156 3 (bit_or 0 (one.registers.x 19 % 2 ^ 64)) a omega
+                (word_at omega (word_of last 0 omega)) refl refl tt refl (moved _ _ a.has.1.1.0) refl λ two b.
+                  sets Goal base sp {i = _} 156 160 13 (bit_or 0 (two.registers.x 20 % 2 ^ 64)) b
+                    omega (word_at omega (word_of last 1 omega)) refl refl tt refl (moved _ _ b.has.1.1.0) refl
+                    λ three c.
+                      arrives (inl (record {
+                        at = c.at;
+                        has_sp = c.has_sp;
+                        has = (c.has.0, (c.has.1.0, (c.has.1.1.1.1.0, (c.has.1.1.1.0, tt))));
+                        has_ram = c.has_ram;
+                      })))
+            λ _ one a.
+              arrives (inr (record {
+                at = a.at;
+                has_sp = a.has_sp;
+                has = (a.has.1.1.0, (a.has.1.0, tt));
+                has_ram = a.has_ram;
+              }))
+
+  -- ## `takes`
+  --
+  -- Its words up to the branch, and the two after the message's. `signal` is asked to ignore SIGPIPE, and its answer is
+  -- looked at: the part ends at the word after `takes`, or at the message's first word.
+
+  pub takes :
+      (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
+      {base sp list variables ignores : ℕ} {ram : ℕ → ℕ} {readable writable : (address : ℕ) → Bool}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
+      → HasWords host.image base [ 0xD1002033, 0xAA0203F4, 0xD28001A0, 0xD2800021 ]
+      → IsNear host.image ram (base + 16) ignores
+      → HasWords host.image (base + 20) [ 0x91000408, 0xB5000408 ]
+      → HasWords host.image (base + 152) [ 0xAA1303E3, 0xAA1403ED ]
+      → ImageIsRead host.image readable
+      → Within host now.mapped (plain readable writable)
+      → (base % 4 ≡ 0) × (base + 4096 < 2 ^ 47) × (8 ≤ list)
+      → ((before : Registers) → before.pc ≡ ignores → before.sp ≡ sp
+          → before.x 0 % 2 ^ 64 ≡ 13 → before.x 1 % 2 ^ 64 ≡ 1
+          → host.kernel.service_at before ≡ some (sets_up (range 0 0)))
+      → ((before after : Registers) (result : ℤ) → before.pc ≡ ignores
+          → host.kernel.Resumes before result after
+          → (after.pc ≡ before.x 30 % 2 ^ 64) × (after.sp ≡ before.sp)
+            × ((number : ℕ) → is_kept number ≡ true → after.x number ≡ before.x number))
+      → Knows base sp [ (1, list), (2, variables) ] ram (cpu_in host now registers)
+      → ((next : Process (processor_of (starting_chip moves_sp quiet) abi)) (after : Cpu Registers)
+          → next.mapped ≡ now.mapped → view host next ≡ after.bytes
+          → Knows (base + 160) sp
+              [ (13, variables), (3, list - 8), (19, list - 8), (20, variables) ] ram after
+          → Early host Arrived next after.registers)
+      → ((next : Process (processor_of (starting_chip moves_sp quiet) abi)) (after : Cpu Registers)
+          → next.mapped ≡ now.mapped → view host next ≡ after.bytes
+          → Knows (base + 28) sp [ (19, list - 8), (20, variables) ] ram after
+          → Early host Arrived next after.registers)
+      → Early host Arrived now registers
+  unfolding decode decode_more
+  takes Arrived {base} {sp} {list} {variables} {ignores} {ram} {readable} {writable} {now}
+        {registers} first near looks last image_is_read within (is_aligned, is_low, has_room) serves
+        back knows succeeds fails =
+      running Arrived {readable = readable} {writable = writable}
+        {Then = Knows ignores sp
+          [ (30, base + 20), (1, 1), (0, 13), (20, variables), (19, list - 8) ] ram}
+        within refl starts
+        λ called at_call next pages seen.
+          asks (sets_up (range 0 0))
+            (serves called.registers at_call.at at_call.has_sp at_call.has.1.1.0 at_call.has.1.0) tt
+            (λ _ never. absurd (false≢true never))
+            λ result later way after resumed.
+              let kept = set_up_keeps way in
+              let came = back called.registers after result at_call.at resumed in
+              running Arrived {readable = readable} {writable = writable} {Then = λ last.
+                  Knows (base + 160) sp
+                    [ (13, variables), (3, list - 8), (19, list - 8), (20, variables) ] ram last
+                  ⊎ Knows (base + 28) sp [ (19, list - 8), (20, variables) ] ram last}
+                {cpu = record {
+                  registers = after; bytes = view host later;
+                }}
+                (subst (λ (mapped : ℕ → Bool). Within host mapped (plain readable writable))
+                  (sym (kept.0 ∙ pages)) within)
+                refl
+                (after_signal (omega only is_low) is_aligned looks last (record {
+                  at = came.0 ∙ at_call.has.0;
+                  has_sp = came.1 ∙ at_call.has_sp;
+                  has =
+                      (rw (came.2 20 refl) at_call.has.1.1.1.0,
+                        (rw (came.2 19 refl) at_call.has.1.1.1.1.0, tt));
+                  has_ram = kept.1 ∙ seen ∙ at_call.has_ram;
+                }))
+                λ last there following more shown.
+                  let mapped : following.mapped ≡ now.mapped = more ∙ kept.0 ∙ pages in
+                  elim there [
+                    | inl done ↦ succeeds following last mapped shown done
+                    | inr failed ↦ fails following last mapped shown failed
+                  ]
+    where
+      starts : Runs arm64_chip host.image (plain readable writable)
+          (Knows ignores sp
+            [ (30, base + 20), (1, 1), (0, 13), (20, variables), (19, list - 8) ] ram)
+          (cpu_in host now registers)
+      starts =
+          sets Then base sp {i = _} 0 4 19
+            ((registers.x 1 % 2 ^ 64 + 18446744073709551607 + 1) % 2 ^ 64) (record {
+              at = knows.at ∙ omega;
+              has_sp = knows.has_sp;
+              has = knows.has;
+              has_ram = knows.has_ram;
+            }) omega (word_at omega (word_of first 0 omega)) refl refl
+            tt refl (omega only (knows.has.0, has_room)) refl λ one a.
+              sets Then base sp {i = _} 4 8 20 (bit_or 0 (one.registers.x 2 % 2 ^ 64)) a omega
+                (word_at omega (word_of first 1 omega)) refl refl tt refl (moved _ _ a.has.1.1.0) refl λ two b.
+                  sets Then base sp {i = _} 8 12 0 13 b omega (word_at omega (word_of first 2 omega)) refl refl tt
+                    refl omega refl λ three c.
+                      sets Then base sp {i = _} 12 16 1 1
+                        (keeping {image = host.image} {readable = readable} {writable = writable} Then base sp
+                          {known =
+                            [ (0, 13), (20, variables), (19, list - 8), (1, list),
+                              (2, variables) ]}
+                          {kept = [ (0, 13), (20, variables), (19, list - 8) ]}
+                          (λ all. (all.0, (all.1.0, (all.1.1.0, tt)))) c)
+                        omega (word_at omega (word_of first 3 omega)) refl refl tt refl omega refl λ four d.
+                          near_calls Then sp
+                            {known = [ (1, 1), (0, 13), (20, variables), (19, list - 8) ]}
+                            image_is_read near (omega only is_low) refl
+                            (record {
+                              at = d.at;
+                              has_sp = d.has_sp;
+                              has = d.has;
+                              has_ram = d.has_ram;
+                            })
+                            λ last there. arrives (record {
+                              at = there.at;
+                              has_sp = there.has_sp;
+                              has =
+                                  (there.has.0 ∙ omega,
+                                    (there.has.1.0,
+                                      (there.has.1.1.0,
+                                        (there.has.1.1.1.0, (there.has.1.1.1.1.0, tt)))));
+                              has_ram = there.has_ram;
+                            })
+        where
+          Then : Cpu Registers → Type 0
+          Then = Knows ignores sp
+              [ (30, base + 20), (1, 1), (0, 13), (20, variables), (19, list - 8) ] ram
