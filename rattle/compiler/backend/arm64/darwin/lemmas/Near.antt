@@ -5,7 +5,7 @@
 --
 -- `Reaching.antt` has the stub that `macho` makes. A routine asks for `Gets`, so it may use either.
 
-from Arm64.Decode use bits64, br, decode, ldr, richer, unscaled
+from Arm64.Decode use add, bits64, br, decode, ldr, movz, richer, sum, unscaled
 from Arm64.Execute use execute, signed
 from Arm64.Richer use call
 from Arm64.RicherRuns use extended
@@ -34,14 +34,17 @@ from std.Path use refl, ◌∙◌, ◌≡◌
 
 -- ## A routine's own stub
 
--- The import's place in the table, in bytes, is part of the first word after the distance.
-abbrev pub near_words : (gap load_word : ℕ) → List ℕ
-near_words gap load_word = [
+-- The import's place in the table, in bytes, is in the `MOVZ` after the distance: the model of the processor has no
+-- load with an offset that large.
+abbrev pub near_words : (gap move_word : ℕ) → List ℕ
+near_words gap move_word = [
   0x100000B0,  -- ADR X16, the address after the distance
   0x98000071,  -- LDRSW X17, the distance
   0x8B110210,  -- ADD X16, X16, X17
   0x14000002,  -- B past the distance
-  gap, load_word,  -- LDUR X16, [X16, #slot]
+  gap, move_word,  -- MOVZ X17, #slot
+  0x8B110210,  -- ADD X16, X16, X17
+  0xF8400210,  -- LDUR X16, [X16]
   0xD61F0200,  -- BR X16
 ]
 
@@ -54,14 +57,14 @@ pub record IsNear (image : Image) (ram : ℕ → ℕ) (address destination : ℕ
   pub stub : ℕ
   pub leads : (address + extended 28 64 (4 * imm26)) % 2 ^ 64 ≡ stub
   pub stub_is_aligned : stub % 4 ≡ 0
-  pub stub_is_low : stub + 28 < 2 ^ 47
+  pub stub_is_low : stub + 36 < 2 ^ 47
   pub table : ℕ
   pub is_close : (stub + 20 < table + 2 ^ 31) × (table < stub + 20 + 2 ^ 31)
-  pub load_word : ℕ
+  pub move_word : ℕ
   pub slot : ℕ
-  pub load_means : decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
-  pub slot_is_small : slot < 256
-  pub has_words : HasWords image stub (near_words (distance (stub + 20) table) load_word)
+  pub move_means : decode move_word ≡ some (movz 17 slot 0)
+  pub slot_is_small : slot < 32768
+  pub has_words : HasWords image stub (near_words (distance (stub + 20) table) move_word)
   pub has_distance : load 4 (stub + 16) ram ≡ distance (stub + 20) table
   pub slot_is_low : table + slot + 8 < 2 ^ 47
   pub slot_is_fixed : (i : ℕ) → i < 8 → is_some (image.bytes (table + slot + i)) ≡ true
@@ -84,14 +87,14 @@ still_free number other ((first, word) ∷ rest) free =
 -- The stub alone, at `stub`.
 pub record IsStub (image : Image) (ram : ℕ → ℕ) (stub destination : ℕ) : Type 0 where
   pub stub_is_aligned : stub % 4 ≡ 0
-  pub stub_is_low : stub + 28 < 2 ^ 47
+  pub stub_is_low : stub + 36 < 2 ^ 47
   pub table : ℕ
   pub is_close : (stub + 20 < table + 2 ^ 31) × (table < stub + 20 + 2 ^ 31)
-  pub load_word : ℕ
+  pub move_word : ℕ
   pub slot : ℕ
-  pub load_means : decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
-  pub slot_is_small : slot < 256
-  pub has_words : HasWords image stub (near_words (distance (stub + 20) table) load_word)
+  pub move_means : decode move_word ≡ some (movz 17 slot 0)
+  pub slot_is_small : slot < 32768
+  pub has_words : HasWords image stub (near_words (distance (stub + 20) table) move_word)
   pub has_distance : load 4 (stub + 16) ram ≡ distance (stub + 20) table
   pub slot_is_low : table + slot + 8 < 2 ^ 47
   pub slot_is_fixed : (i : ℕ) → i < 8 → is_some (image.bytes (table + slot + i)) ≡ true
@@ -116,9 +119,9 @@ goes_through {image} {readable} {writable} Goal {stub} {destination} sp {known} 
       image_is_read near are_free knows arrived =
     let table = near.table in
     let word : (k : ℕ)
-        → k < 7
+        → k < 9
         → HasWord image (stub + 4 * k)
-            (get_or (near_words (distance (stub + 20) table) near.load_word) k 0) =
+            (get_or (near_words (distance (stub + 20) table) near.move_word) k 0) =
       λ k inside. Entering.word_of near.has_words k inside in
     Entering.finds {image = image} {readable = readable} {writable = writable} Goal stub sp 0
       {to = table} {known = known} {ram = ram}
@@ -144,34 +147,51 @@ goes_through {image} {readable} {writable} Goal {stub} {destination} sp {known} 
       (word_at omega (word 0 omega)) (word_at omega (word 1 omega)) (word_at omega (word 2 omega))
       (word_at omega (word 3 omega)) are_free
       λ found a.
-        let at_slot : (found.registers.x 16 % 2 ^ 64 + signed 9 near.slot) % 2 ^ 64
-            ≡ table + near.slot =
-          rw a.has.0 (grind_qf only (near.slot_is_low, near.slot_is_small)) in
         Entering.sets {image = image} {readable = readable} {writable = writable} Goal stub sp
-          {value = destination} {i = ldr bits64 unscaled 16 16 near.slot} {known = known}
-          {ram = ram} 20 24 16 _
-          (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal stub sp
-            (λ has. has.1) a)
+          {value = near.slot} {i = movz 17 near.slot 0} {known = (16, table) ∷ known} {ram = ram}
+          20 24 17 _ a
           (near.stub_is_aligned, refl, omega only near.stub_is_low, refl)
-          (word_at omega (word 5 omega)) near.load_means refl
-          (rw at_slot (record {
-            each = λ byte above below.
-                let same : byte ≡ table + near.slot + (byte - (table + near.slot)) =
-                  omega only above in
-                image_is_read byte (
-                  rw same
-                    (near.slot_is_fixed (byte - (table + near.slot)) (omega only (above, below))));
-            is_low = near.slot_is_low;
-          }))
-          refl
-          (rw (at_slot, a.has_ram, same_load 8 (table + near.slot) ram, near.holds)
-            (omega only near.destination_is_low))
-          are_free.0
-          λ _ b.
-            Entering.step {readable = readable} {writable = writable} Goal stub sp {i = br 16} b.at
-              (omega only near.stub_is_aligned) (word_at omega (word 6 omega)) refl refl tt
-              (arrived _
-                (record { at = b.has.0; has_sp = b.has_sp; has = b.has.1; has_ram = b.has_ram }))
+          (word_at omega (word 5 omega)) near.move_means refl tt refl
+          (omega only near.slot_is_small)
+          are_free.1
+          λ moved b.
+            Entering.sets {image = image} {readable = readable} {writable = writable} Goal stub sp
+              {value = table + near.slot} {i = sum add 16 16 17} {known = (17, near.slot) ∷ known} {ram = ram}
+              24 28 16 _
+              (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal stub sp
+                (λ all. (all.0, all.1.1)) b)
+              (near.stub_is_aligned, refl, omega only near.stub_is_low, refl)
+              (word_at omega (word 6 omega)) refl refl tt refl
+              (rw (b.has.0, b.has.1.0) (omega only near.slot_is_low))
+              are_free.0
+              λ added c.
+                let at_slot : (added.registers.x 16 % 2 ^ 64 + signed 9 0) % 2 ^ 64 ≡ table + near.slot =
+                  rw c.has.0 (grind_qf only near.slot_is_low) in
+                Entering.sets {image = image} {readable = readable} {writable = writable} Goal stub sp
+                  {value = destination} {i = ldr bits64 unscaled 16 16 0} {known = (17, near.slot) ∷ known}
+                  {ram = ram} 28 32 16 _
+                  (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal stub sp
+                    (λ all. all.1) c)
+                  (near.stub_is_aligned, refl, omega only near.stub_is_low, refl)
+                  (word_at omega (word 7 omega)) refl refl
+                  (rw at_slot (record {
+                    each = λ byte above below.
+                        let same : byte ≡ table + near.slot + (byte - (table + near.slot)) =
+                          omega only above in
+                        image_is_read byte (
+                          rw same
+                            (near.slot_is_fixed (byte - (table + near.slot)) (omega only (above, below))));
+                    is_low = near.slot_is_low;
+                  }))
+                  refl
+                  (rw (at_slot, c.has_ram, same_load 8 (table + near.slot) ram, near.holds)
+                    (omega only near.destination_is_low))
+                  are_free.0
+                  λ _ d.
+                    Entering.step {readable = readable} {writable = writable} Goal stub sp {i = br 16} d.at
+                      (omega only near.stub_is_aligned) (word_at omega (word 8 omega)) refl refl tt
+                      (arrived _
+                        (record { at = d.has.0; has_sp = d.has_sp; has = d.has.1.1; has_ram = d.has_ram }))
 
 pub near_calls :
     {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
@@ -198,9 +218,9 @@ near_calls {image} {readable} {writable} Goal {address} {destination} sp {known}
           stub_is_low = near.stub_is_low;
           table = near.table;
           is_close = near.is_close;
-          load_word = near.load_word;
+          move_word = near.move_word;
           slot = near.slot;
-          load_means = near.load_means;
+          move_means = near.move_means;
           slot_is_small = near.slot_is_small;
           has_words = near.has_words;
           has_distance = near.has_distance;
