@@ -693,7 +693,8 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertIn("pin.json says", ci_proofs.broken([low, top], sums | {"rattle": "0"})[0])
             put(at + "/r.json", json.dumps(again | {"commands": [["one theorem (reused)", 0, 0, 0, 0], ["two theorem", 0, 1, 1, 1]]})); put(at + "/needs", "{}"); os.makedirs(at + "/results"); os.replace(at + "/r.json", at + "/results/r.json")
             heard = io.StringIO()
-            with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: []), contextlib.redirect_stdout(heard), self.assertRaises(SystemExit) as end:
+            # A pin at a run that didn't note how it ran its steps, as the first one's. A later pin has no `seed_step`, and says nothing of that.
+            with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: named), unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: []), contextlib.redirect_stdout(heard), self.assertRaises(SystemExit) as end:
                 ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
             self.assertEqual(end.exception.code, 0)
             self.assertIn("its steps saw the runner's whole environment", heard.getvalue())

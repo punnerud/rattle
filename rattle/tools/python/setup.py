@@ -26,7 +26,6 @@ FILES = (
     "tools/rattle-mac/library/panic.c",
     "tools/rattle-mac/library/pin.c",
     "tools/rattle-mac/library/rattle.h",
-    "tools/rattle-mac/library/redirect.rs",
     "tools/rattle-mac/library/start.c",
     "tools/cargo/rattle-build/src/bindings.rs",
     "tools/cargo/rattle-build/src/lib.rs",
