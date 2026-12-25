@@ -325,6 +325,12 @@ wrong |= {
         ("threads = true }", "threads = λ _ k few. (omega only few, grind_qf only few);"), "the_case"),
     "an object without the routine that wakes": ("lemmas/Joined.antt", "one_of_them 4, one_of_them 5 ]", "one_of_them 4, one_of_them 4 ]", "has_thread_routines"),
 }
+BH = "specs/Behaves.antt"
+wrong |= {
+    # `IsDarwin` speaks of `pread` as of a `read` with no room, so its row can't be assumed beside it.
+    "a row of pread beside IsDarwin's word": (BH, ' || same_name row.name "pread"', "", "rows_are_alone"),
+    "proc_pidpath answers as an int": (BH, "| true ↦ zero_answer", "| true ↦ int_answer", "every_function_is_named"),
+}
 W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"
 wrong |= {
     # `ADD SP, SP, #0` for the first barrier. SP has the same value after it, but the instruction writes it.
