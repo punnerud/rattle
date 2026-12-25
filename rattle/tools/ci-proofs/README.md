@@ -301,6 +301,13 @@ with `std/linux-calls`, so **std's own macOS layer isn't read by it**. It passed
 compiler had the same sources, and every crate was found, but the next step ended with `another build of antt wrote it`. AnTT puts
 the linker's id of its own program in what it writes, and refuses another's. So `arm64-darwin.yml` proves the library on the Mac again.
 
+## A trial before a round
+
+`rows_to_try.py RESULTS` lists the wrong variants of O3 and Quick that didn't count in the last run, or whose text, whose edited files
+or whose lemma of refusal have changed since. `RESULTS` holds what that run left: `logs/*.log` of the jobs with wrong variants, and
+`all/*/*.json`. With `--run OUT` it tries them, changed ones first, and stops under 5 GB of free disk; `--all` adds the rest.
+The arm64 variants aren't in it. A trial may use a store: the check is the run on GitHub, which tries every row.
+
 ## What is tested
 
 `python3 test_ci_proofs.py` needs no compiler, and takes many minutes. It runs each test in a process of its own, two at a time on

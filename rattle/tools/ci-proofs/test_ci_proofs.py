@@ -1127,6 +1127,23 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
         self.assertIn("std's own macOS layer isn't read", ci_proofs.told_library(["library"])[0])
         self.assertIn("weren't checked here", ci_proofs.told_library(["arm64"])[0])
 
+    def test_which_rows_to_try(self):
+        import rows_to_try as its
+        source = 'A = "a.antt"\nWRONG = [\n    ("one", A, "x", "y", None),\n    ("two", "b", "x", "y", "c d"),\n]\n'
+        rows, others = its.rows_of(source)
+        self.assertEqual(sorted(rows), ["one", "two"])
+        self.assertNotEqual(rows["one"], its.rows_of(source.replace("a.antt", "z.antt"))[0]["one"])  # a name that the row uses
+        self.assertEqual(rows["two"], its.rows_of(source.replace('"x", "y", None', '"x", "z", None'))[0]["two"])
+        lemma = "  pub f : A\n  f = g\n      h\n\n  pub i : B\n  i = f\n"
+        self.assertEqual(its.lemma_at(lemma, "f"), "  pub f : A\n  f = g\n      h")
+        self.assertNotEqual(its.lemma_at(lemma, "f"), its.lemma_at(lemma.replace("      h", "      j"), "f"))
+        self.assertEqual(its.lemma_at(lemma, "f"), its.lemma_at(lemma.replace("i = f", "i = g"), "f"))
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/all/result-x"); os.makedirs(at + "/logs"); put(at + "/all/result-x/x.json", '{"commit": "c"}')
+            put(at + "/logs/o3-wrong-1.log", "refused by a contracts, at p/Q.antt:3: one\naccepted, as the control has to be: two\nFAILED: x\n")
+            put(at + "/logs/quick-wrong-1.log", "refused in Q, at p/Q.antt:4: three\naccepted: four\n")
+            self.assertEqual(its.said_last(at), ("c", {("o3", "one"): ("p/Q.antt", 3), ("o3", "two"): None, ("quick", "three"): ("p/Q.antt", 4), ("quick", "four"): None}))
+
     def test_ci_proofs(self):
         for bad in ("", "arm", "recheck", "all arm64"):
             with self.assertRaises(SystemExit): ci_proofs.asked(bad)
