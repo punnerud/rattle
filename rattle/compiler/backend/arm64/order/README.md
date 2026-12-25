@@ -90,22 +90,51 @@ wording was needed for it: a byte that one thread is about to read plainly may o
   [`Moving.antt`](../theorems/lemmas/Moving.antt) takes what the processor does alone (`Runs`) to steps of the process. For `munmap`, the call also has to lie between two `DMB ISH`, which only
   `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
 
-It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
-program that starts a thread in the middle of its run isn't covered. A first piece is there: [`Starting.antt`](lemmas/Starting.antt) makes,
-of any code, the code in which a started thread first looks at a byte until it isn't 0.
-While the byte is 0 the thread stays there (`is_shut`). `opening` there makes the code in which the parent's turn that starts it stores 1
-to the byte, in place of what the code does at that turn: that is `pthread_create`, not code of ours. Only such a turn stores there
-(`stays_open`, `unopened`), if no access of the code's is at a gate. [`Granting.antt`](lemmas/Granting.antt) says which turns those are in a run of words: the first turn of a start that is granted, by the
-answer in the caller's registers, at a gate `parts.limit` and the new thread's number up, where no access of the code's is.
-[`Published.antt`](lemmas/Published.antt) shows that where a thread is past its gate, a turn that stored there was done before, and all that
-its thread did earlier. So a run in turns orders what `pthread_create_starts` of `Graph` orders, and more. It says nothing of a graph, whose events have
-no gate. Nothing uses any of this beside a process yet. And it takes that only a word outside the model asks the system (`asks`).
+It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started
+later. So that theorem, from a safe source, doesn't cover a program that starts a thread in the middle of its run. The next one does,
+with `NoRaces` as a premise.
 
-**A program that starts threads.** [`Spawned.antt`](lemmas/Spawned.antt) has the theorem (`threads_in_turns`), and
-[`Handed.antt`](lemmas/Handed.antt) a run that meets all that it takes: the first thread stores a word with STR and starts a thread, and the
-new thread's LDR gives that word (`child_reads`). What it takes of the code with the gates is that it has no races, where a start comes
-before all that the new thread does. With the store after the call that doesn't hold: the code with the gates of that program has a
-race between the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
+## Threads that a program starts
+
+**The theorem** is `threads_in_turns` in [`Spawned.antt`](lemmas/Spawned.antt). It takes a run of words that Arm's rules allow, with an
+end, in which threads are started as the run goes. It gives one run in turns of the code with gates: each access is made, a load gets
+what the graph has for it, memory ends the same, and atomic accesses come in Arm's order.
+
+**The code with gates** is only for the proof, and no program runs it. A started thread first loads a byte of its own, its gate, turn
+after turn, until it finds something else than 0 there ([`Starting.antt`](lemmas/Starting.antt)). The parent's turn at the call that
+starts it stores 1 there, atomically ([`Granting.antt`](lemmas/Granting.antt)); no byte of the program's is a gate, and no other turn
+stores at one. [`Published.antt`](lemmas/Published.antt) shows that where a thread is past its gate, its parent's turns up to the call
+were done before.
+
+**For the author of a program,** `NoRaces` of the code with gates means: there is no race when the threads take turns, where a new
+thread does nothing before the call that starts it. What a thread stored plainly before the call, the new one may load plainly. What it
+stores after the call needs an order of its own.
+
+[`Handed.antt`](lemmas/Handed.antt) is a run that meets all that the theorem takes: the first thread stores a word with STR and starts
+a thread, and the new thread's LDR gives that word (`child_reads`). With the store after the call the code with gates has a race between
+the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
+
+**What the theorem takes, and who has to show it:**
+
+| Premise | What it says | Who shows it |
+|---|---|---|
+| `IsRun`, `HasEvents`, `IsFormed`, `IsAllowed`, a `size` | the graph is that of a run of the words, the rules allow it, and it ends | this is the run that the theorem is about |
+| `is_known`, `is_dependency` | whether an access, or a dependency, is there | as in `ByWords` |
+| `barrier_at`, `is_form` in `FromRun` | the call that starts a thread is `DMB ISH` and `BL` | the words that the compiler writes. `darwin/lemmas/ThreadBarriers` shows them of `spawn_itself`, which isn't joined to a run yet |
+| `child_begins` in `FromRun` | a started thread begins at `DMB ISH` | the same |
+| `to_call`, `to_link` in `FromRun` | no jump leads in between those words | open, as for the calls which map and unmap pages: one premise, `ComesFrom` |
+| `never_first` in `FromRun` | no start gives the number of the first thread | an assumption about macOS |
+| `all_started` | each thread but the first was started by a call of the run | an assumption about macOS and the program |
+| `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from the source, which is still to be done |
+
+That no two calls give the same number follows from `HasEvents` (`one_call_per_number` in `GatedRun`), so it is taken there, and is
+an assumption about macOS too.
+
+**Not covered:**
+- A run without an end, such as a server's. `runs_in_turns` in [`Safe.antt`](../theorems/lemmas/Safe.antt) covers those, on the premise
+  that the events have an order (`ordered`), but it takes that no thread is started.
+- A thread that isn't made by a call of the run, such as one that C code makes and that calls back into Rattle: `all_started` rules it out.
+- A thread's end.
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
