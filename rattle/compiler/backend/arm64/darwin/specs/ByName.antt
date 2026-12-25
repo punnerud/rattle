@@ -1,0 +1,134 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A TRIAL. One call of any of libSystem's functions by its name, as its row of a table says, in place of one entry of
+-- `System.antt` for each. **This file would be trusted.**
+--
+-- The rows and the decoding of a row's arguments are adapted from roscopeco/rattle 734e1eafd (Apache-2.0):
+-- `logic/macos/calls/src/Calls.antt` and `compiler/backend/arm64/process/src/Calls.antt`. Changed here: only the
+-- kinds that the three rows use, and the request is a `Service` of the threads' kernel, so that it holds with threads.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.LastError use error_number
+from Rattle.arm64_darwin.specs.MachO use Name
+from Prim.Native.String use String
+from RattleDarwin.Words use failed_long
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use Range, range
+from RattleThreads.Kernel use Service, Transfer, finds_transfer
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub data Kind : Type 0 where
+  narrow wide path : Kind  -- a C `int`, a 64-bit word, a string up to its zero
+  gives : (size : ℕ) → Kind  -- a structure of this size that the function fills
+
+pub data Answer : Type 0 where
+  int_answer : Answer  -- the low 32 bits, and -1 on a failure
+  long_answer : Answer  -- 64 bits, and -1 on a failure
+
+pub record Row : Type 0 where
+  pub name : String  -- what a program calls it
+  pub symbol : Name  -- what libSystem calls it, with C's underscore in front
+  pub answer : Answer
+  pub kinds : List Kind
+
+abbrev pub close_row : Row
+close_row = record {
+  name = "close"; symbol = [ 95, 99, 108, 111, 115, 101 ]; answer = int_answer;
+  kinds = [ narrow ];
+}
+
+-- `__openat(int, const char *, int, int)`: libSystem's name for the call itself. `openat` takes the mode after `...`, which
+-- Apple's convention puts at SP, where no routine may write. Like `__ulock_wait` it is exported and in the SDK's
+-- `libsystem_kernel.tbd`, and no header or manual page documents it: that it is there and takes these four in registers
+-- is assumed, and `tests/rattle-mac` has to try it on each version of macOS that is supported. What it does is what
+-- `bsd/syscalls.master` says of `openat` in Apple's published kernel.
+abbrev pub openat_row : Row
+openat_row = record {
+  name = "openat"; symbol = [ 95, 95, 95, 111, 112, 101, 110, 97, 116 ]; answer = int_answer;
+  kinds = [ narrow, path, narrow, narrow ];
+}
+
+-- macOS's `struct stat` has 144 bytes on arm64, where the plain name is the one with 64-bit inodes.
+abbrev pub fstat_row : Row
+fstat_row = record {
+  name = "fstat"; symbol = [ 95, 102, 115, 116, 97, 116 ]; answer = int_answer;
+  kinds = [ narrow, gives 144 ];
+}
+
+-- What has been read of a call so far.
+pub record Reading : Type 0 where
+  pub arguments : List ℕ
+  pub unshown : ℕ
+  pub sent : List Range
+  pub filled : List Range
+
+-- A string's size with its zero, if it has one in the first `room` bytes.
+abbrev pub string_size : (room address : ℕ) → (bytes : ℕ → ℕ) → Option ℕ
+string_size zero _ _ = none
+string_size (suc room) a bytes =
+    cond (eqb (bytes a % 256) 0) (some 1) (
+      elim (string_size room (a + 1) bytes) [ some size ↦ some (suc size) | none ↦ none ])
+
+abbrev pub read_one : Kind → (word : ℕ) → (bytes : ℕ → ℕ) → Reading → Option Reading
+read_one narrow word _ it = some (record it { arguments = it.arguments ++ [ word % 2 ^ 32 ] })
+read_one wide word _ it = some (record it { arguments = it.arguments ++ [ word ] })
+read_one path word bytes it =
+    elim (string_size 4096 word bytes) [
+      | some size ↦ some (record it { sent = it.sent ++ [ range word size ] })
+      | none ↦ none
+    ]
+read_one (gives size) word _ it = some (record it { filled = it.filled ++ [ range word size ] })
+
+abbrev pub read_all : List Kind → (index : ℕ) → (word : (index : ℕ) → ℕ) → (bytes : ℕ → ℕ) → Reading → Option Reading
+read_all [] _ _ _ it = some it
+read_all (kind ∷ kinds) index word bytes it =
+    elim (read_one kind (word index) bytes it) [
+      | some next ↦ read_all kinds (suc index) word bytes next
+      | none ↦ none
+    ]
+
+abbrev pub nothing_read : Reading
+nothing_read = record { arguments = []; unshown = 0; sent = []; filled = [] }
+
+abbrev pub transfer_of : Row → Reading → Transfer
+transfer_of row it = record {
+  name = row.name; arguments = it.arguments; sent = it.sent; unshown = it.unshown; filled = it.filled; lent = none;
+}
+
+-- Argument `index` is in X`index`: no row has a function with `...`.
+abbrev pub find_row : Row → (x : ℕ → ℕ) → (bytes : ℕ → ℕ) → Option Transfer
+find_row row x bytes =
+    elim (read_all row.kinds 0 x bytes nothing_read) [
+      | some it ↦ some (transfer_of row it)
+      | none ↦ none
+    ]
+
+abbrev pub row_service : Row → (x : ℕ → ℕ) → Service
+row_service row x = finds_transfer (find_row row x)
+
+-- X0 once the function has returned. An `int`'s upper half is the function's to choose.
+abbrev pub Answered : Answer → (result : ℤ) → (word : ℕ) → Type 0
+Answered int_answer (pos n) word = (word % 2 ^ 32 ≡ n) × (n < 2 ^ 31)
+Answered int_answer (negsuc _) word = word % 2 ^ 32 ≡ 2 ^ 32 - 1
+Answered long_answer (pos n) word = word ≡ n
+Answered long_answer (negsuc _) word = word ≡ failed_long
+
+abbrev pub Numbered : (result : ℤ) (number : ℕ) → Type 0
+Numbered (pos _) _ = Unit
+Numbered (negsuc n) number = (number ≡ suc n) × (number < 2 ^ 31)
+
+pub record RowReturns (row : Row) (before : Registers) (result : ℤ) (after : Registers) : Type 0 where
+  pub to_caller : after.pc ≡ before.x 30 % 2 ^ 64
+  pub gives_result : Answered row.answer result (after.x 0)
+  pub tells_error : Numbered result (after.x error_number)
+  pub keeps_stack : after.sp ≡ before.sp
+  pub keeps : (number : ℕ) → (leb 19 number && ltb number 30) ≡ true → after.x number ≡ before.x number
+  pub keeps_doubles :
+      (number : ℕ) → 8 ≤ number → number < 16 → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
