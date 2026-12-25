@@ -7,19 +7,20 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, up_to
-from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun, above, call_is_quiet, call_starts, every_run_call_has_its_slot, extra, extra_low, is_starting, reach, some_at, starts
-from Rattle.arm64_order.specs.Lemmas.Granting use grants, grants_nothing, started, top
-from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, gave, state_is
+from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun, above, call_is_quiet, call_starts, every_run_call_has_its_slot, extra, extra_low, is_starting, parent, reach, some_at, started as is_started_at, starts, step
+from Rattle.arm64_order.specs.Lemmas.Granting use capped, gate_of, gates, grants, grants_nothing, granting, once, opens, same_opens, started, top
+from Rattle.arm64_order.specs.Lemmas.Starting use at_gate, awaiting, behind, is_as_before, is_gate, is_gate_self, lag, lag_first, lag_past, opening, runs
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, each_fits, gave, it_can, state_is
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
-from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, does_order, quiet, same_at, same_state, state, state_first
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, does_order, fits_step, knows_it, quiet, same_at, same_state, state, state_first, at_slot
 from Rattle.arm64_order.specs.Lemmas.Threads use Code, History, SameBelow
 from Rattle.arm64_order.specs.Lemmas.Widened use
     Sort, at_slot_wide, atomic_wide, can_wide, covers_wide, empty_atomic, empty_can, empty_covers, empty_in_step, empty_is_empty, empty_only,
-    empty_reads, empty_writes, fenced_wide, more, old_in_step, old_isn't_empty, old_number_is, old_slot, old_slot_is, only_wide, reads_wide,
+    empty_reads, empty_writes, empty_at_slot, fenced_wide, first_wide, more, more_next, number_at_empty, one, old_in_step, old_isn't_empty, old_number_is, old_slot, old_slot_is, only_wide, reads_wide,
     sort, view, wide_slot, widened, writes_wide, is_empty_slot, slot_is
 from native.Bool use eqb, ltb
 from native.Decide use dec_lt
-from std.Bool use Bool, cond, false, false≢true, true
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
 from std.Option use Option, none, some
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
@@ -127,3 +128,353 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
           by_answer : (o : Option ℕ) → spawns (r.before t m) ≡ o → some_at o ≡ true → (k : ℕ) × (spawns (r.before t m) ≡ some k)
           by_answer none _ wrong = absurd (false≢true wrong)
           by_answer (some k) is _ = (k, is)
+
+  -- ## The slots of the code with the gates
+
+  abbrev pub gate_at : (thread : ℕ) → ℕ
+  gate_at t = gate_of word_at is_spawn start wide bound (capped word_at is_spawn start wide bound t)
+
+  -- How many turns a thread has before its first slot of the code: one at its gate, but for the first thread.
+  abbrev pub skip : (thread : ℕ) → ℕ
+  skip zero = 0
+  skip (suc _) = 1
+
+  abbrev pub J : (thread slot : ℕ) → ℕ
+  J zero w = w
+  J (suc _) w = suc w
+
+  abbrev first_turn : (thread address : ℕ) → ℕ
+  first_turn t a = cond (is_gate (gate_at t) a) 1 0
+
+  -- What a thread is given: at its gate the 1 that opens it, and then what the run's thread is given.
+  abbrev pub its_gave : (thread : ℕ) → History
+  its_gave zero = gave_wide 0
+  its_gave (suc t) = λ j a. elim j [ | zero ↦ first_turn (suc t) a | suc w ↦ gave_wide (suc t) w a ]
+
+  abbrev its_gates : (thread : ℕ) → Option ℕ
+  its_gates = gates word_at is_spawn start wide bound
+
+  seen_open : (t : ℕ) → ¬ (its_gave (suc t) 0 (gate_at (suc t)) ≡ 0)
+  seen_open t is =
+      let one : its_gave (suc t) 0 (gate_at (suc t)) ≡ 1 = ap (λ b. cond b 1 0) (is_gate_self (gate_at (suc t))) in
+      absurd (omega only (one, is))
+
+  pub has_gate : (t : ℕ) → its_gates (suc t) ≡ some (gate_at (suc t))
+  has_gate t =
+      let other : eqb (suc t) 0 ≡ false = grind_qf only in
+      ap (λ b. cond b none (some (gate_at (suc t)))) other
+
+  lag_there : (t w : ℕ) → lag its_gates t (J t w) (its_gave t) ≡ runs (skip t)
+  lag_there zero w = is_as_before its_gates base 0 w (its_gave 0) refl
+  lag_there (suc t) w = lag_past its_gates (suc t) w (its_gave (suc t)) (gate_at (suc t)) (has_gate t) (seen_open t)
+
+  behind_at : (t w a : ℕ) → behind (skip t) (its_gave t) w a ≡ gave_wide t w a
+  unfolding behind
+  behind_at zero w a =
+      let is : 0 + w ≡ w = omega in
+      ap (λ j. gave_wide 0 j a) is
+  behind_at (suc t) w a =
+      let is : 1 + w ≡ suc w = omega in
+      ap (λ j. its_gave (suc t) j a) is
+
+  behind_there : (t : ℕ) → behind (skip t) (its_gave t) ≡ gave_wide t
+  behind_there t = fun_ext (λ w. fun_ext (λ a. behind_at t w a))
+
+  back : (t w : ℕ) → J t w - skip t ≡ w
+  back zero w = omega
+  back (suc t) w = omega
+
+  -- **Past its gate, a thread's turn is the one of the code over the pieces**, which opens a gate or does what that code does.
+  through : {A : Type 0} (polls : ℕ → A) (at : (slot : ℕ) → History → A) (t w : ℕ)
+      → elim (lag its_gates t (J t w) (its_gave t)) [
+          | at_gate gate ↦ polls gate
+          | runs k ↦ at (J t w - k) (behind k (its_gave t))
+        ] ≡ at w (gave_wide t)
+  through {A} polls at t w =
+      ap (λ l. elim l [ | at_gate gate ↦ polls gate | runs k ↦ at (J t w - k) (behind k (its_gave t)) ]) (lag_there t w)
+      ∙ ap (λ i. at i (behind (skip t) (its_gave t))) (back t w)
+      ∙ ap (λ h. at w h) (behind_there t)
+
+  abbrev pub opened_by : (thread slot : ℕ) → Option ℕ
+  opened_by t w = opens word_at is_spawn start wide bound t w (gave_wide t)
+
+  past_reads : (t w : ℕ) (a : ℕ)
+      → its_code.reads t (J t w) (its_gave t) a
+        ≡ elim (opened_by t w) [ | none ↦ base.reads t w (gave_wide t) a | some gate ↦ false ]
+  unfolding awaiting opening
+  past_reads t w a = through (λ gate. is_gate gate a) (λ i h. elim (opens word_at is_spawn start wide bound t i h) [
+      | none ↦ base.reads t i h a | some gate ↦ false ]) t w
+
+  past_covers : (t w : ℕ) (a : ℕ)
+      → its_code.covers t (J t w) (its_gave t) a
+        ≡ elim (opened_by t w) [ | none ↦ base.covers t w (gave_wide t) a | some gate ↦ is_gate gate a ]
+  unfolding awaiting opening
+  past_covers t w a = through (λ gate. is_gate gate a) (λ i h. elim (opens word_at is_spawn start wide bound t i h) [
+      | none ↦ base.covers t i h a | some gate ↦ is_gate gate a ]) t w
+
+  past_is_atomic : (t w : ℕ)
+      → its_code.is_atomic t (J t w) (its_gave t)
+        ≡ elim (opened_by t w) [ | none ↦ base.is_atomic t w (gave_wide t) | some gate ↦ true ]
+  unfolding awaiting opening
+  past_is_atomic t w = through (λ gate. true) (λ i h. elim (opens word_at is_spawn start wide bound t i h) [
+      | none ↦ base.is_atomic t i h | some gate ↦ true ]) t w
+
+  past_only_loads : (t w : ℕ)
+      → its_code.only_loads t (J t w) (its_gave t)
+        ≡ elim (opened_by t w) [ | none ↦ base.only_loads t w (gave_wide t) | some gate ↦ false ]
+  unfolding awaiting opening
+  past_only_loads t w = through (λ gate. true) (λ i h. elim (opens word_at is_spawn start wide bound t i h) [
+      | none ↦ base.only_loads t i h | some gate ↦ false ]) t w
+
+  past_is_fenced : (t w : ℕ)
+      → its_code.is_fenced t (J t w) (its_gave t)
+        ≡ elim (opened_by t w) [ | none ↦ base.is_fenced t w (gave_wide t) | some gate ↦ true ]
+  unfolding awaiting opening
+  past_is_fenced t w = through (λ gate. true) (λ i h. elim (opens word_at is_spawn start wide bound t i h) [
+      | none ↦ base.is_fenced t i h | some gate ↦ true ]) t w
+
+  past_writes : (t w a : ℕ)
+      → its_code.writes t (J t w) (its_gave t) a
+        ≡ elim (opened_by t w) [ | none ↦ base.writes t w (gave_wide t) a | some gate ↦ cond (is_gate gate a) (some 1) none ]
+  unfolding awaiting opening
+  past_writes t w a = through (λ _. none) (λ i h. elim (opens word_at is_spawn start wide bound t i h) [
+      | none ↦ base.writes t i h a | some gate ↦ cond (is_gate gate a) (some 1) none ]) t w
+
+  past_can : (t w : ℕ) → its_code.can t (J t w) (its_gave t) ≡ base.can t w (gave_wide t)
+  unfolding awaiting opening
+  past_can t w = through (λ _. true) (λ i h. base.can t i h) t w
+
+  -- What a thread does past its gate, as code: it opens a gate or does what the code over the pieces does.
+  abbrev opening_base : Code
+  opening_base =
+      opening (opens word_at is_spawn start wide bound) base (same_opens word_at is_spawn start wide bound)
+
+  -- ## At the gate
+
+  mod _ (t a : ℕ) where
+    at_lag : lag its_gates (suc t) 0 (its_gave (suc t)) ≡ at_gate (gate_at (suc t))
+    at_lag = lag_first its_gates (suc t) (its_gave (suc t)) (gate_at (suc t)) (has_gate t)
+
+    pub gate_reads : its_code.reads (suc t) 0 (its_gave (suc t)) a ≡ is_gate (gate_at (suc t)) a
+    unfolding awaiting
+    gate_reads = ap (λ l. elim l [ | at_gate gate ↦ is_gate gate a | runs k ↦ (opening_base).reads (suc t) (0 - k) (behind k (its_gave (suc t))) a ]) at_lag
+
+    pub gate_covers : its_code.covers (suc t) 0 (its_gave (suc t)) a ≡ is_gate (gate_at (suc t)) a
+    unfolding awaiting
+    gate_covers = ap (λ l. elim l [ | at_gate gate ↦ is_gate gate a | runs k ↦ (opening_base).covers (suc t) (0 - k) (behind k (its_gave (suc t))) a ]) at_lag
+
+    pub gate_atomic : its_code.is_atomic (suc t) 0 (its_gave (suc t)) ≡ true
+    unfolding awaiting
+    gate_atomic = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ (opening_base).is_atomic (suc t) (0 - k) (behind k (its_gave (suc t))) ]) at_lag
+
+    pub gate_only : its_code.only_loads (suc t) 0 (its_gave (suc t)) ≡ true
+    unfolding awaiting
+    gate_only = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ (opening_base).only_loads (suc t) (0 - k) (behind k (its_gave (suc t))) ]) at_lag
+
+    pub gate_fenced : its_code.is_fenced (suc t) 0 (its_gave (suc t)) ≡ true
+    unfolding awaiting
+    gate_fenced = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ (opening_base).is_fenced (suc t) (0 - k) (behind k (its_gave (suc t))) ]) at_lag
+
+    pub gate_writes : its_code.writes (suc t) 0 (its_gave (suc t)) a ≡ none
+    unfolding awaiting
+    gate_writes = ap (λ l. elim l [ | at_gate _ ↦ none | runs k ↦ (opening_base).writes (suc t) (0 - k) (behind k (its_gave (suc t))) a ]) at_lag
+
+    pub gate_can : its_code.can (suc t) 0 (its_gave (suc t)) ≡ true
+    unfolding awaiting
+    gate_can = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ (opening_base).can (suc t) (0 - k) (behind k (its_gave (suc t))) ]) at_lag
+
+  -- ## At a slot of the steps' own
+
+  mod _ (t s : ℕ) (there : s < parts.first t (suc (parts.number t s))) (ran : r.ran t (parts.number t s)) where
+    abbrev n : ℕ
+    n = parts.number t s
+
+    abbrev w : ℕ
+    w = W t s
+
+    wide_number : wide.number t w ≡ n
+    wide_number = ap (wide.number t) (sym (wide_is t s)) ∙ old_number_is parts gets reaches its_reach t s there
+
+    wide_first : wide.first t n ≡ parts.first t n + more parts gets reaches its_reach t n
+    wide_first = first_wide parts gets reaches its_reach t n
+
+    at_state : (arm64 word_at).does (at_slot (arm64 word_at) start wide t w (gave_wide t)) ≡ (arm64 word_at).does (r.before t n)
+    at_state =
+        ap (λ q. (arm64 word_at).does q)
+          (at_slot_wide parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) s there ∙ state_view t n n ran omega)
+
+    where_state : at_slot (arm64 word_at) start wide t w (gave_wide t) ≡ r.before t n
+    where_state = at_slot_wide parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) s there ∙ state_view t n n ran omega
+
+    -- A slot of a step's own opens nothing: the step that starts a thread has its empty piece first.
+    pub old_opens_nothing : opened_by t w ≡ none
+    old_opens_nothing = go (gets t n) refl
+      where
+        go : (b : Bool) → gets t n ≡ b → opened_by t w ≡ none
+        go true has_it =
+            let later : ¬ (w ≡ wide.first t (wide.number t w)) = λ same.
+                let a = ap (λ m. wide.first t m) wide_number in
+                let b = wide_first in
+                let c = more_next parts gets reaches its_reach t n in
+                let d : one parts gets reaches its_reach t n ≡ 1 = ap (λ b. cond b 1 0) has_it in
+                let e = parts.is_begun t s in
+                absurd (omega only (same, a, b, c, d, e)) in
+            let other : eqb w (wide.first t (wide.number t w)) ≡ false = grind_qf only later in
+            once word_at is_spawn start wide bound t w (gave_wide t) other
+        go false has_not =
+            let nothing : spawns (r.before t n) ≡ none =
+              let same = every_run_call_has_its_slot word_at is_spawn start parts g r is_run ram has formed size is_size asked t n ran in
+              by_answer (spawns (r.before t n)) refl (sym same ∙ has_not) in
+            let no_grant : granting word_at is_spawn start wide bound (at_slot (arm64 word_at) start wide t w (gave_wide t)) ≡ none =
+              ap (granting word_at is_spawn start wide bound) where_state
+                ∙ grants_nothing word_at is_spawn start wide bound (r.before t n) nothing in
+            nothing_at (eqb w (wide.first t (wide.number t w))) no_grant
+          where
+            by_answer : (o : Option ℕ) → spawns (r.before t n) ≡ o → some_at o ≡ false → spawns (r.before t n) ≡ none
+            by_answer none is _ = is
+            by_answer (some _) _ wrong = absurd (false≢true (sym wrong))
+
+            nothing_at : (first : Bool)
+                → granting word_at is_spawn start wide bound (at_slot (arm64 word_at) start wide t w (gave_wide t)) ≡ none
+                → cond first (granting word_at is_spawn start wide bound (at_slot (arm64 word_at) start wide t w (gave_wide t))) none
+                  ≡ none
+            nothing_at false _ = refl
+            nothing_at true it = it
+
+    calm_here : (m : ℕ) → m ≤ n → gets t m ≡ true
+        → does_order ((arm64 word_at).does (state (arm64 word_at) start parts t m (view parts gets reaches its_reach t (gave_wide t)))) ≡ false
+    calm_here m low it = calm t n m ran low it
+
+    agrees : SameBelow (view parts gets reaches its_reach t (gave_wide t)) (gives t) s
+    agrees i a low = view_at t s there i a (omega only (low))
+
+    pub old_reads : (a : ℕ) → its_code.reads t (J t w) (its_gave t) a ≡ old.reads t s (gives t) a
+    old_reads a =
+        past_reads t w a
+        ∙ ap (λ o. elim o [ | none ↦ base.reads t w (gave_wide t) a | some gate ↦ false ]) old_opens_nothing
+        ∙ reads_wide parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) s there a
+        ∙ old.same_reads t s a (view parts gets reaches its_reach t (gave_wide t)) (gives t) agrees
+
+    pub old_covers : (a : ℕ) → its_code.covers t (J t w) (its_gave t) a ≡ old.covers t s (gives t) a
+    old_covers a =
+        past_covers t w a
+        ∙ ap (λ o. elim o [ | none ↦ base.covers t w (gave_wide t) a | some gate ↦ is_gate gate a ]) old_opens_nothing
+        ∙ covers_wide parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) s there a
+        ∙ old.same_covers t s a (view parts gets reaches its_reach t (gave_wide t)) (gives t) agrees
+
+    pub old_atomic : its_code.is_atomic t (J t w) (its_gave t) ≡ old.is_atomic t s (gives t)
+    old_atomic =
+        past_is_atomic t w
+        ∙ ap (λ o. elim o [ | none ↦ base.is_atomic t w (gave_wide t) | some gate ↦ true ]) old_opens_nothing
+        ∙ atomic_wide parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) s there
+        ∙ old.same_kind t s (view parts gets reaches its_reach t (gave_wide t)) (gives t) agrees
+
+    pub old_only : its_code.only_loads t (J t w) (its_gave t) ≡ old.only_loads t s (gives t)
+    old_only =
+        past_only_loads t w
+        ∙ ap (λ o. elim o [ | none ↦ base.only_loads t w (gave_wide t) | some gate ↦ false ]) old_opens_nothing
+        ∙ only_wide parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) s there
+        ∙ old.same_only t s (view parts gets reaches its_reach t (gave_wide t)) (gives t) agrees
+
+    pub old_fenced : its_code.is_fenced t (J t w) (its_gave t) ≡ old.is_fenced t s (gives t)
+    old_fenced =
+        past_is_fenced t w
+        ∙ ap (λ o. elim o [ | none ↦ base.is_fenced t w (gave_wide t) | some gate ↦ true ]) old_opens_nothing
+        ∙ fenced_wide parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) s there
+        ∙ old.same_fenced t s (view parts gets reaches its_reach t (gave_wide t)) (gives t) agrees
+
+    pub old_writes : (a : ℕ) → its_code.writes t (J t w) (its_gave t) a ≡ old.writes t s (gives t) a
+    old_writes a =
+        past_writes t w a
+        ∙ ap (λ o. elim o [ | none ↦ base.writes t w (gave_wide t) a | some gate ↦ cond (is_gate gate a) (some 1) none ]) old_opens_nothing
+        ∙ writes_wide parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) s there a
+        ∙ old.same_writes t s a (view parts gets reaches its_reach t (gave_wide t)) (gives t) (view_at t s there)
+
+    pub old_can : its_code.can t (J t w) (its_gave t) ≡ old.can t s (gives t)
+    old_can =
+        past_can t w
+        ∙ can_wide parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) s there calm_here
+        ∙ old.same_can t s (view parts gets reaches its_reach t (gave_wide t)) (gives t) agrees
+
+  -- ## At the slot that opens a gate
+
+  mod _ (t n : ℕ) (has_it : gets t n ≡ true) (ran : r.ran t n) where
+    abbrev e : ℕ
+    e = wide.first t n
+
+    pub its_call : (k : ℕ) × (spawns (r.before t n) ≡ some k)
+    its_call =
+        let same = every_run_call_has_its_slot word_at is_spawn start parts g r is_run ram has formed size is_size asked t n ran in
+        by_answer (spawns (r.before t n)) refl (sym same ∙ has_it)
+      where
+        by_answer : (o : Option ℕ) → spawns (r.before t n) ≡ o → some_at o ≡ true → (k : ℕ) × (spawns (r.before t n) ≡ some k)
+        by_answer none _ wrong = absurd (false≢true wrong)
+        by_answer (some k) is _ = (k, is)
+
+    abbrev pub child : ℕ
+    child = its_call.0
+
+    pub child_started : (is_started_at word_at is_spawn start parts g r is_run ram has formed size is_size child ≡ true)
+        × (parent word_at is_spawn start parts g r is_run ram has formed size is_size child ≡ t)
+        × (step word_at is_spawn start parts g r is_run ram has formed size is_size child ≡ n)
+    child_started = call_starts word_at is_spawn start parts g r is_run ram has formed size is_size asked t n child ran its_call.1
+
+    pub child_low : child < bound
+    child_low =
+        (is_starting word_at is_spawn start parts g r is_run ram has formed size is_size asked).low child child_started.0
+
+    empty_where : at_slot (arm64 word_at) start wide t e (gave_wide t) ≡ r.before t n
+    empty_where =
+        empty_at_slot parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) n has_it ∙ state_view t n n ran omega
+
+    pub empty_opens : opened_by t e ≡ some (gate_of word_at is_spawn start wide bound child)
+    empty_opens =
+        let first_is : eqb e (wide.first t (wide.number t e)) ≡ true =
+          let same : e ≡ wide.first t (wide.number t e) = ap (wide.first t) (sym (number_at_empty parts gets reaches its_reach t n has_it)) in
+          grind_qf only same in
+        ap (λ b. cond b (granting word_at is_spawn start wide bound (at_slot (arm64 word_at) start wide t e (gave_wide t))) none) first_is
+        ∙ ap (granting word_at is_spawn start wide bound) empty_where
+        ∙ grants word_at is_spawn start wide bound (r.before t n) child its_call.1 child_low
+
+    quiet_here : does_order ((arm64 word_at).does (state (arm64 word_at) start parts t n (view parts gets reaches its_reach t (gave_wide t)))) ≡ false
+    quiet_here = calm t n n ran omega has_it
+
+    pub empty_reads_nothing : (a : ℕ) → its_code.reads t (J t e) (its_gave t) a ≡ false
+    empty_reads_nothing a =
+        past_reads t e a ∙ ap (λ o. elim o [ | none ↦ base.reads t e (gave_wide t) a | some gate ↦ false ]) empty_opens
+
+    pub empty_covers_gate : (a : ℕ) → its_code.covers t (J t e) (its_gave t) a
+        ≡ is_gate (gate_of word_at is_spawn start wide bound child) a
+    empty_covers_gate a =
+        past_covers t e a ∙ ap (λ o. elim o [ | none ↦ base.covers t e (gave_wide t) a | some gate ↦ is_gate gate a ]) empty_opens
+
+    pub empty_is_atomic : its_code.is_atomic t (J t e) (its_gave t) ≡ true
+    empty_is_atomic =
+        past_is_atomic t e ∙ ap (λ o. elim o [ | none ↦ base.is_atomic t e (gave_wide t) | some gate ↦ true ]) empty_opens
+
+    pub empty_only_loads : its_code.only_loads t (J t e) (its_gave t) ≡ false
+    empty_only_loads =
+        past_only_loads t e ∙ ap (λ o. elim o [ | none ↦ base.only_loads t e (gave_wide t) | some gate ↦ false ]) empty_opens
+
+    pub empty_is_fenced : its_code.is_fenced t (J t e) (its_gave t) ≡ true
+    empty_is_fenced =
+        past_is_fenced t e ∙ ap (λ o. elim o [ | none ↦ base.is_fenced t e (gave_wide t) | some gate ↦ true ]) empty_opens
+
+    pub empty_stores : (a : ℕ) → its_code.writes t (J t e) (its_gave t) a
+        ≡ cond (is_gate (gate_of word_at is_spawn start wide bound child) a) (some 1) none
+    empty_stores a =
+        past_writes t e a
+        ∙ ap (λ o. elim o [ | none ↦ base.writes t e (gave_wide t) a | some gate ↦ cond (is_gate gate a) (some 1) none ]) empty_opens
+
+    knows_here : (m : ℕ) → m ≤ n → knows_it (arm64 word_at) start parts t m
+        (state (arm64 word_at) start parts t m (view parts gets reaches its_reach t (gave_wide t))) ≡ true
+    knows_here m low =
+        let ran_m = is_run.from_the_start t n m ran low in
+        ap (λ q. knows_it (arm64 word_at) start parts t m q) (state_view t n m ran low)
+        ∙ ap (λ b. b && fits_step parts t m ((arm64 word_at).does (r.before t m))) (is_run.is_known t m ran_m)
+        ∙ each_fits (arm64 word_at) start parts g r is_run t m ran_m
+
+    pub empty_can_do : its_code.can t (J t e) (its_gave t) ≡ true
+    empty_can_do =
+        past_can t e
+        ∙ empty_can parts gets reaches its_reach (arm64 word_at) start t (gave_wide t) n has_it (λ m low it. calm t n m ran low it) knows_here
