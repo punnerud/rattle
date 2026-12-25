@@ -129,11 +129,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         two rows, and the plan lacked 21 of the versions that the Mac refused.
         **Only 14 of the 32 refusals show that the version is wrong**, as the proofs are now, and 12 in that run: 9 at the changed function's
         contract, 4 at a claim and 1 at what the word means. The other 18 show nothing, most of them because a lemma still spells the old
-        word. The refusals of the 6 processor models haven't been read by this rule yet. We found that on 24 December, after the box was
-        ticked, from the same versions' texts on an M1, and are rewriting the 18.
-        **Two of the rewritten ones are accepted, so these theorems don't catch them**: a plain load (`LDUR`) in the place of an atomic one
-        (`LDAR`), and a barrier that runs when a compare-exchange succeeds instead of when it fails. We expect the same of a missing barrier
-        there and of a plain store for `STLR`. For one thread they give the same values, and one thread is all that these theorems are about.
+        word. We found that on 24 December, after the box was
+        ticked, and rewrote the 18. **On 25 December all 61 on the list are refused, and the 6 processor models, each for a reason that shows
+        the mistake.** Four more are accepted, and 11 controls.
+        **Those four are about order between threads, so these theorems don't catch them**: a plain load (`LDUR`) in the place of an atomic one
+        (`LDAR`), and a barrier that runs when a compare-exchange succeeds instead of when it fails. The others are a missing barrier
+        there and a plain store for `STLR`. For one thread they give the same values, and one thread is all that these theorems are about.
         The code has the right instructions. That they are needed is for M7.4 to prove, and until then a mistake there would get past the proof.
       - **AnTT's second checker**, which has no elaborator, then read those proofs again with two kernels: 42 theorems, and none of
         them rests on an axiom. GitHub's [run 51534220886](https://github.com/punnerud/rattle-mpe/actions/runs/51534220886) on
@@ -158,11 +159,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         accepted, 678 steps in 25 jobs and no faults. None of Quick's own steps was reused. The baseline's part took 219 steps from
         the baseline's run above, and the compiler and AnTT came from there too. GitHub shows it as failed, as it does each run of
         only some parts.
-      - **Wrong variants: 35 were refused on GitHub, without reuse, but only 22 of those refusals show that the variant is wrong.** 13 are at a
-        claim, 8 at the changed function's own promise and 1 at which instruction the word is. The other 13 show nothing: nine were refused
-        only because a lemma still spells the old text, and four because a name in the proof was gone. We found that on 24 December, after
-        the box was ticked, and have rewritten them. The latest check on GitHub, below, refused all 42 on the list at that time, and all count.
-        None was accepted, and the theorems don't rest on them. A control was accepted, as it should be.
+      - **Wrong variants: all 43 are refused, and each refusal shows that the variant is wrong.** A control is accepted, as it should be. GitHub ran them
+        without reuse in the check of 25 December, below. The first list, of 35, had 13 refusals that showed nothing, because a lemma still
+        spelled the old text or a name in the proof was gone. We found that after the box was ticked, and rewrote them.
       - **AnTT's second checker** read the terms of the M1's check again with two kernels: 32 theorems, 23 of Quick's and 9 that it
         shares with O3. None of them rests on an axiom.
         It read the terms of GitHub's run too, on an M3 Pro, with the same result: both kernels accept all 32, and no statement differs.
@@ -170,15 +169,26 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         fail for another reason than on record: three need more memory than macOS gives a program, and one, with over 2 GiB of code,
         wasn't compiled in 20 minutes. Two Macs at GitHub built the same compiler and library, byte for byte, as each other
         ([run 51550530888](https://github.com/punnerud/rattle-mpe/actions/runs/51550530888)).
-      - **Size and speed: programs are larger and much slower than with the released Quick.** Measured with the same compiler. zlib's `compress` has 760,896 bytes of code
-        against 204,576, and `decompress` 320,784 against 153,456. In two measurements `compress` took 8 and 11 times the cycles at level
-        1, and 11 and 18 times at level 6. `decompress` took 8 and 11 times, and three small programs 1.3 to 3.1 times. All were faster
-        than with the proved baseline, and the code is about half its size. Building takes the same time, within 2 %. The next release
-        waits until this is better.
-      - **Left to the baseline:** 35 functions of `compress`, which are four fifths of its difference in size and take nearly all of
-        its time, and 16 to 20 of about 660 functions in two compiler tests. Among them are those with an atomic addition, since later
-        code may read the flags that x86's addition sets, and `LDADDAL` sets none. The atomic forms that Quick writes are `LDAR`, `STLR`,
-        `SWPAL`, and `CASAL` with a barrier where it fails.
+      - **Size and speed: programs are somewhat larger and slower than with the released Quick, which isn't proved.** At `2e9e479d9` the code
+        is 1.31 to 1.33 times as large. zlib's `compress` takes 1.16 to 1.20 times the cycles, where it took 9 to 21 times before. Millions of
+        cycles on an Apple M1, the median of 15 rounds, with two proof jobs beside, so not on a quiet Mac
+        ([measured](../compiler/backend/arm64/quick/quick-times.measured.json)):
+
+        | Program | Proved Quick now | Proved Quick before | Released Quick | Now against the released one | Code, bytes | Code against the released one |
+        | --- | --- | --- | --- | --- | --- | --- |
+        | `compress`, level 1 | 80.1 | 629 | 69.4 | **1.16** | 267,104 | 1.31 |
+        | `compress`, level 6 | 237 | 3,262 | 199 | **1.19** | 267,104 | 1.31 |
+        | `compress`, level 9 | 386 | 6,779 | 321 | **1.20** | 267,104 | 1.31 |
+        | `atomics` | 1,769 | 1,769 | 1,767 | **1.00** | 182,416 | 1.31 |
+        | `decompress` | 39.8 | 311 | 35.8 | **1.11** | 204,128 | 1.33 |
+        | `numbers` | 574 | 1,061 | 546 | **1.05** | 219,664 | 1.32 |
+        | `trees` | 196 | 471 | 147 | **1.33** | 187,216 | 1.31 |
+
+        Calls have changed since: they are real ARM64 calls now, with `BL` and `RET`. With them, at `7fece4dce`, `trees` takes 1.10 times
+        the released Quick's cycles and level 9 of `compress` 1.21. This commit's own programs haven't been timed.
+      - **Left to the baseline:** nothing in `compress` and `decompress`. In the other three programs it's `Chars::count`, since the proved words for
+        counting bits don't leave the flags as x86 does, and Quick doesn't tell the encoder when no code reads them. In `numbers` it's also
+        `Float::show`, which makes an integer of a float.
 
       Not in this box:
       - 47 modules of 8 crates aren't read for ARM64, 11 of them among `flat`'s 1318. Each is
@@ -194,27 +204,25 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       branch, table entry and address reaches its place, and no flag that is read later is lost. This holds for native O3 (`object -O3` and
       `build -O3`) in a compiler built with `--proved-quick`. In `build.sh --o3` LLVM writes the code, and no proof here covers it.
       An instruction without proved words refuses its whole function, which then gets Quick's code, or the baseline's if Quick refuses it too.
-      - **How much gets O3's code.** The library and zlib have about 35,650 functions. O3 writes about 33,000 of them, Quick 539 and the
-        baseline 2,096. That says little of a finished program, as most of those functions aren't in it. zlib's `compress` has 658:
-        16 are the baseline's and 25 Quick's. But the 16 are the large ones that do the compressing. They are **57 % of its code**, and at
-        level 6 they take 98.6 % of its time (one profile, on an M3 Pro).
-      - **Size: programs are much larger than with the released Quick.** `compress` has 752,176 bytes of code, against 204,576 from the
-        released Quick, 760,896 from the proved one and 1,567,792 from the proved baseline.
-      - **Speed: in most programs O3's are still much slower than the released Quick's**, which isn't proved. In `numbers` they are slower than the
-        proved Quick's too. Millions of cycles on an Apple M1, the median of 15 rounds, with two or three other jobs
-        beside ([measured](../compiler/backend/arm64/performs/o3-times.measured.json)):
+      - **How much gets O3's code.** Of 599 to 654 functions in each of the programs below, one or two are Quick's and none the baseline's. Before, at
+        `5f1f21c37`, the baseline had 57 % of the code of `compress`, which took nearly all of its time.
+      - **Speed: O3's programs are now as fast as the released Quick's, or faster, in these five.** The released Quick isn't proved, and it
+        optimizes less. We have no released O3 for native ARM64 to compare with. Cycles on an Apple M1 as a multiple of the released Quick's, the median
+        of 40 rounds, with two proof jobs beside ([measured](../compiler/backend/arm64/performs/o3-times.measured.json)), at `2e9e479d9`. The programs
+        were built without the proof check (`--unproved`):
 
-        | Program | O3 | Proved Quick | Released Quick | O3 against the proved Quick | O3 against the released Quick |
+        | Program | O3 now | 95 % interval | O3 at `5f1f21c37` | Code, bytes | Code against the released Quick |
         | --- | --- | --- | --- | --- | --- |
-        | `numbers` | 2,642 | 1,069 | 545 | **2.47** | **4.8** |
-        | `compress`, level 6 | 2,861 | 3,275 | 202 | 0.87 | **14.2** |
-        | `decompress` | 251 | 312 | 37 | 0.80 | **6.8** |
-        | `trees` | 341 | 474 | 148 | 0.72 | **2.3** |
-        | `compress`, level 1 | 75.5 | 630 | 72.4 | 0.12 | 1.04 |
-        | `atomics` | 1,772 | 1,773 | 1,774 | 1.00 | 1.00 |
+        | `compress`, level 1 | **0.995** | 0.984-1.008 | 1.04 | 370,208 | 1.81 |
+        | `compress`, level 6 | **0.718** | 0.713-0.723 | 14.2 | 370,208 | 1.81 |
+        | `compress`, level 9 | **0.733** | 0.725-0.736 | 19 | 370,208 | 1.81 |
+        | `decompress` | **0.942** | 0.930-0.956 | 6.8 | 222,304 | 1.45 |
+        | `trees` | **0.881** | 0.876-0.883 | 2.3 | 201,296 | 1.41 |
+        | `numbers` | **0.989** | 0.987-0.990 | 4.8 | 234,752 | 1.41 |
+        | `atomics` | **1.000** | 0.998-1.002 | 1.00 | 197,744 | 1.42 |
 
-        `atomics` takes the same time with each, so it says little. The cause: one instruction without proved words sends the whole function,
-        with all that is inlined in it, to Quick or the baseline. In `numbers` that is all of `main`. The next release waits until this is better.
+        At level 1 and in `atomics` no difference can be seen. The numbers for `5f1f21c37` are from 15 rounds in an earlier run, and level 9's
+        is from another run, which file copying disturbed. Calls have changed since, as for Quick, and this commit's own programs haven't been timed.
       - **Checked from nothing on GitHub**, 24 December, commit `5f1f21c37`, which has the baseline, Quick and O3 together, for ARM64 and x86-64:
         [run 51574876837](https://github.com/punnerud/rattle-mpe/actions/runs/51574876837). All 2013 steps in 46 jobs were accepted,
         and none was reused. 637 of them are O3's: contracts, the theorem and typing of its 15 crates, and what the next two points say.
@@ -224,11 +232,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
         not a proof. The verdict names the crates that are accepted in part, and what is left out of them.
         O3's and Quick's steps were also compared with an earlier run that had a store: 713 have a counterpart there, and it had taken 704 of
         those from its store. The other 337 were accepted on GitHub all the same, and only the comparison lacks them.
-      - **Wrong variants: 239 were refused, but only 151 of those refusals show that the variant is wrong.** 63 are at the changed function's
-        postcondition, 70 at a claim about what the instruction does or needs, and 18 at which instruction the word is. The other 88 were
-        refused only because a lemma still spells the old word, which shows nothing. We found that after the box was ticked. They have been
-        rewritten since. On a Mac, partly with the proof store, each was then refused for a reason that shows the mistake, and GitHub hasn't run
-        them yet. No wrong variant that these theorems should catch was accepted, and the theorems don't rest on them. Two controls were accepted, as they should be.
+      - **Wrong variants: all 364 are refused, and each refusal shows that the variant is wrong.** Two controls are accepted, as they should be. GitHub ran
+        them without reuse in the check of 25 December, below. The first list, of 239, had 88 refusals that showed nothing, because a lemma
+        still spelled the old word. We found that after the box was ticked, and rewrote them. One more variant is accepted, a
+        compare-exchange without its barrier, since these theorems are about one thread.
       - **AnTT's second checker** read O3's theorems on GitHub too, with two kernels: 23 theorems, none of them on an axiom.
       - **Tests.** Of 921 of the original's tests with native O3, 900 pass and 21 fail. 19 of these fail with the baseline too. The other two,
         `ffi/reserve` and `ffi/chosen_reserve`, differ from the baseline: they recurse without end and have to run out of stack, and O3 makes
@@ -309,25 +316,25 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     It accepted the ARM64 theorems of 22 crates for the proved baseline and the x86-64 theorems of the 13 main crates, with the contracts they need and the `typing` step after each.
     It refused 17 wrong variants of the ARM64 baseline and six errors in the model of ARM64. It doesn't cover what the compiler itself writes for ARM64, nor the compiler that we ship.
     For ARM64, `assembler` (31 of 32 modules) and `x64_linking` (14 of 28) are accepted in part. `macho` had no theorem at that commit. The x86-64 theorems of the other crates weren't run.
-    **The latest check on GitHub**, 24 December, of commit c41dd63d3: every proof step is accepted, for the baseline, Quick and O3 on ARM64 and for x86-64.
-    It is put together: steps that [a run on commit 48c848af1](https://github.com/punnerud/rattle-mpe/actions/runs/51622051167) had proved from nothing were reused, and [the second run](https://github.com/punnerud/rattle-mpe/actions/runs/51649530042) checked the rest.
-    The code and the proofs here have changed since c41dd63d3, so this check isn't of this version. Its proofs are accepted on our own Macs, with stored results
-    ([x86-64](../compiler/backend/arm64/darwin/README.md)). GitHub has still to check this version.
-    A full run from nothing on one commit comes before the next release. **Neither run is green**, because of wrong variants, which have to be refused. No proof step was refused, and no wrong variant was accepted but those below.
-    - In the first run, five jobs with wrong variants failed because the variants were badly written: `arm64-wrong` 1, 2, 3 and 4, and `o3-wrong` 6. They were rewritten and passed in the second.
-    - In the second, `o3-wrong` 10 is red. Its variant "a store of a 16-bit constant writes 32" was refused, but our script read only the first error, and that one doesn't show the false claim. The second does. The script reads every error now, and counts this one.
+    **The latest check on GitHub** passed on 25 December, of commit bb0716205: [2644 steps in 58 jobs, no faults](https://github.com/punnerud/rattle-mpe/actions/runs/51703181648), for the baseline, Quick and O3 on
+    ARM64 and for x86-64. The code and the proofs here are that commit's. Only documents, measurements, the Python package's file list and a check in CI have changed since.
+    It is put together: 2121 proof steps are taken from [a run from nothing on commit a2658e493](https://github.com/punnerud/rattle-mpe/actions/runs/51665253872), which had proved them with the same input. All wrong
+    variants ran again. That earlier run isn't green, for one reason: two wrong variants used a name that doesn't exist, so their refusals showed nothing. They are corrected, and count now.
+    A full run from nothing that is green on one commit comes before the next release.
 
-    | Wrong variants, second run | Refused, and the script counts it | Refused, not counted | Accepted, since the theorems say nothing of order |
+    | Wrong variants | Refused, for a reason that shows the mistake | Refused for another reason | Accepted, since the theorems say nothing of order |
     | --- | --- | --- | --- |
-    | Baseline | 43 | 0 | 4 |
+    | Baseline | 61 | 0 | 4 |
     | Model of the processor | 6 | 0 | 0 |
-    | O3 | 356 | 1 | 1 |
-    | Quick | 42 | 0 | 0 |
+    | O3 | 364 | 0 | 1 |
+    | Quick | 43 | 0 | 0 |
 
-    Three of the baseline's 43 show only that a premise is used.
-    **What it doesn't show:** two things are accepted that a proof of memory order would refuse: a compare-exchange without its barrier, and a plain load in the place of `LDAR`.
+    It ran on Linux, so it says nothing of the compiler that we ship for the Mac.
+    **What it doesn't show:** five variants are accepted that a proof of memory order would refuse: a missing or misplaced barrier at a compare-exchange, and plain loads and stores in the place of `LDAR` and `STLR`.
     These theorems are about one thread. The order between threads is M7.4 and isn't done.
     The original's `lemmas_test` fails on the port. No proof is wrong because of it, but some definitions under `lemmas/`, which that test lets a reader of the specs skip, are part of what our theorems say.
+    **A known fault in `rattle-prove`, also in the release of 23 December:** after the proof it compiles the source files again. If one was changed while the proof ran, the
+    program isn't the one that was proved. Don't edit the files while it runs. The repair is written, and comes with a later check.
     AnTT's record of its Miri run is out of date: the unsafe code of the proved kernel got macOS's `mmap` numbers after it was made. Miri has to run again, and it stands in for `mmap`, so it won't check those numbers for Linux or for macOS.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](../tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
