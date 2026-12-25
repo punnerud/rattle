@@ -55,25 +55,36 @@ def extract(obj, linked=None):
         return candidates[0]
 
     st, publish = body("atomic::publish", 0, 3)
-    ld, observe = body("atomic::observe", 0, 7)
-    w, writer = body("atomic::main::closure-3::FnOnce::call_once", 24, 5, (4, st))
-    r, reader = body("std::thread::join_task", 120, 14, (1, ld))
+    ld, observe = body("atomic::observe", 0, 5)
+    w, writer = body("atomic::main::closure-3::FnOnce::call_once", 20, 5, (4, st))
+    r, reader = body("std::thread::join_task", 108, 11, (1, ld))
     # Extend the same slices back to their respective function entries.
-    wp, writer_full = body("atomic::main::closure-3::FnOnce::call_once", 0, 11, (10, st))
-    rp, reader_full = body("std::thread::join_task", 0, 44, (31, ld))
-    if wp + 24 != w or rp + 120 != r:
+    wp, writer_full = body("atomic::main::closure-3::FnOnce::call_once", 0, 10, (9, st))
+    rp, reader_full = body("std::thread::join_task", 0, 38, (28, ld))
+    if wp + 20 != w or rp + 108 != r:
         raise ValueError("inconsistent entry")
-    first, second = writer_full[:6], reader_full[:30]
-    start = rp + 80 + 4 * (second[20] % (1 << 26))
+    first, second = writer_full[:5], reader_full[:27]
+    start = rp + 76 + 4 * (second[19] % (1 << 26))
     if (start, "std::thread::try_start") not in entries:
         raise ValueError("unexpected thread entry point")
-    main, caller = body("atomic::main", 0x238, 19, (18, rp))
+
+    # The short frame branch must reach the function's own B to _overflow.
+    overflow, = (a for a, name in entries if name == "_overflow")
+
+    def below(pc, word):
+        disp = word >> 5 & 0x7ffff
+        jump, = struct.unpack_from("<I", code, pc + 4 * disp)
+        if jump >> 26 != 5 or pc + 4 * disp + 4 * ((jump & 0x3ffffff ^ 0x2000000) - 0x2000000) != overflow:
+            raise ValueError("review the stack limit branch")
+        return disp
+
+    main, caller = body("atomic::main", 0x1d0, 17, (16, rp))
     thunk_pc, thunk = body("atomic::main::closure-3::FnOnce::call_once.thunk", 0, 3)
-    _, prologue = body("std::thread::try_start", 0, 18, at=start)
-    _, copy = body("std::thread::try_start", 0xfc, 11, at=start)
+    _, prologue = body("std::thread::try_start", 0, 17, at=start)
+    _, copy = body("std::thread::try_start", 0xe4, 11, at=start)
     spawn, = (a for a, name in entries if name == "_spawn")
-    s1, first_path = body("std::thread::try_start", 0x130, 17, at=start)
-    s2, retry_path = body("std::thread::try_start", 0x180, 17, at=start)
+    s1, first_path = body("std::thread::try_start", 0x118, 16, at=start)
+    s2, retry_path = body("std::thread::try_start", 0x164, 16, at=start)
     _, keep = body("_spawn", 0x24, 2)
     request_pc, request = body("_spawn", 0xe0, 8)
     callback, entry = body("_spawn", 0x18c, 10)
@@ -86,7 +97,7 @@ def extract(obj, linked=None):
         raise ValueError("expected unique BR26 relocation to _pthread_create")
     branch, = struct.unpack_from("<I", code, call)
     _, add = body("atomic::add", 0, 3)
-    _, attempt = body("atomic::attempt", 0, 7)
+    _, attempt = body("atomic::attempt", 0, 6)
     verified = dispatch(raw, start, thunk_pc, body, linked)
     return (keep, request, entry, invoke), verified + f"""
 pub runtime : Bootstrap {request_pc+20} {callback} {keep} {request} {entry} {invoke}
@@ -104,19 +115,19 @@ writer_call = (refl, omega, refl)
 pub reader_call : Calls {r+4} {reader[1]} {ld}
 reader_call = (refl, omega, refl)
 
-pub entries : Entry {first[3]} {second[3]} {second[20]} {second[28]} {first} {second}
+pub entries : Entry {below(wp + 8, first[2])} {below(rp + 8, second[2])} {second[19]} {second[25]} {first} {second}
 entries = (refl, refl)
 
-pub start_call : Calls {rp+80} {second[20]} {start}
+pub start_call : Calls {rp+76} {second[19]} {start}
 start_call = (refl, omega, refl)
 
-pub main_call : Calls {main+72} {caller[18]} {rp}
+pub main_call : Calls {main+64} {caller[16]} {rp}
 main_call = (refl, omega, refl)
 
-pub captured : Capture {caller[18]} {caller} {thunk} × ({thunk_pc+8} + 8 ≡ {wp})
+pub captured : Capture {caller[16]} {caller} {thunk} × ({thunk_pc+8} + 8 ≡ {wp})
 captured = ((refl, refl), refl)
 
-pub started : Start {prologue[3]} {prologue} {copy}
+pub started : Start {below(start + 8, prologue[2])} {prologue} {copy}
 started = (refl, refl)
 
 pub direct : Spawn {first_path[3]} {first_path} × Calls {s1+12} {first_path[3]} {spawn}
@@ -259,10 +270,10 @@ def main():
             ("setup_steps image 9 mid", "setup_steps image 9 cpu", "join_tasks"),
             ("imm quick.payload_literal ≡ 42", "imm quick.payload_literal ≡ 41", "decode"),
             ("base quick.get_data ≡ 8", "base quick.get_data ≡ 0", "decode"),
-            ("0x54000081 % 32 ≡ 1", "0x54000081 % 32 ≡ 0", "branches"),
+            ("0x54000061 % 32 ≡ 1", "0x54000061 % 32 ≡ 0", "branches"),
             ("reads g quick 5 ≡ 42", "reads g quick 5 ≡ 43", "delivery"),
             ("cond (writes word arg old) 2 1", "cond (writes word arg old) 2 2", "cas_read_only"),
-            ("(next_pc miss ≡ 0)", "(next_pc miss ≡ 32)", "loop"),
+            ("(next_pc miss ≡ 0)", "(next_pc miss ≡ 28)", "loop"),
             ("sample (retry n regs link) link 0", "setreg (retry n regs link) 20 0", "retained"),
             ("g.slot (6 + i) < g.slot 4", "g.slot 4 < g.slot (6 + i)", "earlier"),
             ("0xAA0603F4 20 ≡ 42", "0xAA0603F4 20 ≡ 43", "completed"),
@@ -275,33 +286,47 @@ def main():
             ("(capture 1 ≡ reader 2)", "(capture 1 ≡ reader 3)", "callback_job"),
             ("copy_slots 16 0 work final_area", "copy_slots 8 0 work final_area", "worker_arguments"),
             ("actual (12 / 4)", "actual (8 / 4)", "resolve_method"),
-            ("chunk second second s d 40 8", "chunk second second s d 40 4", "long_path"),
+            ("chunk first first s d 16 32", "chunk first first s d 16 31", "long_path"),
             ("chunk m m s d 0 8) s d 8 8", "chunk m m s d 0 8) s d 8 7", "short_path"),
-            ("plan 48 1 2", "plan 48 1 1", "copy_sizes"),
-            ("bt 380 0x54000103 ≡ 412", "bt 380 0x54000103 ≡ 408", "copy_control"),
+            ("chunk first first s d 0 32", "chunk first first s d 0 31", "task_path"),
+            ("plan 48 1 16", "plan 48 1 8", "copy_sizes"),
+            ("bt 340 0x540001A8 ≡ 392", "bt 340 0x540001A8 ≡ 388", "copy_control"),
             ("n ≤ (d + 2 ^ 64 - s)", "n + 1 ≤ (d + 2 ^ 64 - s)", "forward_copy"),
-            ("repeat_chunk (4 * (n / 128)) 32", "repeat_chunk (3 * (n / 128)) 32", "coverage"),
+            ("(d + 32 ≤ s)", "(d + 33 ≤ s)", "far_apart"),
+            ("n ≤ i + 32", "n ≤ i + 33", "unread"),
+            ("SafeFront s d n", "(d ≤ s) ⊎ (s + n ≤ d + 1)", "step_up"),
+            ("p ≤ q + w", "p ≤ q + w + 1", "last_move"),
+            ("(d + (q + 8)) ≡ pair_at m s d q", "(d + (q + 7)) ≡ pair_at m s d q", "words_snapshot"),
             ("s ≤ d → pos + w ≤ n", "d ≤ s → pos + w ≤ n", "prepend_move"),
             ("(s ≤ d) × (d < s + n)", "(s < d) × (d < s + n)", "safe_back"),
             ("cond (leb 8 n) 8", "cond (leb 8 n) 4", "edge_limits"),
             ("chunk m (chunk m m s d 0 w)", "chunk (chunk m m s d 0 w) (chunk m m s d 0 w)", "edges_ok"),
             ("back_offset 0xAD3C7C1E ≡ 128", "back_offset 0xAD3C7C1E ≡ 96", "reverse_pairs"),
-            ("bt 188 0x54000723 ≡ 416", "bt 188 0x54000723 ≡ 420", "reverse_branches"),
+            ("bt 188 0x540007C3 ≡ 436", "bt 188 0x540007C3 ≡ 440", "reverse_branches"),
             ("remaining - (pos + size)", "remaining - pos", "backward_address"),
-            ("128 * count + r", "127 * count + r", "drain_bulk"),
-            ("(n - w) r b tail", "(n - w - 1) r b tail", "drain_loop"),
-            ("(pc + 96) 8", "(pc + 92) 8", "pipeline"),
+            ("r ≡ 128 * count + left", "r ≡ 127 * count + left", "bulk_up"),
+            ("Rear image (pc + 60) s d n m left → Rear", "Rear image (pc + 56) s d n m left → Rear", "bulk_down"),
             ("(pc + 36) s d n cpu.ram", "(pc + 32) s d n cpu.ram", "exit_loop"),
-            ("chunk cpu.ram cpu.ram s d (n - w) w)", "chunk cpu.ram cpu.ram s d (n - w + 1) w)", "scalar_reverse"),
+            ("chunk cpu.ram cpu.ram s d (n - 32) 32)", "chunk cpu.ram cpu.ram s d (n - 31) 32)", "pair_reverse"),
+            ("chunk cpu.ram cpu.ram s d (n - 32) 32)", "chunk cpu.ram cpu.ram s d (n - 31) 32)", "last_trace"),
+            ("(out.ram ≡ pair_at (pair_at cpu.ram s d 0) s d (n - 16))",
+             "(out.ram ≡ pair_at (pair_at cpu.ram s d 0) s d (n - 15))", "words_trace"),
+            ("two_steps cpu.ram s d p (p + 8))", "two_steps cpu.ram s d p (p + 7))", "half_forward"),
+            ("two_steps cpu.ram s d (r - 8) (r - 16))", "two_steps cpu.ram s d (r - 16) (r - 8))", "half_reverse"),
+            ("0 s d r cpu.ram", "0 s d (r + 1) cpu.ram", "again_reverse"),
+            ("392 (pc + 12)) s d n", "392 (pc + 8)) s d n", "close_pc"),
+            ("(walk ops cpu).x 6 ≡ cpu.x 6", "(walk ops cpu).x 3 ≡ cpu.x 3", "walk_gap"),
             ("four_moves cpu.ram s d p (p + 32) (p + 64) (p + 96))", "four_moves cpu.ram s d p (p + 32) (p + 64) (p + 95))", "bulk_forward"),
             ("four_moves cpu.ram s d (n - 32) (n - 64) (n - 96) (n - 128))", "four_moves cpu.ram s d (n - 32) (n - 64) (n - 96) (n - 127))", "bulk_reverse"),
             ("(out.pc ≡ cpu.x 30)", "(out.pc ≡ cpu.x 29)", "return_edge"),
             ("(s + n) (d + n) n cpu.ram", "(s + n) d n cpu.ram", "ends_trace"),
-            ("cond (forward_guard s d n) 196 416)", "cond (forward_guard s d n) 416 196)", "guard_trace"),
+            ("cond (forward_guard s d n) 196 436)", "cond (forward_guard s d n) 436 196)", "guard_trace"),
             ("Loaded image pc ops → cpu.pc ≡ pc", "Loaded image pc ops → cpu.pc ≡ pc + 4", "fetch_block"),
-            ("Chain image b (pc + 36) s d total r tail", "Chain image b (pc + 40) s d total r tail", "loop_chain"),
-            ("Chain image b (pc + 60) s d total r tail", "Chain image b (pc + 56) s d total r tail", "bulk_chain"),
-            ("Begin image 0 s d n", "Begin image 4 s d n", "full_trace"),
+            ("Fore image (pc + 36) s d n m x left → Fore", "Fore image (pc + 40) s d n m x left → Fore", "loop_up"),
+            ("Rear image (pc + 36) s d n m left → Rear", "Rear image (pc + 40) s d n m left → Rear", "loop_down"),
+            ("n < 32 →", "n < 34 →", "words_up"),
+            ("(Far s d n → Fore", "(Far s (d + 1) n → Fore", "close_up"),
+            ("Finish image (start_cpu cpu 0 s d n) cpu.ram", "Finish image (start_cpu cpu 4 s d n) cpu.ram", "full_trace"),
             ("x = setreg cpu.x 30 (cpu.pc + 4)", "x = setreg cpu.x 30 (cpu.pc + 8)", "bl_entry"),
             ("branch_to (origin + target)", "branch_to target", "step_place"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
@@ -309,13 +334,14 @@ def main():
         if args.obj:
             pc = re.search(r"writer_call : Calls (\d+)", source)[1]
             mutations.extend([
-                (str(0x54000723), str(0x54000722), "retained_program"),
+                (str(0x540007C3), str(0x540007C2), "retained_program"),
                 (str(0xAD3C7C1E), str(0xAD3D7C1E), "retained_program"),
                 ("out.pc ≡ cpu.x 30", "out.pc ≡ cpu.x 29", "fetched_move"),
                 (f"writer_call : Calls {pc}", f"writer_call : Calls {int(pc)+4}", "writer_call"),
-                (str(0x54000081), str(0x54000080), "emitted"),
+                (str(0x54000061), str(0x54000060), "emitted"),
                 (str(0xC8DFFD06), str(0xF9400106), "emitted"),
                 (str(0xAA0203F4), str(0xAA0303F4), "entries"),
+                (str(0x5400078B), str(0x5400078A), "entries"),
                 (str(0xF90003E3), str(0xF90007E3), "entries"),
                 (str(0xF9001BF4) + ", " + str(0xF90003E0),
                  str(0xF90017F4) + ", " + str(0xF90003E0), "started"),
@@ -325,18 +351,26 @@ def main():
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
             for name, old, new in [
-                ("lr_loop_false_8", str(0x91002000), str(0x9100201e)),
+                ("lr_loop_false", str(0x91008000), str(0x9100801e)),
                 ("op_entry", str(0x54000562), str(0x54000563)),
                 ("op_guard", str(0xEB0100C6), str(0xEB0000C6)),
                 ("op_edge_4", str(0xB81FC003), str(0xB81FE003)),
                 ("op_bulk_false", str(0xAD427C3E), str(0xAD417C3E)),
-                ("op_loop_true_8", str(0xD1002021), str(0x91002021)),
-                ("op_loop_false_1", str(0x17FFFFF8), str(0x17FFFFF7)),
+                ("op_half_true", str(0xD1004021), str(0x91004021)),
+                ("op_close_long", str(0xB10080DF), str(0xB1007CDF)),
+                ("op_close_short", str(0x540001A8), str(0x540001A2)),
+                ("op_last", str(0xAD3F7C1E), str(0xAD3E7C1E)),
+                ("op_words", str(0xF85F0026), str(0xF85F8026)),
+                ("op_again_true", str(0x17FFFF6D), str(0x17FFFF6E)),
+                ("op_loop_false", str(0x17FFFFF8), str(0x17FFFFF7)),
                 ("copy_reverse", str(0xAD3F7C1E), str(0xAD3E7C1E)),
                 ("copy_bulk", str(0xD1020042), str(0xD1010042)),
                 ("copy_edges", str(0x785FE023), str(0x785FF023)),
                 ("copy_loops", str(0xAD007C1E), str(0xAD00781E)),
-                ("copy_entry", str(0x54000723), str(0x54000722)),
+                ("copy_last", str(0xAD7F7C3E), str(0xAD7E7C3E)),
+                ("copy_words", str(0xF81F0006), str(0xF81F8006)),
+                ("copy_close", str(0x17FFFF94), str(0x17FFFF93)),
+                ("copy_entry", str(0x540007C3), str(0x540007C2)),
                 ("copy_small", str(0xF81F8003), str(0xF81FC003)),
                 ("runner_method", "9, 7, 17, 12", "9, 7, 17, 8"),
                 ("dispatch_call", str(0xF85D80C6), str(0xF85E00C6)),
@@ -467,8 +501,8 @@ def main():
             "join_tasks": ["JobTask"],
             "bl_entry": ["bl_step"], "step_place": ["shifted"],
             "retained_program": ["copy_image_words"],
-            "coverage": ["schedule"], "edge_limits": ["edge_width"], "edges_ok": ["edges"],
-            "long_path": ["job_copy"], "short_path": ["small_copy"],
+            "far_apart": ["Far"], "edge_limits": ["edge_width"], "edges_ok": ["edges"],
+            "long_path": ["job_copy"], "task_path": ["task_copy"], "short_path": ["small_copy"],
             "cas_read_only": ["rmw"], "retained": ["retry"],
             "preserved": ["resume"], "handoff": ["job", "packed"],
             "worker_arguments": ["copied"], "resolve_method": ["select_method"],

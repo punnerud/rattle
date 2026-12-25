@@ -10,9 +10,9 @@ python3 -B check.py /path/to/quick.o
 
 The second form also checks the unstripped object produced by
 `python3 -B ../M5-quick/compare-std.py "$RATTLE_BIN" --atomic`.
-The object must contain the eight-word `atomic::add` leaf from
+The object must contain the seven-word `atomic::add` leaf from
 [atomic.rt](../M5-quick/atomic.rt). The checker extracts its bytes and
-requires AnTT to accept all eight words before running them. It does not
+requires AnTT to accept all seven words before running them. It does not
 link the supplied object. The leaf is position independent and uses X0
 for the counter address and return value. The native test copies only that
 leaf into a new executable built by Clang.
