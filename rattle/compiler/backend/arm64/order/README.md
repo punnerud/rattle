@@ -104,7 +104,8 @@ no gate. Nothing uses any of this beside a process yet. And it takes that only a
 **A program that starts threads.** [`Spawned.antt`](lemmas/Spawned.antt) has the theorem (`threads_in_turns`), and
 [`Handed.antt`](lemmas/Handed.antt) a run that meets all that it takes: the first thread stores a word with STR and starts a thread, and the
 new thread's LDR gives that word (`child_reads`). What it takes of the code with the gates is that it has no races, where a start comes
-before all that the new thread does.
+before all that the new thread does. With the store after the call that doesn't hold: the code with the gates of that program has a
+race between the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
