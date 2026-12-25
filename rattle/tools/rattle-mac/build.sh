@@ -17,8 +17,7 @@
 #   7. mac-link   cc -arch arm64 linked.o shim.o threads.o C-objects librattle_foreign.a, then codesign -v.
 #                 With --self-link, P5.1's writer instead of cc (see README: what it cannot carry).
 # With --prove, the proof driver (tools/prove/rattle-prove) proves the Rattle crates and compiles them itself, from
-# the sources that its verdict holds for, std with the feature it was proved with (std/linux-calls: Linux's calls,
-# through the runtime's shim). Step 2 is skipped. Without Rust or C, OUT is the executable that the driver links;
+# the sources that its verdict holds for, the Mac's std among them. Step 2 is skipped. Without Rust or C, OUT is the executable that the driver links;
 # with them, steps 3 to 7 link the driver's objects (and its C half) with theirs.
 #
 # Options:
@@ -265,8 +264,7 @@ fi
 # --- 0. --prove: the driver proves the Rattle crates, and OUT is built from what it proved --------------------
 # The driver gets the Rattle crates only, as `NAME=FOLDER,DEPENDENCY...` with the library's left out; Rust and C
 # crates are never proved. It compiles every Rattle crate itself (`object --baseline`), from the sources that the
-# verdict holds for, and std with the --feature it was proved with. selfbuild's store is not used under --prove:
-# its std is the unproved one, which calls libSystem directly.
+# verdict holds for. selfbuild's store is not used under --prove.
 rust_importers=$(for r in $(q 'print(" ".join(r["root"] for r in p["rattle"] if not r["library"]))'); do
   grep -rlqs 'extern "Rust"' "$(dirname "$r")" && echo "$r"; done)
 proved_objects=
@@ -376,9 +374,6 @@ if [ $prove = 1 ]; then
     exit 0
   fi
   [ -s "$proved_objects" ] || fail_prove "the driver listed no objects ($proved_objects)"
-  std_note=
-  awk -F '\t' '$1 == "crate" && $2 == "std" { found = 1 } END { exit !found }' "$proved_objects" &&
-    std_note=" (std with --feature std/linux-calls: its system calls go through the runtime's shim)"
   if [ $foreign = 0 ]; then
     [ -x "$proved" ] || fail_prove "the driver wrote no executable $proved"
     if [ "$validate" = 1 ]; then
@@ -409,14 +404,14 @@ with open(sys.argv[1]) as report, open(sys.argv[2], "rb") as image, open(sys.arg
     else
       cp "$proved" "$out" && codesign -v "$out" 2> "$work/codesign.log" || { cat "$work/codesign.log" >&2; die "codesign -v rejects $out"; }
     fi
-    say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for$std_note;" \
+    say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for;" \
       "its objects: $proved_objects"
     say "built $out in $(since "$t_all") s"
     [ $check = 1 ] || exit 0
     check_with_rustc
     exit 0
   fi
-  say "proved: the driver compiled the Rattle crates$std_note and stopped before the link;" \
+  say "proved: the driver compiled the Rattle crates and stopped before the link;" \
     "steps 3 to 7 link its objects ($proved_objects) with the Rust and C ones"
 fi
 # proved_dir NAME: the driver's folder of a crate (NAME.rto, NAME.interface, NAME.rtc)

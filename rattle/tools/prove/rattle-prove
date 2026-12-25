@@ -64,9 +64,8 @@ options:
 For x86_64-linux, the verdict writes the executable: it compiles the MIR that it proved. For aarch64-macos,
 the verdict checks the same and writes that MIR to FILE.mir; the executable is then compiled from the same
 sources by the baseline arm64 generator (`object --baseline`, `link`), which is tested but not proved, and
-linked with the runtime's C half (clang, and cc unless rattle's link takes --executable). There std is proved
-and compiled with --feature std/linux-calls: it makes Linux's system calls, which the runtime's shim
-(compiler/backend/runtime/darwin/shim.c) carries out with libSystem.
+linked with the runtime's C half (clang, and cc unless rattle's link takes --executable). There std is library/std
+with library/std/macos in front of it (tools/rattle-mac/lay_std.py), which names macOS's calls, as the program does.
 
 A crate's folder may have a BUILD.bazel with a rattle_library or rattle_binary rule, whose attributes
 needs_type_depth, sliced, unproved, axioms, const_eval and large are used as Bazel uses them.
@@ -391,9 +390,17 @@ read_attributes() {
 order=''        # every crate, dependencies first
 library_order=''
 
+# laid_std: the folder of a Mac's std, which is library/std with std/macos in front of it (tools/rattle-mac/lay_std.py).
+# It is in the cache, at a place that the source's path names, so that the next run of this source finds its keys.
+laid_std() {
+  local to
+  to=$cache/mac-std/$(echo "${key_source:-$source_dir}" | sha256_stdin | cut -c 1-16)
+  python3 -B "$source_dir/tools/rattle-mac/lay_std.py" "$to" "$source_dir/library" && echo "$to/std"
+}
+
 # add_library NAME: the standard library's crate, after its own dependencies
 add_library() {
-  local name=$1 dep deps=''
+  local name=$1 dep deps='' folder
   contains "$name" "$order" && return 0
   [ "$(get "$name" adding)" != 1 ] || die "the library's crate $name depends on itself"
   put "$name" adding 1
@@ -408,8 +415,10 @@ add_library() {
   for dep in $deps; do add_library "$dep"; done
   put "$name" deps "$deps"
   put "$name" library 1
-  put "$name" folder "$source_dir/library/$name"
-  put "$name" root "$source_dir/library/$name/src/lib.rt"
+  folder=$source_dir/library/$name
+  [ "$name" != std ] || [ ! -d "$folder/macos" ] || [ "$target" != aarch64-macos ] || folder=$(laid_std) || die "can't lay the Mac's std"
+  put "$name" folder "$folder"
+  put "$name" root "$folder/src/lib.rt"
   order="$order $name"
   library_order="$library_order $name"
 }
@@ -549,20 +558,11 @@ crate_key() {
   } | sha256_stdin
 }
 
-# feature_words CRATE: its --feature words. On aarch64-macos a proved std makes Linux's system calls, through the
-# runtime's shim, as before P5.2: std's contracts are about those, and its libSystem layer has none
-# (library/std/src/sys.rs). The object step gets the same words, so the executable is what was proved.
-feature_words() {
-  if [ "$1" = std ] && [ "$(get std library)" = 1 ] && [ "$target" = aarch64-macos ]; then
-    printf -- '--feature\nstd/linux-calls\n'
-  fi
-}
-
 # prove CRATE: its interface, contracts, theorem and typing, into its folder, unless they are there already.
 prove() {
   local name=$1 dir=@DIR@ key it depth threads_here root untracked_words=() interfaces=() codegen=()
   local deps below specs proofs selection limits_proved typing_contracts own_contracts direct='' sliced
-  local interface_words contracts_words theorem_words typing_words features
+  local interface_words contracts_words theorem_words typing_words
   root=$(get "$name" root) deps=$(get "$name" deps) below=$(get "$name" below)
 
   if [ "$(get "$name" library)" = 1 ] || [ $untracked = 1 ]; then untracked_words=(--untracked); fi
@@ -586,16 +586,15 @@ prove() {
   proof_codegen=()
   [ "$(get "$name" const_eval)" = 1 ] && proof_codegen=(${codegen[@]+"${codegen[@]}"})
 
-  words features "$(feature_words "$name")"
   words libraries "$(libraries_for "$name" interface)"
-  interface_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} ${features[@]+"${features[@]}"} --threads "$threads"
+  interface_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} --threads "$threads"
     --output "$dir/$name.interface" "${target_words[@]}" ${limit_words[@]+"${limit_words[@]}"} ${interfaces[@]+"${interfaces[@]}"}
     ${codegen[@]+"${codegen[@]}"} --codegen-output "$dir/$name.rtc" "$root")
 
   words libraries "$(libraries_for "$name" contracts)"
   words specs "$(spec_words "$(get "$name" folder)")
 $(get "$name" specs)"
-  contracts_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} ${features[@]+"${features[@]}"} --output "$dir/$name.contracts"
+  contracts_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} --output "$dir/$name.contracts"
     --threads "$threads" "${logic_common[@]}" ${limits_proved[@]+"${limits_proved[@]}"} ${interfaces[@]+"${interfaces[@]}"}
     ${proof_codegen[@]+"${proof_codegen[@]}"} ${own_contracts[@]+"${own_contracts[@]}"} ${specs[@]+"${specs[@]}"}
     ${untracked_words[@]+"${untracked_words[@]}"} "$root")
@@ -609,7 +608,7 @@ $(get "$name" proofs)"
   # proofs.bzl: outside the library, a large crate's theorem has 4 threads, since each takes memory.
   threads_here=$threads
   [ "$(get "$name" large)" = 1 ] && [ "$(get "$name" library)" = 0 ] && [ "$threads" -gt 4 ] && threads_here=4
-  theorem_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} ${features[@]+"${features[@]}"} --output "$dir/$name.theorem"
+  theorem_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} --output "$dir/$name.theorem"
     --threads "$threads_here" "${logic_common[@]}" ${limits_proved[@]+"${limits_proved[@]}"} ${interfaces[@]+"${interfaces[@]}"}
     ${proof_codegen[@]+"${proof_codegen[@]}"} ${own_contracts[@]+"${own_contracts[@]}"} --contracts "$dir/$name.contracts"
     ${selection[@]+"${selection[@]}"} ${proofs[@]+"${proofs[@]}"} ${untracked_words[@]+"${untracked_words[@]}"} "$root")
@@ -708,9 +707,8 @@ object() {
     interfaces+=(--interface "$(get "$it" dir)/$it.interface" --codegen-interface "$(get "$it" dir)/$it.rtc")
   done
   words libraries "$(libraries_for "$name" object)"
-  words features "$(feature_words "$name")"
   rm -f "$dir/$name.rto" "$dir/$name.object.done" "$dir/$name.object.words"
-  step_words=(--baseline --crate-name "$name" ${libraries[@]+"${libraries[@]}"} ${features[@]+"${features[@]}"} --threads "$threads"
+  step_words=(--baseline --crate-name "$name" ${libraries[@]+"${libraries[@]}"} --threads "$threads"
     --output "$dir/$name.rto" "${target_words[@]}" ${limit_words[@]+"${limit_words[@]}"} ${interfaces[@]+"${interfaces[@]}"} "$(get "$name" root)")
   run "$name" object "${step_words[@]}"
   # The words, one per line: what was compiled, with which --feature, can be read and run again.
