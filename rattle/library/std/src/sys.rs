@@ -19,6 +19,9 @@
 //! C call adds nothing to the log that they speak of. So `darwin`'s libSystem functions have no contracts,
 //! and only an unproved build calls them. The runtime's C shim makes a proved build's system calls.
 
+mod linux_errors;
+pub(crate) use linux_errors::*;
+
 #[cfg(any(target_os = "linux", feature = "linux-calls"))]
 mod linux;
 #[cfg(any(target_os = "linux", feature = "linux-calls"))]
