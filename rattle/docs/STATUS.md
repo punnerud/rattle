@@ -351,8 +351,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     - Wrong variants, sorted by what their refusals show. Order between threads: 183 refused, of which 50 break the code or what a word means, 98
       show only that the proof uses a premise, and 35 show nothing. AnTT alone refused them, with stored results, on copies of the files. The
       wrong variants of the theorem about a process are the 45 above.
-    - [ ] Thread starts, and system calls other than these. The theorem takes one point of the run where all threads exist already, so it says nothing
-      yet of a program that starts a thread later. It follows each thread only up to its next call of libSystem.
+    - [ ] **Thread starts.** [`order`](../compiler/backend/arm64/order/README.md#threads-that-a-program-starts) has it for the words that
+      run: a run with an end that Arm's rules allow, in which threads are started as it goes, is one in turns, if the code with a gate for
+      each new thread has no race (`threads_in_turns` in [`Spawned.antt`](../compiler/backend/arm64/order/lemmas/Spawned.antt)). A small
+      run meets all that it takes ([`Handed.antt`](../compiler/backend/arm64/order/lemmas/Handed.antt)), and with its store after the call
+      there is a race ([`Late.antt`](../compiler/backend/arm64/order/lemmas/Late.antt)). Accepted with stored results only, so far.
+      Still open: `NoRaces` from a safe source, and the words of the call that starts a thread. The theorem from a safe source still takes
+      one point of the run where all threads exist already. Runs without an end and threads that C code makes aren't covered.
+    - [ ] System calls other than these. The theorem follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](../tools/arm64-port/M7-fetch-add/) and
