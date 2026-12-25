@@ -70,7 +70,9 @@ See "What changes for a program" below. Further:
 ## What differs from upstream's std on a Mac
 
 A Mac's std is `library/std` with `library/std/macos` in front of it (`tools/rattle-mac/lay_std.py`); Linux builds take
-`library/std` as it is. The files under `library/std/macos/src` come from roscopeco/rattle (see NOTICE). This list is what
+`library/std` as it is. The files under `library/std/macos/src` come from roscopeco/rattle (see NOTICE). Their
+contracts had not been proved while they name macOS's calls, as far as we know: a proof needs what `specs.named` and
+the layer give (below). This list is what
 a later merge of the two has to bring together. Where a line says "calls", the file makes macOS's calls (`os::macos`, or
 an intrinsic with macOS's name) where upstream makes Linux's, with contracts that speak of macOS's.
 `tools/rattle-mac/std_items.py` checks that the public items outside `std::os` are the same, but for those that
