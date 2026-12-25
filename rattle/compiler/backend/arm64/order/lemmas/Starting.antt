@@ -8,6 +8,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Code, History, SameBelow, begins, gave_below, gives_here, giving, memory_after, or_else, run, slot_here, slot_there, step
+from Rattle.arm64_order.specs.Lemmas.Weak use Laws
 from native.Decide use ℕ_discrete
 from std.Bool use Bool, cond, false, false≢true, true
 from std.Logic use inl, inr, ◌⊎◌
@@ -69,6 +70,9 @@ pub data Lag : Type 0 where
 abbrev is_waiting : Lag → Type 0
 is_waiting it = elim it [ | at_gate _ ↦ Unit | runs _ ↦ ⊥ ]
 
+abbrev gate_in : Lag → ℕ
+gate_in it = elim it [ | at_gate gate ↦ gate | runs _ ↦ 0 ]
+
 abbrev skipped_in : Lag → ℕ
 skipped_in it = elim it [ | at_gate _ ↦ 0 | runs skipped ↦ skipped ]
 
@@ -94,6 +98,25 @@ mod _ (gates : (thread : ℕ) → Option ℕ) where
             ≡ elim it [ | none ↦ runs 0 | some gate ↦ elim (opened gate other j) [ | none ↦ at_gate gate | some k ↦ runs (suc k) ] ]
       go none = refl
       go (some gate) = rw (opened_same gate one other j same) refl
+
+  -- A thread that waits, waits at its own gate.
+  pub lag_waits : (t j : ℕ) (h : History) (gate : ℕ) → lag t j h ≡ at_gate gate → gates t ≡ some gate
+  unfolding lag
+  lag_waits t j h gate is = go (gates t) refl
+    where
+      go : (it : Option ℕ) → gates t ≡ it → gates t ≡ some gate
+      go none has =
+          let zero_is : lag t j h ≡ runs 0 = rw has refl in
+          absurd (subst is_waiting (sym is ∙ zero_is) tt)
+      go (some other) has = found (opened other h j) refl
+        where
+          found : (o : Option ℕ) → opened other h j ≡ o → gates t ≡ some gate
+          found none before =
+              let still : lag t j h ≡ at_gate other = rw (has, before) refl in
+              has ∙ ap some (ap gate_in (sym still ∙ is))
+          found (some k) before =
+              let after : lag t j h ≡ runs (suc k) = rw (has, before) refl in
+              absurd (subst is_waiting (sym is ∙ after) tt)
 
   pub lag_low : (t j : ℕ) (h : History) (skipped : ℕ) → lag t j h ≡ runs skipped → skipped ≤ j
   unfolding lag
@@ -567,3 +590,66 @@ mod _ (opens : (thread slot : ℕ) → History → Option ℕ) (code : Code)
               not_stored u (s.slot u) (after.gave u) in
             memory_after (awaiting gates opening) first_memory u s gate
               ∙ ap (λ put. or_else put (s.memory gate)) none_there ∙ kept (s.memory gate) ∙ before
+
+-- ## Its bytes are below a limit that has the code's and the gates
+
+mod _ (gates : (thread : ℕ) → Option ℕ) (opens : (thread slot : ℕ) → History → Option ℕ) (code : Code)
+    (same_opens : (t j : ℕ) (one other : History) → SameBelow one other j → opens t j one ≡ opens t j other)
+    (below limit : ℕ) (laws : Laws code below) (under : below ≤ limit)
+    (gate_low : (t gate : ℕ) → gates t ≡ some gate → gate < limit)
+    (opens_low : (t j gate : ℕ) (h : History) → opens t j h ≡ some gate → gate < limit) where
+  abbrev the_code : Code
+  the_code = awaiting gates (opening opens code same_opens)
+
+  at_the_gate : (t j a : ℕ) (h : History) (gate : ℕ) → lag gates t j h ≡ at_gate gate → is_gate gate a ≡ true → a < limit
+  at_the_gate t j a h gate is hit =
+      let same : gate ≡ a = is_gate_means gate a hit in
+      let low : gate < limit = gate_low t gate (lag_waits gates t j h gate is) in
+      omega only (same, low)
+
+  opened_there : (t j a gate : ℕ) (h : History) → opens t j h ≡ some gate → is_gate gate a ≡ true → a < limit
+  opened_there t j a gate h says hit =
+      let same : gate ≡ a = is_gate_means gate a hit in
+      let low : gate < limit = opens_low t j gate h says in
+      omega only (same, low)
+
+  covers_low_of : (t j a : ℕ) (h : History) → covers gates (opening opens code same_opens) t j h a ≡ true → a < limit
+  unfolding opening
+  covers_low_of t j a h = go (lag gates t j h) refl
+    where
+      go : (it : Lag) → lag gates t j h ≡ it
+          → elim it [ | at_gate gate ↦ is_gate gate a | runs k ↦ open_covers opens code same_opens t (j - k) (behind k h) a ] ≡ true
+          → a < limit
+      go (at_gate gate) is hit = at_the_gate t j a h gate is hit
+      go (runs k) _ covered = by_opening (opens t (j - k) (behind k h)) refl covered
+        where
+          by_opening : (o : Option ℕ) → opens t (j - k) (behind k h) ≡ o
+              → either opens code same_opens o (λ gate. is_gate gate a) (code.covers t (j - k) (behind k h) a) ≡ true → a < limit
+          by_opening none _ it =
+              let low : a < below = laws.covers_low t (j - k) a (behind k h) it in
+              omega only (low, under)
+          by_opening (some gate) says hit = opened_there t (j - k) a gate (behind k h) says hit
+
+  pub awaiting_laws : Laws the_code limit
+  unfolding awaiting opening
+  awaiting_laws = record {
+    reads_low = λ t j a h it. covers_low_of t j a h (the_code.reads_covered t j a h it);
+    covers_low = λ t j a h it. covers_low_of t j a h it;
+    writes_low = λ t j a n h it. covers_low_of t j a h (the_code.writes_covered t j a n h it);
+    loads_only = λ t j a h it. only_nothing t j a h it;
+  }
+    where
+      only_nothing : (t j a : ℕ) (h : History) → only_loads gates (opening opens code same_opens) t j h ≡ true
+          → writes gates (opening opens code same_opens) t j h a ≡ none
+      only_nothing t j a h = go (lag gates t j h)
+        where
+          go : (it : Lag) → elim it [ | at_gate _ ↦ true | runs k ↦ open_only opens code same_opens t (j - k) (behind k h) ] ≡ true
+              → elim it [ | at_gate _ ↦ none | runs k ↦ open_writes opens code same_opens t (j - k) (behind k h) a ] ≡ none
+          go (at_gate _) = λ _. refl
+          go (runs k) = by_opening (opens t (j - k) (behind k h))
+            where
+              by_opening : (o : Option ℕ)
+                  → either opens code same_opens o (λ _. false) (code.only_loads t (j - k) (behind k h)) ≡ true
+                  → either opens code same_opens o (λ gate. one_at opens code same_opens gate a) (code.writes t (j - k) (behind k h) a) ≡ none
+              by_opening none it = laws.loads_only t (j - k) a (behind k h) it
+              by_opening (some _) wrong = absurd (false≢true wrong)
