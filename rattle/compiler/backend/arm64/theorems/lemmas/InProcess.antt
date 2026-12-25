@@ -2377,19 +2377,51 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub stands : (t : ThreadId) → Stands (now.tasks t) t (s.slot t) (s.gave t) (owed t) ⊎ NeverComes t
     pub tabled : IsTabled host s.memory owed now
 
+  -- A thread of the code that no call has started yet: it has had no turn. Only a program with a `to_create` word has one.
+  abbrev pub Waits : State → (t : ThreadId) → Type 0
+  Waits s t = (s.slot t ≡ 0) × ((a : ℕ) × (word_at a ≡ to_create))
+
+  -- The same, where threads may be still to start.
+  pub record IsAt (s : State) (now : The) : Type 0 where
+    pub owed : ThreadId → Owed
+    pub from_origin : Goes host origin now
+    pub landed : IsLanded host now
+    pub ram : (a : ℕ) → (now.memory.ram a ≡ s.memory a) ⊎ (IsGone host now a ⊎ (2 ^ 65 ≤ a))
+    pub bytes : (a : ℕ) → now.memory.ram a < 256
+    pub stands : (t : ThreadId) → Stands (now.tasks t) t (s.slot t) (s.gave t) (owed t) ⊎ (NeverComes t ⊎ Waits s t)
+    pub tabled : IsTabled host s.memory owed now
+
+  at_of : {s : State} {now : The} → IsSame s now → IsAt s now
+  at_of same = record {
+    owed = same.owed; from_origin = same.from_origin; landed = same.landed; ram = same.ram; bytes = same.bytes; tabled = same.tabled;
+    stands = λ t. elim (same.stands t) [ | inl stands_there ↦ inl stands_there | inr never ↦ inr (inl never) ];
+  }
+
+  -- Where no word starts a thread, none waits to be started.
+  same_of : {s : State} {now : The} → IsAt s now → IsSame s now
+  same_of there = record {
+    owed = there.owed; from_origin = there.from_origin; landed = there.landed; ram = there.ram; bytes = there.bytes; tabled = there.tabled;
+    stands = λ t. elim (there.stands t) [
+      | inl stands_there ↦ inl stands_there
+      | inr (inl never) ↦ inr never
+      | inr (inr (_, (a, is))) ↦ absurd (calls.no_starts a (inl is))
+    ];
+  }
+
   -- A thread has come into the step that has its next access, and the others are where they were.
-  record Arrived (s : State) (now : The) (same : IsSame s now) (t : ThreadId) : Type 0 where
+  record Arrived (s : State) (now : The) (same : IsAt s now) (t : ThreadId) : Type 0 where
     pub next : The
-    pub same_then : IsSame s next
+    pub same_then : IsAt s next
     pub is_within : IsWithin (next.tasks t) t (s.slot t) (s.gave t) (same_then.owed t)
     pub there : (u : ThreadId) → ¬ (u ≡ t) → next.tasks u ≡ now.tasks u
     pub owed_there : (u : ThreadId) → ¬ (u ≡ t) → same_then.owed u ≡ same.owed u
 
-  come : {s : State} {now : The} (t : ThreadId) (same : IsSame s now) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+  come : {s : State} {now : The} (t : ThreadId) (same : IsAt s now) → (Waits s t → ⊥) → turns_code.can t (s.slot t) (s.gave t) ≡ true
       → ((n : ℕ) → n ≤ parts.number t (s.slot t) → Fits (at t n (s.gave t)))
       → Arrived s now same t
-  come {s} {now} t same can answers_fit = elim (same.stands t) [
-    | inr never ↦ absurd (never (s.slot t) (s.gave t) can)
+  come {s} {now} t same started can answers_fit = elim (same.stands t) [
+    | inr (inl never) ↦ absurd (never (s.slot t) (s.gave t) can)
+    | inr (inr waiting) ↦ absurd (started waiting)
     | inl stands_there ↦
         let came = come_inside now same.from_origin same.landed same.bytes same.tabled t (s.slot t) (s.gave t) can answers_fit stands_there in
         record {
@@ -2427,7 +2459,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       gives_too a = gives_here turns_code ram_first t s a ∙ given_is a
 
       -- What the turns give a word is what the process has: neither gives a byte that is gone.
-      given_there : {now : The} → IsSame s now → turns_code.can t (s.slot t) (s.gave t) ≡ true
+      given_there : {now : The} → IsAt s now → turns_code.can t (s.slot t) (s.gave t) ≡ true
           → IsInside (now.tasks t) t (s.slot t) (s.gave t)
           → (a : ℕ) → (step turns_code ram_first t s).gave t (s.slot t) a ≡ cond (turns_code.reads t (s.slot t) (s.gave t) a) (now.memory.ram a) 0
       given_there {now} same can it a = gives_too a ∙ go (turns_code.reads t (s.slot t) (s.gave t) a) refl
@@ -2445,11 +2477,11 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       gave_there : (u : ThreadId) → ¬ (u ≡ t) → (step turns_code ram_first t s).gave u ≡ s.gave u
       gave_there u differs = put_other s.gave t (and_next turns_code ram_first t s) u differs
 
-    turn : {s : State} {now : The} (t : ThreadId) → IsSame s now → turns_code.can t (s.slot t) (s.gave t) ≡ true
+    turn : {s : State} {now : The} (t : ThreadId) → IsAt s now → (Waits s t → ⊥) → turns_code.can t (s.slot t) (s.gave t) ≡ true
         → ((n : ℕ) → n ≤ parts.number t (s.slot t) → Fits (at t n (s.gave t)))
-        → (next : The) × IsSame (step turns_code ram_first t s) next
-    turn {s} {now} t same can answers_fit =
-        let came = come t same can answers_fit in
+        → (next : The) × IsAt (step turns_code ram_first t s) next
+    turn {s} {now} t same started can answers_fit =
+        let came = come t same started can answers_fit in
         let there = came.same_then in
         let acted = by_within came in
         let is_memory : (λ a. or_else (turns_code.writes t (s.slot t) (after_it.gave t) a) (s.memory a)) ≡ after_it.memory =
@@ -2484,7 +2516,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         by_within : (came : Arrived s now same t) → Acted s.memory came.same_then.owed came.next t (s.slot t) (after_it.gave t)
         by_within came = go came.is_within
           where
-            there : IsSame s came.next
+            there : IsAt s came.next
             there = came.same_then
 
             go : IsWithin (came.next.tasks t) t (s.slot t) (s.gave t) (there.owed t) → Acted s.memory there.owed came.next t (s.slot t) (after_it.gave t)
@@ -2503,7 +2535,12 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       same_run _ at_first = (origin, at_origin)
       same_run _ (then {turns = turns} {thread = t} allowed can) =
           let (now, same) = same_run turns allowed in
-          turn t same can (λ n. answers_fit turns allowed t n can)
+          let there = at_of same in
+          let (next, after_it) = turn t there (no_wait there) can (λ n. answers_fit turns allowed t n can) in
+          (next, same_of after_it)
+        where
+          no_wait : {s : State} {now : The} → IsAt s now → Waits s t → ⊥
+          no_wait _ (_, (a, is)) = calls.no_starts a (inl is)
 
       -- ### The barriers
 
@@ -2512,7 +2549,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       pub keeps_barriers : KeepsBarriers turns_code ram_first
       keeps_barriers turns allowed t can =
           let (now, same) = same_run turns allowed in
-          let came = come t same can (λ n. answers_fit turns allowed t n can) in
+          let came = come t (at_of same) not_waiting can (λ n. answers_fit turns allowed t n can) in
           go came.next came.same_then came.is_within
         where
           s : State
@@ -2533,7 +2570,10 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           at_rest n (marks_free it) = no_exchange n to_give (gives_word it) refl
           at_rest n (stores_zeros it _) = no_exchange n to_clear (clears_word it) refl
 
-          go : (next : The) (there : IsSame s next) → IsWithin (next.tasks t) t (s.slot t) (s.gave t) (there.owed t)
+          not_waiting : Waits s t → ⊥
+          not_waiting (_, (a, is)) = calls.no_starts a (inl is)
+
+          go : (next : The) (there : IsAt s next) → IsWithin (next.tasks t) t (s.slot t) (s.gave t) (there.owed t)
               → turns_code.is_fenced t (s.slot t) (s.gave t) ≡ true
           go next there (inside it _) = at_step it.n it.from it.to (word_is_fenced next there.from_origin there.landed t it.is_at it.is_here)
           go _ _ (calling it _) = at_step it.n it.from it.to (no_exchange it.n to_spoil it.is_call refl)
@@ -2545,7 +2585,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       -- through (`MayMix`): two `SeqCst` updates, and a compare-exchange as the only one that may write. The rest follows from `IsSafe source`.
       -- Our order counts both as races, and the axioms of our processor say nothing of accesses of different sizes.
       mod _ (never_mixes : ¬ MayMix source) where
-        word_writes : {s : State} {now : The} → IsSame s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+        word_writes : {s : State} {now : The} → IsAt s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
             → IsInside (now.tasks t) t (s.slot t) (s.gave t) → (a v : ℕ) → next_writes turns_code ram_first t s a ≡ some v
             → IsGone host now a → ⊥
         word_writes {s} {now} same t can it a v writes_it =
@@ -2553,7 +2593,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               (gave_below turns_code ram_first t s t (s.slot t) omega) (given_there s t same can it) a v
               (sym (writes_here turns_code ram_first t s a) ∙ writes_it)
 
-        clash : {s : State} {now : The} → IsSame s now → (one two : ThreadId) → ¬ (one ≡ two)
+        clash : {s : State} {now : The} → IsAt s now → (one two : ThreadId) → ¬ (one ≡ two)
             → turns_code.can one (s.slot one) (s.gave one) ≡ true
             → turns_code.can two (s.slot two) (s.gave two) ≡ true
             → IsInside (now.tasks one) one (s.slot one) (s.gave one)
@@ -2715,7 +2755,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                     put_1 still
 
         -- A word touches no byte that is gone, and none of the table.
-        word_touches : {s : State} {now : The} → IsSame s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
+        word_touches : {s : State} {now : The} → IsAt s now → (t : ThreadId) → turns_code.can t (s.slot t) (s.gave t) ≡ true
             → IsInside (now.tasks t) t (s.slot t) (s.gave t) → (a : ℕ) → NextTouches turns_code ram_first t s a
             → (IsGone host now a → ⊥) × (a < 2 ^ 47)
         word_touches {s} {now} same t can it a (inl reads_it) =
@@ -2733,7 +2773,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
             sym (turns_code.same_covers t (s.slot t) a ((step turns_code ram_first t s).gave t) (s.gave t) (gave_below turns_code ram_first t s t (s.slot t) omega))
             ∙ turns_code.writes_covered t (s.slot t) a v ((step turns_code ram_first t s).gave t) (sym (writes_here turns_code ram_first t s a) ∙ writes_it)
 
-        word_and_system : {s : State} {now : The} → IsSame s now → (one two : ThreadId) → turns_code.can one (s.slot one) (s.gave one) ≡ true
+        word_and_system : {s : State} {now : The} → IsAt s now → (one two : ThreadId) → turns_code.can one (s.slot one) (s.gave one) ≡ true
             → IsInside (now.tasks one) one (s.slot one) (s.gave one) → (a : ℕ) → NextTouches turns_code ram_first one s a
             → (owed : Owed) → ((b : ℕ) → owed.pages b ≡ true → IsGone host now b)
             → SystemTouches (now.tasks two) owed two (s.slot two) (s.gave two) a → ⊥
@@ -2742,7 +2782,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         word_and_system same one two can it a touches_it _ _ (in_the_table high _ _) = omega only (high, (word_touches same one can it a touches_it).1)
 
         -- What two calls touch: a page is given back by one alone, is owed to one alone, and the table's accesses are atomic and have the same bytes.
-        two_systems : {s : State} {now : The} → (same : IsSame s now) → (one two : ThreadId) → ¬ (one ≡ two) → (a : ℕ)
+        two_systems : {s : State} {now : The} → (same : IsAt s now) → (one two : ThreadId) → ¬ (one ≡ two) → (a : ℕ)
             → SystemTouches (now.tasks one) (same.owed one) one (s.slot one) (s.gave one) a
             → SystemTouches (now.tasks two) (same.owed two) two (s.slot two) (s.gave two) a
             → Loose turns_code ram_first s one (s.slot one) two (s.slot two)
@@ -2767,7 +2807,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         system_touches t j h _ (calling it _) a here = inr (call_touches t j h it a here)
         system_touches t j h can (resting it) a here = inr (rest_touches t j h can it a here)
 
-        clash_too : {s : State} {now : The} → (same : IsSame s now) → (one two : ThreadId) → ¬ (one ≡ two)
+        clash_too : {s : State} {now : The} → (same : IsAt s now) → (one two : ThreadId) → ¬ (one ≡ two)
             → turns_code.can one (s.slot one) (s.gave one) ≡ true
             → turns_code.can two (s.slot two) (s.gave two) ≡ true
             → IsWithin (now.tasks one) one (s.slot one) (s.gave one) (same.owed one)
@@ -2791,9 +2831,11 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         pub no_races : NoRaces turns_code ram_first
         no_races turns allowed race =
             let (now, same) = same_run turns allowed in
-            let first_in = come race.one same race.one_can (λ n. answers_fit turns allowed race.one n race.one_can) in
-            let second_in = come race.other first_in.same_then race.other_can (λ n. answers_fit turns allowed race.other n race.other_can) in
             let s = run turns_code ram_first turns in
+            let not_waiting : (t : ThreadId) → Waits s t → ⊥ = λ _ (_, (a, is)). calls.no_starts a (inl is) in
+            let first_in = come race.one (at_of same) (not_waiting race.one) race.one_can (λ n. answers_fit turns allowed race.one n race.one_can) in
+            let second_in =
+              come race.other first_in.same_then (not_waiting race.other) race.other_can (λ n. answers_fit turns allowed race.other n race.other_can) in
             clash_too second_in.same_then race.one race.other race.differ race.one_can race.other_can
               (subst⁻¹ (λ task. IsWithin task race.one (s.slot race.one) (s.gave race.one) (second_in.same_then.owed race.one))
                 (second_in.there race.one race.differ)
