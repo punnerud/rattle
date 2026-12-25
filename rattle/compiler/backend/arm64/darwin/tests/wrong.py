@@ -217,8 +217,8 @@ wrong |= {
         "comes_back"),
     # Nothing here is about the note that `_call_c` clears: `IsBack` leaves that place out.
     "a C function that is given the second word for the first": (CW, "(0, load 8 (v 10) ram),", "(0, load 8 (v 10 + 8) ram),", "calls_c"),
-    "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
-        ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
+    "the block with another address": (CE, ("code_start getpid_at getpid_at 0", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at λ _. 0)"),
+        ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 46 + 2 ^ 45 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
     "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at 0", "(λ _ there. arrives there)"),
         ("code_start getpid_at (getpid_at + 4) 0", "(λ _ there. arrives (record { at = omega only there.at; has_sp = there.has_sp; has = there.has; has_ram = there.has_ram }))"), "gets_its_number"),
     "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "gets_its_number"),
@@ -288,7 +288,7 @@ wrong |= {
     "a byte more than 64 KiB below the first SP": (AP, "    → below ≤ 65536\n", "    → below ≤ 65537\n", "main_stack_is_apart"),
     "a run whose mmap gives the child's stack": (AW, "given = 2 ^ 32", "given = child_sp", "runs_apart"),
     # One kernel for all that is taken of macOS.
-    "a thread that begins at an odd SP": (TX, "sp = 2 ^ 41 + 2 ^ 21; x", "sp = 2 ^ 41 + 2 ^ 21 + 8; x", "starts_one"),
+    "a thread that begins at an odd SP": (TX, "sp = 2 ^ 46 + 2 ^ 45 + 2 ^ 21; x", "sp = 2 ^ 46 + 2 ^ 45 + 2 ^ 21 + 8; x", "starts_one"),
     "a wake that is a wait": (TX, "at_function wake_symbol 0x1000001", "at_function wait_symbol 0x1000001", "wakes_one_there"),
     # The build of a linked program that spawns.
     "a build with two words for the thread": (HO, "cond spawns 3 0", "cond spawns 2 0", "has_spawn"),
