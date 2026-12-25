@@ -5,7 +5,7 @@
 
 use Arm64.Execute
 use Arm64.RicherRuns
-from Arm64.Decode use Instr, branch_if, branch_nonzero, decode, decode_more, madd, movk, movz, richer, subs, sum
+from Arm64.Decode use Instr, add_stack, branch_if, branch_nonzero, decode, decode_more, madd, movk, movz, richer, subs, sum
 from Arm64.Execute use execute, holds, invert, total, with_flags
 from Arm64.Richer use decode_richer, sum_constant_at
 from Arm64.State use Registers, reg
@@ -18,7 +18,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Entering use
 use Rattle.arm64_darwin.specs.Lemmas.Library
 from Rattle.arm64_darwin.specs.Lemmas.Library use either_way, is_zero_or
 from Rattle.arm64_darwin.specs.Lemmas.Kickoff use running
-from Rattle.arm64_darwin.specs.Lemmas.Launching use moved
+from Rattle.arm64_darwin.specs.Lemmas.Launching use a_page_at_least, keeps_a_page, moved, page_words
 from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear, near_calls
 from Rattle.arm64_darwin.specs.Lemmas.Raising use near_moves, raises, sized_keeps, yields_keeps
 from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
@@ -785,3 +785,75 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
                               goes following end bytes limit status pages_now
                                 (least ∙ still_so.0 ∙ most ∙ kept.0 ∙ more ∙ pages) shown_then
                                 outside there
+
+  -- ## The end of `keeps_a_page`
+  --
+  -- Both sizes are at least a page, and the 128 bytes are given back.
+  pub gives_back :
+      (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
+      {base sp0 main other x19 x20 x21 x22 : ℕ} {ram : ℕ → ℕ}
+      {readable writable : (address : ℕ) → Bool}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
+      → HasWords host.image base page_words
+      → Within host now.mapped (plain readable writable)
+      → (base % 4 ≡ 0) × (base + 4096 < 2 ^ 47) × (128 ≤ sp0) × (sp0 < 2 ^ 47)
+      → moves_sp (base + 28) (sp0 - 128) sp0 ≡ true
+      → Knows base (sp0 - 128)
+          [ (24, main), (25, other), (19, x19), (20, x20), (21, x21), (22, x22) ] ram
+          (cpu_in host now registers)
+      → ((next : Process (processor_of (starting_chip moves_sp quiet) abi)) (after : Cpu Registers)
+          → next.mapped ≡ now.mapped → view host next ≡ after.bytes
+          → Knows (base + 32) sp0
+              [ (25, a_page_at_least other), (24, a_page_at_least main), (9, 16384),
+                (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram after
+          → Early host Arrived next after.registers)
+      → Early host Arrived now registers
+  unfolding decode decode_more decode_richer
+  gives_back Arrived {base} {sp0} {main} {other} {x19} {x20} {x21} {x22} {ram} {readable}
+        {writable} {now} {registers} words within (is_aligned, is_low, room, stack_low) moved_back
+        knows goes =
+      let low : ℕ = sp0 - 128 in
+      running quiet moves_sp abi host Arrived {readable = readable} {writable = writable}
+        {Then = Knows (base + 28) low
+          [ (25, a_page_at_least other), (24, a_page_at_least main), (9, 16384),
+            (19, x19), (20, x20), (21, x21), (22, x22) ]
+          ram}
+        {now = now} {cpu = cpu_in host now registers} within refl
+        (keeps_a_page {image = host.image} {readable = readable} {writable = writable}
+          (Knows (base + 28) low
+            [ (25, a_page_at_least other), (24, a_page_at_least main), (9, 16384),
+              (19, x19), (20, x20), (21, x21), (22, x22) ]
+            ram)
+          base low is_aligned is_low words (record {
+            at = knows.at ∙ omega;
+            has_sp = knows.has_sp;
+            has = knows.has;
+            has_ram = knows.has_ram;
+          }) λ _ there. arrives there)
+        λ last there next pages seen.
+          let up : Instr = add_stack 31 31 128 in
+          let raised : Cpu Registers = cpu_of (execute up (machine_of last)) in
+          let raised_sp : raised.registers.sp ≡ sp0 =
+            rw there.has_sp (omega only (room, stack_low)) in
+          raises quiet moves_sp abi host Arrived {readable = readable} {writable = writable}
+            {now = next} {cpu = last}
+            (subst (λ (mapped : ℕ → Bool). Within host mapped (plain readable writable))
+              (sym pages) within)
+            seen up
+            (record {
+              word = 0x910203FF;
+              is_aligned = rw there.at (omega only is_aligned);
+              has_word = rw there.at (word_at omega (word_of words 7 omega));
+              means = refl;
+              runs = refl;
+            }, tt, tt)
+            (subst⁻¹ (λ (to : ℕ). moves_sp last.registers.pc last.registers.sp to ≡ true) raised_sp
+              (rw (there.at, there.has_sp) moved_back))
+            λ following more shown.
+              goes following raised (more ∙ pages) shown (record {
+                at = rw there.at (omega only is_low);
+                has_sp = raised_sp;
+                has = there.has;
+                has_ram = there.has_ram;
+              })
