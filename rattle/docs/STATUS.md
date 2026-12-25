@@ -208,8 +208,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       - **How much gets O3's code.** Of 599 to 654 functions in each of the programs below, one or two are Quick's and none the baseline's. Before, at
         `5f1f21c37`, the baseline had 57 % of the code of `compress`, which took nearly all of its time. **Larger code has more left over.** The
         compiler itself, built at `53b6d1b05` with `-O3`, has 53,909 functions. O3 left 2,721 of them to Quick and 982 to the baseline. Measured by
-        their size in a Quick object of the same build, those found in it are 7.1 % and 3.0 % of the code. In `resolve` and its 25 crates, 743 of 865
-        refused attempts at an instruction were `BLSR` with a flag read later, and 122 a shift of memory with ZF read later; both have words since.
+        their size in a Quick object of the same build, those found in it are 7.1 % and 3.0 % of the code. In `resolve` and its 25 crates that build
+        said 580 times that a function was left over. With words for `BLSR` and `BLSI` and for a shift of memory where flags are read, at
+        `64ac71da4`, it says so 86 times. What is left is mostly instructions that have no words at all, vector operations, `MOVSX` and `CDQ` first.
       - **Speed: O3's programs are now as fast as the released Quick's, or faster, in these five.** The released Quick isn't proved, and it
         optimizes less. We have no released O3 for native ARM64 to compare with. Cycles on an Apple M1 as a multiple of the released Quick's, the median
         of 40 rounds, with two proof jobs beside ([measured](../compiler/backend/arm64/performs/o3-times.measured.json)), at `2e9e479d9`. The programs
