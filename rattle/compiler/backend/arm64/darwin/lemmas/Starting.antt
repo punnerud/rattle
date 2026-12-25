@@ -44,7 +44,7 @@ from RattleFunction.Processor use Image
 from RattleLanguage.Bytes use Range
 from RattleFunction.Processor use plain
 from RattleLanguage.Options use is_some
-from RattleThreads.Kernel use Service, starts_thread
+from RattleThreads.Kernel use Kernel, Service, starts_thread
 from Rattle.arm64_theorems.specs.Lemmas.Others use OnlyReturns, may_wait, may_wake, may_yield
 from RattleThreads.Machine use Host, Label, Process
 from RattleThreads.Mixing use MayMix
@@ -184,6 +184,41 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
         where
           asks_at : quiet.asks_map ≡ address_of mapping_place
           asks_at = ap (λ (quiet : Quiet). quiet.asks_map) darwin.is_quiet
+
+-- ## `StartsAsAsked` is what macOS says of threads, said of the run
+--
+-- A kernel as `HasThreads` and `IsDarwin` say answers the calls, and `start k` is what it gave the thread that it numbered `k`:
+-- at each call that the turns come to and that answers 0, some registers at `pthread_create`, with the program's arguments, have the
+-- kernel start a thread with the registers `start (answer s 71)`. Then the threads begin as they were asked to.
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (image : Image) (quiet : Quiet) (abi : Abi (darwin_chip quiet))
+    (kernel : Kernel (processor_of (darwin_chip quiet) abi)) (darwin : IsDarwin abi kernel image address_of may_call)
+    (threads : HasThreads abi kernel address_of may_call) (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts)
+    (ram : (address : ℕ) → ℕ) where
+  abbrev pub TheKernelGave : Type 0
+  TheKernelGave =
+      (turns : List ℕ) → Allowed (code (arm64 word_at) start parts) ram turns → (t n : ℕ)
+      → (code (arm64 word_at) start parts).can t ((run (code (arm64 word_at) start parts) ram turns).slot t)
+          ((run (code (arm64 word_at) start parts) ram turns).gave t) ≡ true
+      → n ≤ parts.number t ((run (code (arm64 word_at) start parts) ram turns).slot t)
+      → let s = state (arm64 word_at) start parts t n ((run (code (arm64 word_at) start parts) ram turns).gave t) in
+        word_at s.pc ≡ to_create → answer s 0 % 2 ^ 32 ≡ 0
+        → (asker : Registers) × (asker.pc ≡ address_of create_symbol) × PassesArguments s asker × kernel.Forks asker (start (answer s 71))
+
+  pub starts_as_the_kernel_gave : TheKernelGave → StartsAsAsked quiet may_call word_at start parts ram
+  starts_as_the_kernel_gave gave turns allowed t n can low is_create zero =
+      let (asker, at, passes, forks) = gave turns allowed t n can low is_create zero in
+      let s = state (arm64 word_at) start parts t n ((run (code (arm64 word_at) start parts) ram turns).gave t) in
+      let child = start (answer s 71) in
+      let of_asker : Begins asker child = threads.begins asker child at forks in
+      record {
+        begins = record {
+          at_routine = of_asker.at_routine ∙ ap (λ x. x % 2 ^ 64) (passes.passes 2 omega);
+          has_argument = of_asker.has_argument ∙ ap (λ x. x % 2 ^ 64) (passes.passes 3 omega);
+          is_aligned = of_asker.is_aligned;
+        };
+        has_room = threads.new_stack_has_room asker child forks;
+        may_call_there = darwin.new_stack_has_room asker child forks;
+      }
 
 -- **The theorem of `Safe.antt` for a program that starts threads, on macOS.** Of the words as they lie, in the turns in which no thread
 -- runs before it's started. Besides what `Loosest.never_race_on_macos` asks, it asks that the run's threads begin as they were asked to
