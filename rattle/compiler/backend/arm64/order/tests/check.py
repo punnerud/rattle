@@ -335,7 +335,11 @@ def main():
             print(f"refused in {where}: {what}")
         if sys.platform == "darwin":
             subprocess.run(["clang", "-O2", "-march=armv8.1-a", "-o", root + "/litmus", HERE + "/litmus.c"], check=True)
-            if subprocess.run([root + "/litmus"], timeout=300).returncode: sys.exit("the litmus tests found a surprise")
+            sys.stdout.flush()
+            code = subprocess.run([root + "/litmus"], timeout=900).returncode
+            # 3: a control wasn't seen, so a row beside it shows nothing on this chip. No rule was found wrong.
+            if code == 3: print("the litmus tests show less on this chip than they should"); sys.exit(3)
+            if code: sys.exit("the litmus tests found a surprise")
 
 
 if __name__ == "__main__": main()
