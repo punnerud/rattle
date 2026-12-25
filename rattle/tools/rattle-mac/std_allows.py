@@ -12,7 +12,16 @@ never made. So this holds each allowed name two ways:
 
 The paths are found by name and not by type: a call `x.m()` goes to each method `m` of the types that the caller's file
 names. So the second check can take a path that the program can't take; it can't see that a call is never made on the
-path that is there. It fails on an allowed name with no path, but for those of `std_allows.txt`, each with its reason."""
+path that is there. `std_allows.txt` has every allowed name with no path that the search finds, as `ENTRY NAME kind reason`:
+
+  hand      the function makes the call, in a way that the search can't see, which the reason says: it was read.
+  drop      `close`, where Linux's allows it and the search finds no path on Linux either. Not read one by one.
+  dispatch  a call of reading, writing or seeking, likewise: a trait's method, or one of a type that isn't named.
+  other     anything else, likewise.
+
+Only the first are checked against the source; the rest are only compared with Linux's list. An allowed name too many
+gives a function a wider permission than it needs, and std's theorem doesn't see it. It fails on a name with no path
+that isn't listed, and on a line that no longer holds. `--write` writes the lines but the reasons of `hand` again."""
 import collections
 import os
 import re
@@ -139,6 +148,14 @@ def reached(key, callees, rows):
     return found
 
 
+def kind_of(name):
+    if name == "close":
+        return "drop"
+    if name in ("read", "readv", "write", "writev", "lseek", "fstat", "sendto", "sendmsg", "recvfrom", "recvmsg"):
+        return "dispatch"
+    return "other"
+
+
 def paths_of(src, allowed):
     """For each entry: the calls that have a path from it in the source in `src`."""
     found = functions(src)
@@ -166,9 +183,10 @@ def main():
     with open(os.path.join(HERE, "std_allows.txt")) as f:
         for line in f:
             if line.strip() and not line.startswith("#"):
-                entry, name, _ = line.split(maxsplit=2)
-                listed[entry, name] = False
-    wrong, seen, inherited, more = [], 0, 0, 0
+                entry, name, kind, *reason = line.rstrip().split(maxsplit=3)
+                listed[entry, name] = [kind, reason[0] if reason else "", False]
+    wrong, seen, inherited, more, unsearched = [], 0, 0, 0, []
+    write = "--write" in sys.argv
     for entry, names in sorted(mac.items()):
         of_linux = linux.get(entry, set())
         # What Linux's allows there and the search finds no path for either: the search's own limit, or upstream's.
@@ -180,15 +198,27 @@ def main():
                 seen += 1
             elif not new and name in unfound:
                 inherited += 1
-            elif (entry, name) in listed:
-                listed[entry, name] = True
+                unsearched.append((entry, name, kind_of(name)))
+                line = listed.get((entry, name))
+                if line and line[0] == kind_of(name):
+                    line[2] = True
+                elif not write:
+                    wrong.append(f"not listed as {kind_of(name)}: {entry} {name}")
+            elif listed.get((entry, name), [""])[0] == "hand":
+                listed[entry, name][2] = True
             else:
                 wrong.append(f"no path in the source: {entry} is allowed {name}" + (" (not in Linux's)" if new else ""))
-    wrong += [f"listed, but has a path or isn't allowed: {e} {n}" for (e, n), used in listed.items() if not used]
+    if write:
+        with open(os.path.join(HERE, "std_allows.txt")) as f:
+            kept = [line for line in f.read().splitlines() if line.startswith("#") or line.split()[2:3] == ["hand"]]
+        with open(os.path.join(HERE, "std_allows.txt"), "w") as f:
+            f.write("".join(line + "\n" for line in kept + [" ".join(it) for it in unsearched]))
+    else:
+        wrong += [f"listed, but no longer so: {e} {n}" for (e, n), line in listed.items() if not line[2]]
     for line in wrong:
         print(line)
     print(f"{sum(len(n) for n in mac.values())} allowed names: {seen} with a path on the Mac, {inherited} with none as "
-          f"Linux's has none, {len(listed)} listed, {len(wrong)} wrong; {more} stand for no call that Linux's allows")
+          f"Linux's has none, {sum(line[0] == 'hand' for line in listed.values())} read by hand, {len(wrong)} wrong; {more} stand for no call that Linux's allows")
     sys.exit(1 if wrong else 0)
 
 

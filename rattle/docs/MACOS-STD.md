@@ -132,6 +132,17 @@ shim's conversion logic independently of what a given kernel returns.
     tools/arm64-port/P5.3/examples/*/test.sh EXE                  # the four end-to-end programs
     python3 tools/arm64-port/P5.3/tests/darwin/check.py library/std/src   # constants against the SDK
 
+## What changes for a program
+
+- `std::os::linux` isn't there; `std::os::macos` has the calls of macOS's table.
+- No `io::read_vectored_with` or `write_vectored_with`, and no `os::unix::net::SocketAddrExt` (see the table below).
+- Numbers that the system gives are macOS's: errno values in `raw_os_error` (`ErrorKind` is the same on both), and signal
+  numbers.
+- `File::sync_all` and `sync_data` return `F_FULLFSYNC`'s error where a file system or a device has no such call, such as
+  `/dev/null`, as Rust's std does. std's earlier Mac layer used a plain `fsync` there.
+- `Signals` reports only what is sent after `new`: a signal that was already pending isn't reported, where Linux reports
+  it. It stays pending and blocked, and the descriptor can be polled but not read.
+
 ## What differs from upstream's std on a Mac
 
 A Mac's std is `library/std` with `library/std/macos` in front of it (`tools/rattle-mac/lay_std.py`); Linux builds take
