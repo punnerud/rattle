@@ -9,7 +9,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Threads use
     Code, History, SameBelow, begins, gave_below, gives_here, giving, memory_after, or_else, run, slot_here, slot_there, step
 from native.Decide use ℕ_discrete
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, false≢true, true
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.List use List, [], ◌∷◌
@@ -114,6 +114,17 @@ mod _ (gates : (thread : ℕ) → Option ℕ) where
               let after : lag t j h ≡ runs (suc k) = rw (has, before) refl in
               let same : suc k ≡ skipped = ap skipped_in (sym after ∙ is) in
               omega only (same, opened_low gate h j k before)
+
+-- `is_gate` says yes of one address alone, the gate itself.
+pub is_gate_means : (gate address : ℕ) → is_gate gate address ≡ true → gate ≡ address
+unfolding is_gate
+is_gate_means gate address hit = go (ℕ_discrete address gate) refl
+  where
+    go : (d : Dec (address ≡ gate)) → ℕ_discrete address gate ≡ d → gate ≡ address
+    go (yes same) _ = sym same
+    go (no _) is =
+        let not_it : is_gate gate address ≡ false = rw is refl in
+        absurd (false≢true (sym not_it ∙ hit))
 
 mod _ (gates : (thread : ℕ) → Option ℕ) (code : Code) where
   abbrev pub reads : (thread slot : ℕ) → History → (address : ℕ) → Bool
@@ -339,3 +350,198 @@ mod _ (gates : (thread : ℕ) → Option ℕ) (code : Code) (first : (address : 
                       ∙ nothing_seen ((awaiting gates code).reads u (s.slot u) (s.gave u) gate) (s.memory gate) zero_before) in
                 rw next (shut_on gate (after.gave t) (s.slot t) still saw_zero)
           ]
+
+-- ## Opening a gate
+--
+-- A turn that starts a thread stores 1 to the thread's gate, atomically, in the place of what the code does at that turn. It stands for
+-- what `pthread_create` does between its caller and the new thread. It is no code of ours, and the new thread's turns at its gate
+-- aren't either. Which turns those are, and for which gate, is given by `opens`. A start that is refused is a turn where it says `none`.
+
+mod _ (opens : (thread slot : ℕ) → History → Option ℕ) (code : Code)
+    (same_opens : (t j : ℕ) (one other : History) → SameBelow one other j → opens t j one ≡ opens t j other) where
+  -- What a turn is, by whether it opens a gate.
+  abbrev pub either : {A : Type 0} → Option ℕ → (opening : ℕ → A) → A → A
+  either {A} it opening as_code = elim it [ | none ↦ as_code | some gate ↦ opening gate ]
+
+  abbrev pub one_at : (gate address : ℕ) → Option ℕ
+  one_at gate a = cond (is_gate gate a) (some 1) none
+
+  abbrev pub open_reads : (thread slot : ℕ) → History → (address : ℕ) → Bool
+  open_reads t j h a = either (opens t j h) (λ _. false) (code.reads t j h a)
+
+  abbrev pub open_atomic : (thread slot : ℕ) → History → Bool
+  open_atomic t j h = either (opens t j h) (λ _. true) (code.is_atomic t j h)
+
+  abbrev pub open_only : (thread slot : ℕ) → History → Bool
+  open_only t j h = either (opens t j h) (λ _. false) (code.only_loads t j h)
+
+  abbrev pub open_covers : (thread slot : ℕ) → History → (address : ℕ) → Bool
+  open_covers t j h a = either (opens t j h) (λ gate. is_gate gate a) (code.covers t j h a)
+
+  abbrev pub open_writes : (thread slot : ℕ) → History → (address : ℕ) → Option ℕ
+  open_writes t j h a = either (opens t j h) (λ gate. one_at gate a) (code.writes t j h a)
+
+  abbrev pub open_fenced : (thread slot : ℕ) → History → Bool
+  open_fenced t j h = either (opens t j h) (λ _. true) (code.is_fenced t j h)
+
+  -- Two histories that are the same below a slot give the same at it, if the code does.
+  pub both_ways : {A : Type 0} (opening : ℕ → A) (at : History → A) (t j : ℕ) (one other : History)
+      → SameBelow one other j → at one ≡ at other
+      → either (opens t j one) opening (at one) ≡ either (opens t j other) opening (at other)
+  both_ways opening at t j one other same is =
+      let is_same : opens t j one ≡ opens t j other = same_opens t j one other same in
+      rw (is_same, is) refl
+
+  pub opening_reads_covered : (t j a : ℕ) (now : History) → open_reads t j now a ≡ true → open_covers t j now a ≡ true
+  opening_reads_covered t j a now = go (opens t j now)
+    where
+      go : (it : Option ℕ) → either it (λ _. false) (code.reads t j now a) ≡ true
+          → either it (λ gate. is_gate gate a) (code.covers t j now a) ≡ true
+      go none is = code.reads_covered t j a now is
+      go (some _) wrong = absurd (false≢true wrong)
+
+  pub opening_writes_covered : (t j a n : ℕ) (now : History) → open_writes t j now a ≡ some n → open_covers t j now a ≡ true
+  opening_writes_covered t j a n now = go (opens t j now)
+    where
+      go : (it : Option ℕ) → either it (λ gate. one_at gate a) (code.writes t j now a) ≡ some n
+          → either it (λ gate. is_gate gate a) (code.covers t j now a) ≡ true
+      go none is = code.writes_covered t j a n now is
+      go (some gate) is = seen (is_gate gate a) refl
+        where
+          seen : (b : Bool) → is_gate gate a ≡ b → is_gate gate a ≡ true
+          seen true is_true = is_true
+          seen false is_false =
+              let nothing : one_at gate a ≡ none = rw is_false refl in
+              absurd (subst is_nothing (sym nothing ∙ is) tt)
+
+  pub opening_whole : (t j a : ℕ) (now : History) → open_atomic t j now ≡ true → open_covers t j now a ≡ true
+      → (open_reads t j now a ≡ true) ⊎ ((n : ℕ) × (open_writes t j now a ≡ some n))
+  opening_whole t j a now = go (opens t j now)
+    where
+      go : (it : Option ℕ) → either it (λ _. true) (code.is_atomic t j now) ≡ true
+          → either it (λ gate. is_gate gate a) (code.covers t j now a) ≡ true
+          → (either it (λ _. false) (code.reads t j now a) ≡ true)
+            ⊎ ((n : ℕ) × (either it (λ gate. one_at gate a) (code.writes t j now a) ≡ some n))
+      go none atomic covered = code.is_whole t j a now atomic covered
+      go (some gate) _ covered =
+          let stored : one_at gate a ≡ some 1 = rw covered refl in
+          inr (1, stored)
+
+  pub opening_shape : (t j : ℕ) (now : History)
+      → ((a : ℕ) → open_reads t j now a ≡ false)
+        ⊎ ((a n : ℕ) → open_writes t j now a ≡ some n → (open_reads t j now a ≡ true) × (open_atomic t j now ≡ true))
+  opening_shape t j now = go (opens t j now)
+    where
+      go : (it : Option ℕ)
+          → ((a : ℕ) → either it (λ _. false) (code.reads t j now a) ≡ false)
+            ⊎ ((a n : ℕ) → either it (λ gate. one_at gate a) (code.writes t j now a) ≡ some n
+              → (either it (λ _. false) (code.reads t j now a) ≡ true) × (either it (λ _. true) (code.is_atomic t j now) ≡ true))
+      go none = code.shape t j now
+      go (some _) = inl (λ _. refl)
+
+  pub opening : Code
+  opening = record {
+    reads = open_reads;
+    is_atomic = open_atomic;
+    only_loads = open_only;
+    covers = open_covers;
+    writes = open_writes;
+    can = code.can;
+    is_fenced = open_fenced;
+    same_reads = λ t j a one other same. both_ways (λ _. false) (λ h. code.reads t j h a) t j one other same
+        (code.same_reads t j a one other same);
+    same_kind = λ t j one other same. both_ways (λ _. true) (λ h. code.is_atomic t j h) t j one other same
+        (code.same_kind t j one other same);
+    same_only = λ t j one other same. both_ways (λ _. false) (λ h. code.only_loads t j h) t j one other same
+        (code.same_only t j one other same);
+    same_covers = λ t j a one other same. both_ways (λ gate. is_gate gate a) (λ h. code.covers t j h a) t j one other same
+        (code.same_covers t j a one other same);
+    reads_covered = opening_reads_covered;
+    writes_covered = opening_writes_covered;
+    is_whole = opening_whole;
+    same_writes = λ t j a one other same. both_ways (λ gate. one_at gate a) (λ h. code.writes t j h a) t j one other
+        (λ i b low. same i b (omega only (low))) (code.same_writes t j a one other same);
+    same_can = code.same_can;
+    same_fenced = λ t j one other same. both_ways (λ _. true) (λ h. code.is_fenced t j h) t j one other same
+        (code.same_fenced t j one other same);
+    shape = opening_shape;
+  }
+
+  -- ### Gates that only an opening turn touches
+
+  mod _ (gates : (thread : ℕ) → Option ℕ) (first_memory : (address : ℕ) → ℕ)
+      -- **No access of the code's is at a gate.** A gate is a byte that no address of the program's reaches.
+      (apart : (t gate : ℕ) → gates t ≡ some gate → (u j : ℕ) (h : History) → code.covers u j h gate ≡ false) where
+    -- What stores to a gate stores 1, so `is_shut` holds: an open gate stays open.
+    pub stays_open : (t gate : ℕ) → gates t ≡ some gate → (u j n : ℕ) (h : History)
+        → writes gates opening u j h gate ≡ some n → n ≡ 0 → ⊥
+    unfolding opening
+    stays_open t gate has u j n h = go (lag gates u j h)
+      where
+        stored : (k : ℕ) (it : Option ℕ)
+            → either it (λ other. one_at other gate) (code.writes u (j - k) (behind k h) gate) ≡ some n → n ≡ 0 → ⊥
+        stored k none is _ =
+            let covered : code.covers u (j - k) (behind k h) gate ≡ true = code.writes_covered u (j - k) gate n (behind k h) is in
+            absurd (false≢true (sym (apart t gate has u (j - k) (behind k h)) ∙ covered))
+        stored k (some other) is zero_n = seen (is_gate other gate) refl
+          where
+            seen : (b : Bool) → is_gate other gate ≡ b → ⊥
+            seen true hit =
+                let one : one_at other gate ≡ some 1 = rw hit refl in
+                let same : 1 ≡ n = ap number_in (sym one ∙ is) in
+                omega only (same, zero_n)
+            seen false miss =
+                let nothing : one_at other gate ≡ none = rw miss refl in
+                subst is_nothing (sym nothing ∙ is) tt
+
+        go : (it : Lag)
+            → elim it [ | at_gate _ ↦ none | runs k ↦ opening.writes u (j - k) (behind k h) gate ] ≡ some n → n ≡ 0 → ⊥
+        go (at_gate _) wrong _ = absurd (subst is_nothing wrong tt)
+        go (runs k) is zero_n = stored k (opens u (j - k) (behind k h)) is zero_n
+
+    -- **No gate opens without a turn that opens it.** While no turn can say `gate`, the byte is as it was at first.
+    pub unopened : (turns : List ℕ) (t gate : ℕ) → gates t ≡ some gate
+        → ((u j : ℕ) (h : History) → opens u j h ≡ some gate → ⊥)
+        → (run (awaiting gates opening) first_memory turns).memory gate ≡ first_memory gate
+    unfolding run begins opening awaiting
+    unopened [] _ _ _ _ = refl
+    unopened (u ∷ turns) t gate has never = stays (unopened turns t gate has never)
+      where
+        kept : (old : ℕ) → or_else none old ≡ old
+        kept _ = refl
+
+        not_stored : (v j : ℕ) (h : History) → writes gates opening v j h gate ≡ none
+        not_stored v j h = go (lag gates v j h)
+          where
+            here : (k : ℕ) (it : Option ℕ) → opens v (j - k) (behind k h) ≡ it
+                → either it (λ other. one_at other gate) (code.writes v (j - k) (behind k h) gate) ≡ none
+            here k none _ = nothing (code.writes v (j - k) (behind k h) gate) refl
+              where
+                nothing : (put : Option ℕ) → code.writes v (j - k) (behind k h) gate ≡ put → put ≡ none
+                nothing none _ = refl
+                nothing (some n) is =
+                    let covered : code.covers v (j - k) (behind k h) gate ≡ true =
+                      code.writes_covered v (j - k) gate n (behind k h) is in
+                    absurd (false≢true (sym (apart t gate has v (j - k) (behind k h)) ∙ covered))
+            here k (some other) says = seen (is_gate other gate) refl
+              where
+                seen : (b : Bool) → is_gate other gate ≡ b → one_at other gate ≡ none
+                seen true hit =
+                    let same : other ≡ gate = is_gate_means other gate hit in
+                    absurd (never v (j - k) (behind k h) (says ∙ ap some same))
+                seen false miss = rw miss refl
+
+            go : (it : Lag) → elim it [ | at_gate _ ↦ none | runs k ↦ opening.writes v (j - k) (behind k h) gate ] ≡ none
+            go (at_gate _) = refl
+            go (runs k) = here k (opens v (j - k) (behind k h)) refl
+
+        stays : (run (awaiting gates opening) first_memory turns).memory gate ≡ first_memory gate
+            → (step (awaiting gates opening) first_memory u (run (awaiting gates opening) first_memory turns)).memory gate
+              ≡ first_memory gate
+        stays before =
+            let s = run (awaiting gates opening) first_memory turns in
+            let after = step (awaiting gates opening) first_memory u s in
+            let none_there : (awaiting gates opening).writes u (s.slot u) (after.gave u) gate ≡ none =
+              not_stored u (s.slot u) (after.gave u) in
+            memory_after (awaiting gates opening) first_memory u s gate
+              ∙ ap (λ put. or_else put (s.memory gate)) none_there ∙ kept (s.memory gate) ∙ before
