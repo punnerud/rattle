@@ -21,6 +21,7 @@ from Rattle.arm64_order.specs.Lemmas.Gated use Starts
 from Rattle.arm64_order.specs.Lemmas.GatedAllowed use IsStarting
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, does_here, in_all
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use spawns_at, arm64, barrier_is_quiet, barrier_of, does
+from Rattle.arm64_order.specs.Lemmas.Places use is
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, quiet
 from Rattle.arm64_order.specs.Lemmas.Calls use answer, call_of_others, op_of
 from native.Bool use ltb, eqb
@@ -437,3 +438,107 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
               let same_thread : its.0 ≡ k = omega only (its.3, thread) in
               subst⁻¹ (r.ran k) its.4 (subst (λ u. r.ran u its.1) same_thread its.2)
         ]
+
+  -- ## The steps that get an empty piece
+
+  -- A call that starts a thread has no access, so `Widened` gives its step a piece to open the gate in. No start is at or past `reach`:
+  -- each has its `DMB ISH` two steps before it, so it is under three more than the highest step of a barrier.
+  abbrev pub past : ℕ
+  past = 3
+
+  abbrev pub after_it : (f : ℕ) → Dec (g.kind f ≡ fence) → ℕ
+  after_it f (yes _) = g.slot f + past
+  after_it _ (no _) = 0
+
+  pub reach_below : (n : ℕ) → ℕ
+  reach_below zero = 0
+  reach_below (suc n) =
+      cond (ltb (after_it n (is (g.kind n) fence)) (reach_below n)) (reach_below n) (after_it n (is (g.kind n) fence))
+
+  reaches : (n f : ℕ) → f < n → after_it f (is (g.kind f) fence) ≤ reach_below n
+  unfolding reach_below
+  reaches zero _ low = absurd (omega only (low))
+  reaches (suc n) f low =
+      go (ltb (after_it n (is (g.kind n) fence)) (reach_below n)) refl (ℕ_discrete f n) (λ under. reaches n f under)
+    where
+      go : (lower : Bool) → ltb (after_it n (is (g.kind n) fence)) (reach_below n) ≡ lower → Dec (f ≡ n)
+          → (f < n → after_it f (is (g.kind f) fence) ≤ reach_below n)
+          → after_it f (is (g.kind f) fence) ≤ reach_below (suc n)
+      go true under (yes same) _ =
+          let now : reach_below (suc n) ≡ reach_below n = rw under refl in
+          let less : after_it n (is (g.kind n) fence) < reach_below n = grind_qf only under in
+          let as_n : after_it f (is (g.kind f) fence) ≡ after_it n (is (g.kind n) fence) =
+            ap (λ x. after_it x (is (g.kind x) fence)) same in
+          omega only (now, less, as_n)
+      go true under (no other) earlier =
+          let now : reach_below (suc n) ≡ reach_below n = rw under refl in
+          let here = earlier (omega only (low, other)) in
+          omega only (now, here)
+      go false under (yes same) _ =
+          let now : reach_below (suc n) ≡ after_it n (is (g.kind n) fence) = rw under refl in
+          let as_n : after_it f (is (g.kind f) fence) ≡ after_it n (is (g.kind n) fence) =
+            ap (λ x. after_it x (is (g.kind x) fence)) same in
+          omega only (now, as_n)
+      go false under (no other) earlier =
+          let now : reach_below (suc n) ≡ after_it n (is (g.kind n) fence) = rw under refl in
+          let over : reach_below n ≤ after_it n (is (g.kind n) fence) = grind_qf only under in
+          let here = earlier (omega only (low, other)) in
+          omega only (now, over, here)
+
+  abbrev pub reach : ℕ
+  reach = reach_below size
+
+  abbrev pub some_at : Option ℕ → Bool
+  some_at none = false
+  some_at (some _) = true
+
+  abbrev pub extra : (thread step : ℕ) → Bool
+  extra t n = ltb n reach && some_at (spawns (r.before t n))
+
+  pub extra_low : (t n : ℕ) → extra t n ≡ true → n < reach
+  extra_low t n it =
+      let under : ltb n reach ≡ true = grind only it in
+      grind_qf only under
+
+  mod _ (asked : FromRun) where
+    -- A call that ran is under `reach`.
+    call_under : (t n k : ℕ) → r.ran t n → spawns (r.before t n) ≡ some k → n < reach
+    call_under t n k ran calls =
+        let at_call = is_call (r.before t n) k calls in
+        let back = asked.to_call (r.before t n).pc at_call.0 at_call.1 t n ran refl in
+        let graph_says = has.starts_it t n k ran calls in
+        let late : 0 < g.started_at (suc k) =
+          let late_n : 0 < n = omega only (back.1) in
+          omega only (late_n, graph_says.1) in
+        let is_started : started k ≡ true = grind_qf only late in
+        let same_thread : parent k ≡ t = omega only (graph_says.0) in
+        let same_step : step k ≡ n = graph_says.1 in
+        let event = barrier_event asked k is_started in
+        let f = event.0 in
+        let in_it : f < size = subst (In f) is_size event.1.is_fence.0 in
+        let under = reaches size f in_it in
+        let kind : g.kind f ≡ fence = event.1.is_fence.1 in
+        let is_fence : after_it f (is (g.kind f) fence) ≡ g.slot f + past = by_kind f (is (g.kind f) fence) kind in
+        let two = event.1.two_before in
+        omega only (under, is_fence, two, same_step)
+      where
+        by_kind : (f : ℕ) (d : Dec (g.kind f ≡ fence)) → g.kind f ≡ fence → after_it f d ≡ g.slot f + past
+        by_kind f (yes _) _ = refl
+        by_kind f (no isnt) it = absurd (isnt it)
+
+    -- **No call that starts a thread, of those that ran, is left without its empty piece.** A step that ran gets one just when it
+    -- starts a thread.
+    pub every_run_call_has_its_slot : (t n : ℕ) → r.ran t n → extra t n ≡ some_at (spawns (r.before t n))
+    every_run_call_has_its_slot t n ran = go (spawns (r.before t n)) refl
+      where
+        go : (o : Option ℕ) → spawns (r.before t n) ≡ o → extra t n ≡ some_at (spawns (r.before t n))
+        go none is = rw is (and_no (ltb n reach))
+          where
+            and_no : (b : Bool) → b && false ≡ false
+            and_no true = refl
+            and_no false = refl
+        go (some k) is =
+            let under : n < reach = call_under t n k ran is in
+            let yes_it : ltb n reach ≡ true = grind_qf only under in
+            rw (is, yes_it) refl
+

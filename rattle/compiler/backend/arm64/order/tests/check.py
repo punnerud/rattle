@@ -19,10 +19,10 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a turn that finds 0 at the gate opens it", STARTING, "[ | yes _ ↦ none | no _ ↦ some n ]", "[ | yes _ ↦ some n | no _ ↦ some n ]", "shut_on"),
     ("the turn that starts a thread stores 0 at its gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate gate a) (some 0) none", "opens_it"),
     ("the turn that starts a thread stores at the next one's gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate (suc gate) a) (some 1) none", "opens_it"),
-    ("a refused start opens a gate", GRANTING, "(cond (eqb (answer s 0) 0) (some (parts.limit + answer s 71)) none) none", "(some (parts.limit + answer s 71)) none", "refused"),
-    ("a granted start opens the next thread's gate", GRANTING, "(cond (eqb (answer s 0) 0) (some (parts.limit + answer s 71)) none) none", "(cond (eqb (answer s 0) 0) (some (parts.limit + suc (answer s 71))) none) none", "granted"),
+    ("a refused start opens a gate", GRANTING, "(cond (eqb (answer s 0) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none", "(some (gate_of (answer s 71))) none", "refused"),
+    ("a granted start opens the next thread's gate", GRANTING, "(cond (eqb (answer s 0) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none", "(cond (eqb (answer s 0) 0 && ltb (answer s 71) bound) (some (gate_of (suc (answer s 71)))) none) none", "granted"),
     ("each turn of the step that starts opens the gate", GRANTING, "opens t j h = cond (at_first t j) (granting (where_is t j h)) none", "opens t j h = cond true (granting (where_is t j h)) none", "once"),
-    ("a gate is a byte that the code can reach", GRANTING, "gates t = cond (eqb t 0) none (some (parts.limit + t))", "gates t = cond (eqb t 0) none (some t)", "apart"),
+    ("a gate is a byte that the code can reach", GRANTING, "gates t = cond (eqb t 0) none (some (gate_of (capped t)))", "gates t = cond (eqb t 0) none (some t)", "its_gate"),
     ("a load after a swap isn't ordered after its store", GRAPH, "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob w y",
      "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob r y", "reads_after"),
     ("a swap may read its own store", GRAPH, "g.slot r ≤ g.slot w → ⊥", "g.slot r < g.slot w → ⊥", "reads_after"),
@@ -300,6 +300,9 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("the starts that the graph names are read one number off", GATED_RUN, "started k = ltb 0 (g.started_at (suc k))", "started k = ltb 0 (g.started_at k)", "called"),
     ("a graph may name a start that the call gave another number", "OfRun", "× (spawns (r.before t n) ≡ some k) × (u ≡ suc k)", "× (spawns (r.before t n) ≡ some k) × (u ≡ suc (suc k))", "called"),
     ("the bound on the threads' numbers is the highest number itself", GATED_RUN, "(above n) (suc (number_at n))", "(above n) (number_at n)", "is_above"),
+    ("the steps that get an empty piece stop one short of the highest start", GATED_RUN, "past = 3", "past = 2", "call_under"),
+    ("a start with a number past the bound opens a gate", GRANTING, "eqb (answer s 0) 0 && ltb (answer s 71) bound) (some", "eqb (answer s 0) 0) (some", "opened_gate"),
+    ("the limit of the code with the gates leaves out the last gate", GRANTING, "top = parts.limit + 4 * bound + 4", "top = parts.limit + 4 * bound", "its_laws"),
 ]
 
 
