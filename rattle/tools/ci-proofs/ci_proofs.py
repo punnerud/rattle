@@ -1335,7 +1335,12 @@ def verdict(parts, folder, needs):
           + (f"**Run {its['run']} ended red, in jobs that no run takes from, those with wrong variants and the second checks, and in no other.** Nothing was taken from them, and all of those of the parts named here ran now:\n\n"
              + "".join(f"- `{n}`: {why}\n" for n, why in its["red"].items()) + "\n" if its.get("red") else "") if TOGETHER else
           f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
-    said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
+    # A run with no fault ends green. Whether it was the full check is said apart from that: here, as an output, and in the name of the job `answer`.
+    full_check = "yes" if is_full and not found else "no"
+    if to := os.environ.get("GITHUB_OUTPUT"):
+        short = "FAILED" if found else f"ACCEPTED, {reused} of {count} steps reused, {'the full check' if is_full else 'no full check from nothing'}"
+        with open(to, "a") as f: f.write(f"said={short}\nfull={full_check}\n")
+    said = [f"## {head}", "", f"full: {full_check}. Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             by +
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
     for part, (path, about, _) in SCRIPTS.items():
@@ -1354,8 +1359,7 @@ def verdict(parts, folder, needs):
     print("\n".join(said))
     if to := os.environ.get("GITHUB_STEP_SUMMARY"):  # GitHub takes 1 MiB of it at most
         with open(to, "a") as f: f.write("\n".join(said + (each if reused and len("\n".join(each)) < 500_000 else [])) + "\n" + table(results)[:400_000] + "\n")
-    # 10 as in quick.py: only parts, or steps of an earlier run. One that is put together is an answer for the whole commit, and its first line says what it is.
-    sys.exit(1 if found else 0 if is_full or (TOGETHER and set(parts) >= set(PARTS)) else 10)
+    sys.exit(1 if found else 0)
 
 
 def main():
