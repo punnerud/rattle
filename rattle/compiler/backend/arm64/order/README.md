@@ -101,6 +101,11 @@ answer in the caller's registers, at a gate `parts.limit` and the new thread's n
 its thread did earlier. So a run in turns orders what `pthread_create_starts` of `Graph` orders, and more. It says nothing of a graph, whose events have
 no gate. Nothing uses any of this beside a process yet. And it takes that only a word outside the model asks the system (`asks`).
 
+**A program that starts threads.** [`Spawned.antt`](lemmas/Spawned.antt) has the theorem (`threads_in_turns`), and
+[`Handed.antt`](lemmas/Handed.antt) a run that meets all that it takes: the first thread stores a word with STR and starts a thread, and the
+new thread's LDR gives that word (`child_reads`). What it takes of the code with the gates is that it has no races, where a start comes
+before all that the new thread does.
+
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
 has, and other threads may come between them, here and in the original's process. Only LDAR, STLR and the updates have to be in one piece. `lemmas/Meets.antt` has
