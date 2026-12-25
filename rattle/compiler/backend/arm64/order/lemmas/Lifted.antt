@@ -17,13 +17,15 @@ from Rattle.arm64_order.specs.Lemmas.Machine use There
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, state_is
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
 from Rattle.arm64_order.specs.Lemmas.Placing use child, early, grand, later, pos
-from Rattle.arm64_order.specs.Lemmas.Started use J, bound, gate_at, gets, gives, its_code, its_gave, its_reach, old, reaches, wide
+from Rattle.arm64_order.specs.Lemmas.Started use
+    J, bound, child as its_child, empty_reads_nothing, empty_stores, gate_at, gate_atomic, gate_reads, gate_writes, gave_old, gave_wide, gets, gives,
+    its_call, its_code, its_gave, its_reach, old, old_atomic, old_can, old_fenced, old_only, old_reads, old_writes, reaches, wide
 from Rattle.arm64_order.specs.Lemmas.Starting use is_gate, is_gate_means
 from Rattle.arm64_order.specs.Lemmas.Granting use capped
 from Rattle.arm64_order.specs.Lemmas.Traced use not_none
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, covered, first_rises, laws, quiet, state
 from Rattle.arm64_order.specs.Lemmas.Threads use Code, History
-from Rattle.arm64_order.specs.Lemmas.Weak use IsKept, Weak
+from Rattle.arm64_order.specs.Lemmas.Weak use IsKept, Weak, atomic, reads_byte, single, writes_byte
 from Rattle.arm64_order.specs.Lemmas.Whole use Ordered
 from Rattle.arm64_order.specs.Lemmas.Widened use Sort, an_old, empty_in_step, empty_is_empty, is_empty_slot, more, number_at_empty, old_in_step, old_isn't_empty, old_number_is, old_slot, old_slot_is, limit_is, more_next, slot_is, sort, the_empty, wide_slot
 from native.Bool use eqb, ltb
@@ -1066,3 +1068,374 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
           | some j ↦ (j, 0) | none ↦ lifted (before.who (unplaced (scale many p))) ] ]) no_store
       ∙ ap (λ o. elim o [ | some j ↦ (j, 0) | none ↦ lifted (before.who (unplaced (scale many p))) ]) no_load
       ∙ ap (λ q. lifted (before.who q)) q_is
+
+  -- ## What each of the three has
+
+  by_at : {P : (thread slot : ℕ) → Type 0}
+      → ((u : ℕ) → the_starts.started (suc u) ≡ true → P (suc u) 0)
+      → ((t n : ℕ) → more_slots t n ≡ true → r.ran t n → P t (K t (its_wide.first t n)))
+      → ((t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → P t (K t (W t s)))
+      → (t j : ℕ) → At t j → P t j
+  by_at {P} gate _ _ t j (at_gate u t_is j_is started) =
+      let here : P (suc u) 0 = gate u (subst (λ x. the_starts.started x ≡ true) t_is started) in
+      subst (λ x. P t x) (sym j_is) (subst (λ x. P x 0) (sym t_is) here)
+  by_at {P} _ empty _ t j (at_empty n has_it ran j_is) = subst (λ x. P t x) (sym j_is) (empty t n has_it ran)
+  by_at {P} _ _ old t j (at_old s bound_is ran j_is) = subst (λ x. P t x) (sym j_is) (old t s bound_is ran)
+
+  -- The number of the thread that a call of a step with an empty piece starts.
+  at_start : (t n : ℕ) → more_slots t n ≡ true → r.ran t n
+      → (the_starts.started (new_child t n) ≡ true) × (the_starts.parent (new_child t n) ≡ t)
+        × (the_starts.step (new_child t n) ≡ n)
+        × (spawns_at word_at is_spawn (r.before t n) ≡ some (new_child t n))
+  at_start t n has_it ran =
+      let same = every_run_call_has_its_slot word_at is_spawn start parts g r is_run ram has formed size is_size asked t n ran in
+      by_answer (spawns_at word_at is_spawn (r.before t n)) refl (sym same ∙ has_it)
+    where
+      by_answer : (o : Option ℕ) → spawns_at word_at is_spawn (r.before t n) ≡ o → some_at o ≡ true
+          → (the_starts.started (new_child t n) ≡ true) × (the_starts.parent (new_child t n) ≡ t)
+            × (the_starts.step (new_child t n) ≡ n)
+            × (spawns_at word_at is_spawn (r.before t n) ≡ some (new_child t n))
+      by_answer none _ wrong = absurd (false≢true wrong)
+      by_answer (some k) is _ =
+          let number : new_child t n ≡ k = ap (λ o. elim o [ | none ↦ 0 | some j ↦ j ]) is in
+          let it = call_starts word_at is_spawn start parts g r is_run ram has formed size is_size asked t n k ran is in
+          (subst (λ x. the_starts.started x ≡ true) (sym number) it.0,
+           subst (λ x. the_starts.parent x ≡ t) (sym number) it.1,
+           subst (λ x. the_starts.step x ≡ n) (sym number) it.2,
+           is ∙ ap some (sym number))
+
+  gave_K : (t w a : ℕ) → its_history t (K t w) a
+      ≡ gave_wide word_at is_spawn start parts g r is_run ram has formed size is_size asked t w a
+  gave_K zero w a = refl
+  gave_K (suc u) w a = refl
+
+  old_gave : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → (a : ℕ) → its_history t (K t (W t s)) a ≡ before.gave t s a
+  old_gave t s bound_is a =
+      gave_K t (W t s) a
+      ∙ gave_old word_at is_spawn start parts g r is_run ram has formed size is_size asked t s bound_is a
+      ∙ ap (λ h. h s a) (sym (before_gave t))
+
+  empty_gave : (t n : ℕ) → more_slots t n ≡ true → (a : ℕ) → its_history t (K t (its_wide.first t n)) a ≡ 0
+  empty_gave t n has_it a =
+      let is : empty_slot t (its_wide.first t n) ≡ true = empty_is_empty parts more_slots
+            (reaches word_at is_spawn start parts g r is_run ram has formed size is_size asked)
+            (its_reach word_at is_spawn start parts g r is_run ram has formed size is_size asked) t n has_it in
+      gave_K t (its_wide.first t n) a
+      ∙ ap (λ b. cond b 0 (old_history t (slot_before t (its_wide.first t n)) a)) is
+
+  abbrev is_read : (thread slot address : ℕ) → Bool
+  is_read t j a = code_now.reads t j (its_history t) a
+
+  abbrev is_written : (thread slot address : ℕ) → Option ℕ
+  is_written t j a = code_now.writes t j (its_history t) a
+
+  abbrev is_atomic_now : (thread slot : ℕ) → Bool
+  is_atomic_now t j = code_now.is_atomic t j (its_history t)
+
+  -- An old slot has what it had.
+  old_read : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → (a : ℕ)
+      → is_read t (K t (W t s)) a ≡ reads_byte before t s a
+  old_read t s bound_is ran a =
+      old_reads word_at is_spawn start parts g r is_run ram has formed size is_size asked t s bound_is ran a
+      ∙ ap (λ h. old_code.reads t s h a) (sym (before_gave t))
+
+  old_write : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → (a : ℕ)
+      → is_written t (K t (W t s)) a ≡ writes_byte before t s a
+  old_write t s bound_is ran a =
+      old_writes word_at is_spawn start parts g r is_run ram has formed size is_size asked t s bound_is ran a
+      ∙ ap (λ h. old_code.writes t s h a) (sym (before_gave t))
+
+  old_atomics : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → is_atomic_now t (K t (W t s)) ≡ atomic before t s
+  old_atomics t s bound_is ran =
+      old_atomic word_at is_spawn start parts g r is_run ram has formed size is_size asked t s bound_is ran
+      ∙ ap (λ h. old_code.is_atomic t s h) (sym (before_gave t))
+
+  old_singles : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → code_now.only_loads t (K t (W t s)) (its_history t) ≡ single before t s
+  old_singles t s bound_is ran =
+      old_only word_at is_spawn start parts g r is_run ram has formed size is_size asked t s bound_is ran
+      ∙ ap (λ h. old_code.only_loads t s h) (sym (before_gave t))
+
+  old_fences : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → code_now.is_fenced t (K t (W t s)) (its_history t) ≡ old_code.is_fenced t s (before.gave t)
+  old_fences t s bound_is ran =
+      old_fenced word_at is_spawn start parts g r is_run ram has formed size is_size asked t s bound_is ran
+      ∙ ap (λ h. old_code.is_fenced t s h) (sym (before_gave t))
+
+  old_cans : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → code_now.can t (K t (W t s)) (its_history t) ≡ old_code.can t s (before.gave t)
+  old_cans t s bound_is ran =
+      old_can word_at is_spawn start parts g r is_run ram has formed size is_size asked t s bound_is ran
+      ∙ ap (λ h. old_code.can t s h) (sym (before_gave t))
+
+  -- A gate is loaded and nothing else.
+  gate_read : (u a : ℕ) → is_read (suc u) 0 a ≡ is_gate (the_gate (suc u)) a
+  gate_read u a =
+      gate_reads word_at is_spawn start parts g r is_run ram has formed size is_size asked u a (its_history (suc u))
+
+  gate_write : (u a : ℕ) → is_written (suc u) 0 a ≡ none
+  gate_write u a =
+      gate_writes word_at is_spawn start parts g r is_run ram has formed size is_size asked u a (its_history (suc u))
+
+  gate_atomics : (u : ℕ) → is_atomic_now (suc u) 0 ≡ true
+  gate_atomics u =
+      gate_atomic word_at is_spawn start parts g r is_run ram has formed size is_size asked u 0 (its_history (suc u))
+
+  -- A gate is opened and nothing is loaded.
+  empty_read : (t n : ℕ) → more_slots t n ≡ true → r.ran t n → (a : ℕ) → is_read t (K t (its_wide.first t n)) a ≡ false
+  empty_read t n has_it ran a =
+      empty_reads_nothing word_at is_spawn start parts g r is_run ram has formed size is_size asked t n has_it ran a
+
+  empty_write : (t n : ℕ) → more_slots t n ≡ true → r.ran t n → (a : ℕ)
+      → is_written t (K t (its_wide.first t n)) a ≡ cond (is_gate (the_gate (new_child t n)) a) (some 1) none
+  empty_write t n has_it ran a =
+      let it = at_start t n has_it ran in
+      let same : its_child word_at is_spawn start parts g r is_run ram has formed size is_size asked t n has_it ran
+          ≡ new_child t n =
+        ap number_of_it (sym (its_call word_at is_spawn start parts g r is_run ram has formed size is_size asked t n has_it ran).1
+          ∙ it.3) in
+      let low : new_child t n < the_bound = low_number (new_child t n) it.0 in
+      let under : ltb (new_child t n) the_bound ≡ true = grind_qf only low in
+      let number : the_gate (new_child t n) ≡ its_wide.limit + (4 * new_child t n + 1) =
+        ap (λ b. its_wide.limit + (4 * cond b (new_child t n) the_bound + 1)) under in
+      empty_stores word_at is_spawn start parts g r is_run ram has formed size is_size asked t n has_it ran a
+      ∙ ap (λ k. cond (is_gate (its_wide.limit + (4 * k + 1)) a) (some 1) none) same
+      ∙ ap (λ gate. cond (is_gate gate a) (some 1) none) (sym number)
+
+  -- ## The order of one thread's slots
+
+  abbrev Lt : (thread i j : ℕ) → Type 0
+  Lt t i j = new_place t i < new_place t j
+
+  K_up : (t a b : ℕ) → a < b → K t a < K t b
+  K_up zero a b low = low
+  K_up (suc u) a b low = omega only (low)
+
+  K_back : (t a b : ℕ) → K t a < K t b → a < b
+  K_back zero a b low = low
+  K_back (suc u) a b low = omega only (low)
+
+  K_same : (t a b : ℕ) → K t a ≡ K t b → a ≡ b
+  K_same zero a b is = is
+  K_same (suc u) a b is = omega only (is)
+
+  W_same : (t a b : ℕ) → W t a ≡ W t b → a ≡ b
+  W_same t a b is = elim (ℕ_discrete a b) [
+    | yes it ↦ it
+    | no other ↦ elim (dec_lt a b) [
+        | yes less ↦ absurd (omega only (W_up t a b less, is))
+        | no not_less ↦ absurd (omega only (W_up t b a (omega only (not_less, other)), is))
+      ]
+  ]
+
+  -- Both are slots of the steps' own.
+  data Both (t i j : ℕ) : Type 0 where
+    both : (a b : ℕ) → a < parts.first t (suc (parts.number t a)) → r.ran t (parts.number t a)
+        → b < parts.first t (suc (parts.number t b)) → r.ran t (parts.number t b)
+        → i ≡ K t (W t a) → j ≡ K t (W t b) → Both t i j
+
+  place_old : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → new_place t (K t (W t s)) ≡ old_place t s
+  place_old t s bound_is =
+      pick_old (λ u. load_place u) (λ u n. store_place (new_child u n)) (λ u i. old_place u i) t s bound_is
+
+  place_empty : (t n : ℕ) → more_slots t n ≡ true → new_place t (K t (its_wide.first t n)) ≡ store_place (new_child t n)
+  place_empty t n has_it =
+      pick_empty (λ u. load_place u) (λ u m. store_place (new_child u m)) (λ u i. old_place u i) t n has_it
+
+  not_own_parent : (k : ℕ) → the_starts.started k ≡ true → the_starts.parent k ≡ k → ⊥
+  not_own_parent k is same =
+      absurd (omega only (grand g the_starts starting ordered.at k k is is same))
+
+  -- What is before the empty slot of a step, in the slots of the steps' own.
+  old_then_store : (t s k : ℕ) → the_starts.started k ≡ true → the_starts.parent k ≡ t
+      → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → parts.number t s < the_starts.step k
+      → old_place t s < store_place k
+  old_then_store t s k is same bound_is ran low =
+      let here : (s < parts.first (the_starts.parent k) (suc (parts.number (the_starts.parent k) s)))
+          × r.ran (the_starts.parent k) (parts.number (the_starts.parent k) s)
+          × (parts.number (the_starts.parent k) s < the_starts.step k) =
+        subst⁻¹ (λ x. (s < parts.first x (suc (parts.number x s))) × r.ran x (parts.number x s)
+          × (parts.number x s < the_starts.step k)) same (bound_is, ran, low) in
+      let it = old_before_store k s is (drawn_there (the_starts.parent k) s here.0 here.1) here.2 in
+      subst (λ x. old_place x s < store_place k) same it
+
+  store_then_old : (t s k : ℕ) → the_starts.started k ≡ true → the_starts.parent k ≡ t
+      → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → the_starts.step k < parts.number t s
+      → store_place k < old_place t s
+  store_then_old t s k is same bound_is ran high =
+      let here : (s < parts.first (the_starts.parent k) (suc (parts.number (the_starts.parent k) s)))
+          × r.ran (the_starts.parent k) (parts.number (the_starts.parent k) s)
+          × (the_starts.step k < parts.number (the_starts.parent k) s) =
+        subst⁻¹ (λ x. (s < parts.first x (suc (parts.number x s))) × r.ran x (parts.number x s)
+          × (the_starts.step k < parts.number x s)) same (bound_is, ran, high) in
+      let it = store_before_old k s is (drawn_there (the_starts.parent k) s here.0 here.1) here.2 in
+      subst (λ x. store_place k < old_place x s) same it
+
+  old_empty : (t s n : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → more_slots t n ≡ true → r.ran t n → W t s < its_wide.first t n → old_place t s < store_place (new_child t n)
+  old_empty t s n bound_is ran has_it ran_n low =
+      let it = at_start t n has_it ran_n in
+      let under : parts.number t s < the_starts.step (new_child t n) =
+        let a = old_below t s n bound_is low in
+        let b = it.2 in
+        omega only (a, b) in
+      old_then_store t s (new_child t n) it.0 it.1 bound_is ran under
+
+  empty_old : (t n s : ℕ) → more_slots t n ≡ true → r.ran t n → s < parts.first t (suc (parts.number t s))
+      → r.ran t (parts.number t s) → its_wide.first t n < W t s → store_place (new_child t n) < old_place t s
+  empty_old t n s has_it ran_n bound_is ran high =
+      let it = at_start t n has_it ran_n in
+      let not_it : ¬ (parts.number t s ≡ n) = λ same.
+        none_at_start t s bound_is ran (subst (λ m. more_slots t m ≡ true) (sym same) has_it) in
+      let under : the_starts.step (new_child t n) < parts.number t s =
+        let a = old_above t s n bound_is high in
+        let b = it.2 in
+        omega only (a, b, not_it) in
+      store_then_old t s (new_child t n) it.0 it.1 bound_is ran under
+
+  empty_empty : (t n m : ℕ) → more_slots t n ≡ true → r.ran t n → more_slots t m ≡ true → r.ran t m
+      → its_wide.first t n < its_wide.first t m → store_place (new_child t n) < store_place (new_child t m)
+  empty_empty t n m has_n ran_n has_m ran_m low =
+      let one = at_start t n has_n ran_n in
+      let two = at_start t m has_m ran_m in
+      let steps : n < m = elim (dec_lt n m) [
+        | yes it ↦ it
+        | no not_it ↦
+            let up = first_rises its_wide t m n (omega only (not_it)) in
+            absurd (omega only (up, low))
+      ] in
+      stores_in_order (new_child t n) (new_child t m) one.0 two.0 (two.1 ∙ sym one.1)
+        (let a = one.2 in let b = two.2 in omega only (a, b, steps))
+
+  gate_empty : (u n : ℕ) → the_starts.started (suc u) ≡ true → more_slots (suc u) n ≡ true → r.ran (suc u) n
+      → load_place (suc u) < store_place (new_child (suc u) n)
+  gate_empty u n is has_it ran =
+      let it = at_start (suc u) n has_it ran in
+      load_before_store (suc u) (new_child (suc u) n) is it.0 it.1
+
+  gate_old : (u s : ℕ) → the_starts.started (suc u) ≡ true → s < parts.first (suc u) (suc (parts.number (suc u) s))
+      → r.ran (suc u) (parts.number (suc u) s) → load_place (suc u) < old_place (suc u) s
+  gate_old u s is bound_is ran = load_before_old (suc u) s is (drawn_there (suc u) s bound_is ran)
+
+  abbrev After : (thread i : ℕ) → Type 0
+  After t i = (j : ℕ) → At t j → i < j → Lt t i j ⊎ Both t i j
+
+  gate_to_empty : (u n : ℕ) → the_starts.started (suc u) ≡ true → more_slots (suc u) n ≡ true → r.ran (suc u) n
+      → Lt (suc u) 0 (K (suc u) (its_wide.first (suc u) n))
+  gate_to_empty u n is has_it ran =
+      let it = gate_empty u n is has_it ran in
+      subst⁻¹ (λ x. new_place (suc u) 0 < x) (place_empty (suc u) n has_it) it
+
+  gate_to_old : (u s : ℕ) → the_starts.started (suc u) ≡ true → s < parts.first (suc u) (suc (parts.number (suc u) s))
+      → r.ran (suc u) (parts.number (suc u) s) → Lt (suc u) 0 (K (suc u) (W (suc u) s))
+  gate_to_old u s is bound_is ran =
+      let it = gate_old u s is bound_is ran in
+      subst⁻¹ (λ x. new_place (suc u) 0 < x) (place_old (suc u) s bound_is) it
+
+  from_gate : (u : ℕ) → the_starts.started (suc u) ≡ true → After (suc u) 0
+  from_gate u is j two low =
+      by_at {P = λ t j. t ≡ suc u → 0 < j → Lt (suc u) 0 j ⊎ Both (suc u) 0 j}
+        (λ _ _ _ low. absurd (omega only low))
+        (λ t n has_it ran t_is _. inl (to_empty t n has_it ran t_is))
+        (λ t s bound_is ran t_is _. inl (to_old t s bound_is ran t_is))
+        (suc u) j two refl low
+    where
+      to_empty : (t n : ℕ) → more_slots t n ≡ true → r.ran t n → t ≡ suc u → Lt (suc u) 0 (K t (its_wide.first t n))
+      to_empty t n has_it ran t_is =
+          let has_u : more_slots (suc u) n ≡ true = subst (λ x. more_slots x n ≡ true) t_is has_it in
+          let ran_u : r.ran (suc u) n = subst (λ x. r.ran x n) t_is ran in
+          subst (λ x. Lt (suc u) 0 (K x (its_wide.first x n))) (sym t_is) (gate_to_empty u n is has_u ran_u)
+
+      to_old : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → t ≡ suc u
+          → Lt (suc u) 0 (K t (W t s))
+      to_old t s bound_is ran t_is =
+          let bound_u : s < parts.first (suc u) (suc (parts.number (suc u) s)) =
+            subst (λ x. s < parts.first x (suc (parts.number x s))) t_is bound_is in
+          let ran_u : r.ran (suc u) (parts.number (suc u) s) = subst (λ x. r.ran x (parts.number x s)) t_is ran in
+          subst (λ x. Lt (suc u) 0 (K x (W x s))) (sym t_is) (gate_to_old u s is bound_u ran_u)
+
+  empty_to_empty : (t n m : ℕ) → more_slots t n ≡ true → r.ran t n → more_slots t m ≡ true → r.ran t m
+      → K t (its_wide.first t n) < K t (its_wide.first t m) → Lt t (K t (its_wide.first t n)) (K t (its_wide.first t m))
+  empty_to_empty t n m has_n ran_n has_m ran_m low =
+      let it = empty_empty t n m has_n ran_n has_m ran_m (K_back t _ _ low) in
+      subst⁻¹ (λ x. x < new_place t (K t (its_wide.first t m))) (place_empty t n has_n)
+        (subst⁻¹ (λ x. store_place (new_child t n) < x) (place_empty t m has_m) it)
+
+  empty_to_old : (t n s : ℕ) → more_slots t n ≡ true → r.ran t n → s < parts.first t (suc (parts.number t s))
+      → r.ran t (parts.number t s) → K t (its_wide.first t n) < K t (W t s)
+      → Lt t (K t (its_wide.first t n)) (K t (W t s))
+  empty_to_old t n s has_it ran_n bound_is ran low =
+      let it = empty_old t n s has_it ran_n bound_is ran (K_back t _ _ low) in
+      subst⁻¹ (λ x. x < new_place t (K t (W t s))) (place_empty t n has_it)
+        (subst⁻¹ (λ x. store_place (new_child t n) < x) (place_old t s bound_is) it)
+
+  old_to_empty : (t s n : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+      → more_slots t n ≡ true → r.ran t n → K t (W t s) < K t (its_wide.first t n)
+      → Lt t (K t (W t s)) (K t (its_wide.first t n))
+  old_to_empty t s n bound_is ran has_it ran_n low =
+      let it = old_empty t s n bound_is ran has_it ran_n (K_back t _ _ low) in
+      subst⁻¹ (λ x. x < new_place t (K t (its_wide.first t n))) (place_old t s bound_is)
+        (subst⁻¹ (λ x. old_place t s < x) (place_empty t n has_it) it)
+
+  from_empty : (t n : ℕ) → more_slots t n ≡ true → r.ran t n → After t (K t (its_wide.first t n))
+  from_empty t n has_it ran j two low =
+      by_at {P = λ u j. u ≡ t → K t (its_wide.first t n) < j
+          → Lt t (K t (its_wide.first t n)) j ⊎ Both t (K t (its_wide.first t n)) j}
+        (λ _ _ _ low. absurd (omega only low))
+        (λ u m has_m ran_m u_is low. inl (to_empty u m has_m ran_m u_is low))
+        (λ u s bound_is ran_s u_is low. inl (to_old u s bound_is ran_s u_is low))
+        t j two refl low
+    where
+      to_empty : (u m : ℕ) → more_slots u m ≡ true → r.ran u m → u ≡ t
+          → K t (its_wide.first t n) < K u (its_wide.first u m) → Lt t (K t (its_wide.first t n)) (K u (its_wide.first u m))
+      to_empty u m has_m ran_m u_is =
+          subst (λ x. more_slots x m ≡ true → r.ran x m → K t (its_wide.first t n) < K x (its_wide.first x m)
+              → Lt t (K t (its_wide.first t n)) (K x (its_wide.first x m))) (sym u_is)
+            (λ has_t ran_t low. empty_to_empty t n m has_it ran has_t ran_t low)
+            has_m ran_m
+
+      to_old : (u s : ℕ) → s < parts.first u (suc (parts.number u s)) → r.ran u (parts.number u s) → u ≡ t
+          → K t (its_wide.first t n) < K u (W u s) → Lt t (K t (its_wide.first t n)) (K u (W u s))
+      to_old u s bound_is ran_s u_is =
+          subst (λ x. s < parts.first x (suc (parts.number x s)) → r.ran x (parts.number x s)
+              → K t (its_wide.first t n) < K x (W x s) → Lt t (K t (its_wide.first t n)) (K x (W x s))) (sym u_is)
+            (λ bound_t ran_t low. empty_to_old t n s has_it ran bound_t ran_t low)
+            bound_is ran_s
+
+  from_old : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → After t (K t (W t s))
+  from_old t s bound_is ran j two low =
+      by_at {P = λ u j. u ≡ t → K t (W t s) < j → Lt t (K t (W t s)) j ⊎ Both t (K t (W t s)) j}
+        (λ _ _ _ low. absurd (omega only low))
+        (λ u m has_m ran_m u_is low. inl (to_empty u m has_m ran_m u_is low))
+        (λ u i bound_i ran_i u_is low. inr (to_old u i bound_i ran_i u_is))
+        t j two refl low
+    where
+      to_empty : (u m : ℕ) → more_slots u m ≡ true → r.ran u m → u ≡ t
+          → K t (W t s) < K u (its_wide.first u m) → Lt t (K t (W t s)) (K u (its_wide.first u m))
+      to_empty u m has_m ran_m u_is =
+          subst (λ x. more_slots x m ≡ true → r.ran x m → K t (W t s) < K x (its_wide.first x m)
+              → Lt t (K t (W t s)) (K x (its_wide.first x m))) (sym u_is)
+            (λ has_t ran_t low. old_to_empty t s m bound_is ran has_t ran_t low)
+            has_m ran_m
+
+      to_old : (u i : ℕ) → i < parts.first u (suc (parts.number u i)) → r.ran u (parts.number u i) → u ≡ t
+          → Both t (K t (W t s)) (K u (W u i))
+      to_old u i bound_i ran_i u_is =
+          subst (λ x. i < parts.first x (suc (parts.number x i)) → r.ran x (parts.number x i)
+              → Both t (K t (W t s)) (K x (W x i))) (sym u_is)
+            (λ bound_t ran_t. both s i bound_is ran bound_t ran_t refl refl)
+            bound_i ran_i
+
+  -- Of two slots of a thread, the earlier one has the lower place, but for two of the steps' own, which keep what they had.
+  order : (t i j : ℕ) → At t i → At t j → i < j → Lt t i j ⊎ Both t i j
+  order t i j one two low =
+      by_at {P = λ u i. u ≡ t → After t i}
+        (λ u is t_is. subst (λ x. After x 0) t_is (from_gate u is))
+        (λ u n has_it ran u_is.
+          subst (λ x. more_slots x n ≡ true → r.ran x n → After t (K x (its_wide.first x n))) (sym u_is)
+            (λ has_t ran_t. from_empty t n has_t ran_t) has_it ran)
+        (λ u s bound_is ran u_is.
+          subst (λ x. s < parts.first x (suc (parts.number x s)) → r.ran x (parts.number x s) → After t (K x (W x s))) (sym u_is)
+            (λ bound_t ran_t. from_old t s bound_t ran_t) bound_is ran)
+        t i one refl j two low
