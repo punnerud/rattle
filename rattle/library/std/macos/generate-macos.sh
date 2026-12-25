@@ -449,7 +449,7 @@ wrap() {
   fi
 
   # io's read and write are written over these two, which therefore say more.
-  local limit="λ _$(for _ in ${inputs[@]+"${inputs[@]}"}; do printf ' _'; done). call_named \"$call\"" step="Appends $request"
+  local limit="λ _$(for _ in ${inputs[@]+"${inputs[@]}"}; do printf ' _'; done). specs.named.call_named \"$call\"" step="Appends $request"
   case $call in
   read) step="AppendsWithin $request (length buffer_2.old)" ;;
   write) limit='λ _ number_1 _. call_on "write" number_1' ;;
