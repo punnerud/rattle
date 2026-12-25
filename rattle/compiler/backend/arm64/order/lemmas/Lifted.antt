@@ -7,8 +7,9 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Arm64.State use Registers
-from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, up_to
-from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, P, drawn_is_kept, drawn_weak, its_event
+from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, Stores, initial, up_to
+from Rattle.arm64_order.specs.Lemmas.Drawn use Drawing, IsDrawn, P, changes_means, drawn_is_kept, drawn_weak, its_event, loud, silent, the_root
+from Rattle.arm64_order.specs.Lemmas.Places use is
 from Rattle.arm64_order.specs.Lemmas.Followed use HasDependencies, Keeps, follows_any, is_its_drawing, its_drawing, its_needs
 from Rattle.arm64_order.specs.Lemmas.Needed use it_reads
 from Rattle.arm64_order.specs.Lemmas.Gated use Starts
@@ -953,6 +954,10 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
 
   drawn_there : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → run_drawing.there t s
   drawn_there t s one two = there_it t s one two
+
+  drawn_slot : (t s : ℕ) → run_drawing.there t s → (s < parts.first t (suc (parts.number t s))) × r.ran t (parts.number t s)
+  unfolding There
+  drawn_slot t s it = it
 
   -- At a step that starts a thread there is no access of the run's own.
   none_at_start : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
@@ -2841,3 +2846,135 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
     where
       at_of : (t j : ℕ) → there_now t j → At t j
       at_of t j is = view t j is
+
+  -- ## What is left in memory
+
+  pub there_of : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → there_now t (K t (W t s))
+  there_of zero s bound_is ran = there_old 0 s bound_is ran
+  there_of (suc u) s bound_is ran = there_old (suc u) s bound_is ran
+
+  drawing_rank : (a t s : ℕ) → before.rank a t s ≡ g.version (run_drawing.store t s a)
+  unfolding drawn_weak
+  drawing_rank a t s = refl
+
+  abbrev old_silent : (x : ℕ) → Bool
+  old_silent = silent run_drawing ram is_run_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+      (laws (arm64 word_at) start parts).covers_low
+
+  -- A write of the run with the gates below the gates has a store of the graph, which changes something.
+  pub record Loud (v k a m : ℕ) : Type 0 where
+    pub store : ℕ
+    pub stores : Stores g store
+    pub location : g.location store ≡ a
+    pub changes : old_silent store ≡ false
+    pub made : ¬ (g.kind store ≡ initial)
+    pub value : g.value store ≡ m
+    pub rank : new_rank a v k ≡ g.version store
+
+  old_loud : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s) → (a m : ℕ)
+      → is_written t (K t (W t s)) a ≡ some m → Loud t (K t (W t s)) a m
+  old_loud t s bound_is ran a m writes =
+      let there = drawn_there t s bound_is ran in
+      let as_before : writes_byte before t s a ≡ some m = sym (old_write t s bound_is ran a) ∙ writes in
+      let as_run : old_code.writes t s (run_drawing.gave t) a ≡ some m =
+        ap (λ h. old_code.writes t s h a) (sym (drawing_gave t)) ∙ as_before in
+      let wrote = is_run_drawing.wrote_it t s a m there as_run in
+      let it = is_run_drawing.stores t s a there wrote.0 (old_code.writes_covered t s a m (run_drawing.gave t) as_run) in
+      record {
+        store = run_drawing.store t s a;
+        stores = it.0;
+        location = it.1.2;
+        changes = loud run_drawing ram is_run_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+              (laws (arm64 word_at) start parts).covers_low t s a m there as_run;
+        value = wrote.1;
+        made = λ first_one.
+            let own_thread = (formed.initial_apart (run_drawing.store t s a) it.0.0).0 first_one in
+            let thread = it.1.0 in
+            absurd (omega only (own_thread, thread));
+        rank = old_rank t s a bound_is ∙ drawing_rank a t s;
+      }
+
+  loud_writer : (v k a m : ℕ) → At v k → is_written v k a ≡ some m → a < parts.limit → Loud v k a m
+  loud_writer v k a m one writes low =
+      by_at {P = λ v k. is_written v k a ≡ some m → Loud v k a m}
+        (λ u _. λ wrong. absurd (none_is_not_number m (sym (gate_write u a) ∙ wrong)))
+        (λ t n has_it ran. λ written.
+          let it = empty_written t n has_it ran a m written in
+          absurd (gate_high (new_child t n) a (child_low_of t n has_it ran) it.0 low))
+        (λ t s bound_is ran. λ written. old_loud t s bound_is ran a m written)
+        v k one writes
+
+  -- The newest store to a byte is what the run with the gates leaves there.
+  mod _ (memory : (a : ℕ) → ℕ)
+      (kept_newest : (a u i n : ℕ) → there_now u i → is_written u i a ≡ some n
+          → ((v k m : ℕ) → there_now v k → is_written v k a ≡ some m → new_rank a v k ≤ new_rank a u i) → memory a ≡ n)
+      (untouched : (a : ℕ) → ((u i : ℕ) → there_now u i → is_written u i a ≡ none) → memory a ≡ ram a) (a : ℕ)
+      (low : a < parts.limit) where
+    -- No thread writes a byte that no store of the graph changes.
+    none_writes : ((y : ℕ) → Stores g y → g.location y ≡ a → old_silent y ≡ false → ¬ (g.kind y ≡ initial) → ⊥)
+        → memory a ≡ ram a
+    none_writes no_store =
+        untouched a (λ u i is. quiet_here u i is (is_written u i a) refl)
+      where
+        quiet_here : (u i : ℕ) → there_now u i → (o : Option ℕ) → is_written u i a ≡ o → is_written u i a ≡ none
+        quiet_here _ _ _ none is = is
+        quiet_here u i there (some m) is =
+            let it = loud_writer u i a m (view u i there) is low in
+            absurd (no_store it.store it.stores it.location it.changes it.made)
+
+    pub without_stores : ((y : ℕ) → Stores g y → g.location y ≡ a → ⊥) → memory a ≡ ram a
+    without_stores no_store = none_writes (λ y stores at_a _ _. no_store y stores at_a)
+
+    pub with_newest : (x : ℕ) → Stores g x → g.location x ≡ a
+        → ((y : ℕ) → Stores g y → g.location y ≡ a → g.version y ≤ g.version x) → memory a ≡ g.value x
+    with_newest x stores_x at_x newest =
+        let found = the_root run_drawing ram is_run_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+              (laws (arm64 word_at) start parts).covers_low x stores_x in
+        let f = found.0 in
+        let root = found.1 in
+        let at_f : g.location f ≡ a = root.same_location ∙ at_x in
+        let newest_loud : (y : ℕ) → Stores g y → g.location y ≡ a → old_silent y ≡ false → g.version y ≤ g.version f =
+          λ y stores_y at_y changes. elim (dec_lt (g.version f) (g.version y)) [
+            | no not_less ↦ omega only (not_less)
+            | yes above ↦ absurd (root.nothing_else y stores_y changes (at_y ∙ sym at_x) above (newest y stores_y at_y))
+          ] in
+        by_kind f root.stores root.wrote at_f newest_loud (is (g.kind f) initial) ∙ root.same_value
+      where
+        by_kind : (f : ℕ) → Stores g f → old_silent f ≡ false → g.location f ≡ a
+            → ((y : ℕ) → Stores g y → g.location y ≡ a → old_silent y ≡ false → g.version y ≤ g.version f)
+            → Dec (g.kind f ≡ initial) → memory a ≡ g.value f
+        by_kind f stores_f _ at_f newest_loud (yes first_one) =
+            let is_ram : g.value f ≡ ram a = is_run_drawing.starts_with f stores_f first_one ∙ ap ram at_f in
+            let nothing = none_writes (λ y stores_y at_y changes made.
+                  let under = newest_loud y stores_y at_y changes in
+                  let same : g.version y ≡ g.version f = elim (dec_lt (g.version y) (g.version f)) [
+                    | yes before_it ↦ absurd (formed.initial_first f y stores_f first_one
+                          (stores_y, stores_f, at_y ∙ sym at_f, before_it))
+                    | no not_before ↦ omega only (under, not_before)
+                  ] in
+                  let one : y ≡ f = formed.are_distinct y f stores_y stores_f (at_y ∙ sym at_f) same in
+                  made (ap g.kind one ∙ first_one)) in
+            nothing ∙ sym is_ram
+        by_kind f stores_f changes_f at_f newest_loud (no not_first) =
+            let own = is_run_drawing.belongs f stores_f not_first in
+            let t = (run_drawing.owner f).0 in
+            let s = (run_drawing.owner f).1 in
+            let covers : old_code.covers t s (run_drawing.gave t) a ≡ true =
+              ap (old_code.covers t s (run_drawing.gave t)) (sym at_f) ∙ own.2 in
+            let as_stored : run_drawing.store t s a ≡ f = ap (run_drawing.store t s) (sym at_f) ∙ own.3 in
+            let wrote = changes_means run_drawing ram is_run_drawing formed allowed ordered.at ordered.event_at ordered.is_at
+                  parts.limit (laws (arm64 word_at) start parts).covers_low t s a own.0 own.1 covers
+                  (ap old_silent as_stored ∙ changes_f) in
+            let value : g.value f ≡ wrote.0 =
+              sym (ap g.value as_stored) ∙ (is_run_drawing.wrote_it t s a wrote.0 own.0 wrote.1).1 in
+            let slot = drawn_slot t s own.0 in
+            let now : is_written t (K t (W t s)) a ≡ some wrote.0 =
+              old_write t s slot.0 slot.1 a ∙ ap (λ h. old_code.writes t s h a) (drawing_gave t) ∙ wrote.1 in
+            let rank : new_rank a t (K t (W t s)) ≡ g.version f =
+              old_rank t s a slot.0 ∙ drawing_rank a t s ∙ ap g.version as_stored in
+            let left = kept_newest a t (K t (W t s)) wrote.0 (there_of t s slot.0 slot.1) now (λ v k m is writes.
+                  let it = loud_writer v k a m (view v k is) writes low in
+                  let under = newest_loud it.store it.stores it.location it.changes in
+                  let one = it.rank in
+                  omega only (under, one, rank)) in
+            left ∙ sym value
