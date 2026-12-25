@@ -95,8 +95,11 @@ program that starts a thread in the middle of its run isn't covered. A first pie
 of any code, the code in which a started thread first looks at a byte until it isn't 0.
 While the byte is 0 the thread stays there (`is_shut`). `opening` there makes the code in which the parent's turn that starts it stores 1
 to the byte, in place of what the code does at that turn: that is `pthread_create`, not code of ours. Only such a turn stores there
-(`stays_open`, `unopened`), if no access of the code's is at a gate. Nothing uses any of this yet: which turns open which gate is for the
-proof beside the process. And it takes that only a word outside the model asks the system (`asks`).
+(`stays_open`, `unopened`), if no access of the code's is at a gate. [`Granting.antt`](lemmas/Granting.antt) says which turns those are in a run of words: the first turn of a start that is granted, by the
+answer in the caller's registers, at a gate `parts.limit` and the new thread's number up, where no access of the code's is.
+[`Published.antt`](lemmas/Published.antt) shows that where a thread is past its gate, a turn that stored there was done before, and all that
+its thread did earlier. That is the order that `pthread_create_publishes` promises, in turns. It says nothing of a graph, whose events have
+no gate. Nothing uses any of this beside a process yet. And it takes that only a word outside the model asks the system (`asks`).
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
