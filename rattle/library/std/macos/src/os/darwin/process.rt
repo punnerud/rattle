@@ -20,7 +20,6 @@ use crate::fmt::Debug;
 use crate::io::{self, Error, PipeReader, PipeWriter, Read, message};
 use crate::os::fd::OwnedFd;
 use crate::slice::ToVec;
-use crate::sys::darwin;
 use crate::vec::Vec;
 
 /// A child's standard input, which this process writes.
@@ -86,6 +85,26 @@ unsafe extern "C" {
 
     #[partial]
     fn pipe(both: *mut i32) -> i32;
+
+    #[partial]
+    fn close(file: i32) -> i32;
+
+    #[partial]
+    #[link_name = "fcntl"]
+    fn fcntl_set(file: i32, command: i32, variadic: (), value: i32) -> i32;
+
+    #[partial]
+    #[link_name = "__error"]
+    fn errno_location() -> *mut i32;
+}
+
+/// A call that a signal cut short.
+const EINTR: i32 = 4;
+
+/// This thread's errno: these calls are C's, which say what went wrong there.
+#[partial]
+fn errno() -> i32 {
+    unsafe { *errno_location() }
 }
 
 /// What a child's standard descriptor is.
@@ -344,8 +363,8 @@ impl Command {
                     close_all(&ours, &theirs);
                     return Err(error);
                 }
-                unsafe { darwin::fcntl_set(both[0], F_SETFD, (), FD_CLOEXEC) };
-                unsafe { darwin::fcntl_set(both[1], F_SETFD, (), FD_CLOEXEC) };
+                unsafe { fcntl_set(both[0], F_SETFD, (), FD_CLOEXEC) };
+                unsafe { fcntl_set(both[1], F_SETFD, (), FD_CLOEXEC) };
                 // The child reads its input from the read end, and writes the others to the write end.
                 if index == 0 {
                     theirs[0] = both[0];
@@ -428,7 +447,7 @@ impl Command {
         let mut index = 0;
         while index < 3 {
             if theirs[index] >= 0 {
-                unsafe { darwin::close(theirs[index]) };
+                unsafe { close(theirs[index]) };
             }
             index += 1;
         }
@@ -448,10 +467,10 @@ fn close_all(ours: &[i32; 3], theirs: &[i32; 3]) {
     let mut index = 0;
     while index < 3 {
         if ours[index] >= 0 {
-            unsafe { darwin::close(ours[index]) };
+            unsafe { close(ours[index]) };
         }
         if theirs[index] >= 0 {
-            unsafe { darwin::close(theirs[index]) };
+            unsafe { close(theirs[index]) };
         }
         index += 1;
     }
@@ -460,7 +479,7 @@ fn close_all(ours: &[i32; 3], theirs: &[i32; 3]) {
 /// This thread's errno as an error, with macOS's number, as std's errors on a Mac have.
 #[partial]
 fn last_error() -> Error {
-    Error::from_raw_os_error(darwin::errno())
+    Error::from_raw_os_error(errno())
 }
 
 impl Child {
@@ -482,7 +501,7 @@ impl Child {
             if unsafe { waitpid(self.id, &raw mut status, 0) } >= 0 {
                 break;
             }
-            if darwin::errno() != darwin::EINTR {
+            if errno() != EINTR {
                 return Err(last_error());
             }
         }

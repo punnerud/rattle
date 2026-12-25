@@ -7,12 +7,17 @@ It fails where
 - a file under std/macos is a changed copy of a shared one and std/macos/copies doesn't name it: that list is what has
   yet to move into the layer, and it only gets shorter;
 - the list names a file that is no copy any more;
+- the std that a Mac's proofs are built on declares a C function: only a module that std/macos/unproved leaves out
+  of it may (its functions would be foreign and unsafe to a proof);
 - a shared file that has moved names a system (os::linux, os::macos, specs.linux, specs.macos) or gives a constant of
   a system's (a flag, an error or signal number) a value of its own.
 `--list` writes the list from what is there."""
 import os
 import re
 import sys
+import tempfile
+
+import lay_std
 
 STD = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../library/std")
 OVER = os.path.join(STD, "macos")
@@ -51,6 +56,15 @@ def main():
             code = line.split("//")[0]
             if NAMES.search(code) or NUMBERS.search(code):
                 faults.append(f"std/{f}:{number}: a shared file names a system's: {line.strip()[:80]}")
+    with tempfile.TemporaryDirectory() as laid:
+        lay_std.lay(os.path.join(laid, "std"), os.path.dirname(STD), proved=True)
+        for at, _, names in os.walk(os.path.join(laid, "std/std/src")):
+            for name in names:
+                path = os.path.join(at, name)
+                code = "\n".join(line.split("//")[0] for line in open(path))
+                if name.endswith((".rt", ".rs")) and re.search(r'\bextern\s+"C"', code):
+                    faults.append(f"{os.path.relpath(path, os.path.join(laid, 'std'))}: C in the proved std of a Mac, "
+                                  "outside the modules that std/macos/unproved names")
     for fault in faults:
         print(fault)
     print(f"std's layer: {looked} shared source files name no system, {len(copies)} copies have yet to move")
