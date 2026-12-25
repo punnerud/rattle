@@ -1,3 +1,4 @@
+// Modified for Rattle MPE: a pointer with a high half stops the program. See README.md.
 use crate::classes::{Class, Scalar, int_width, is_signed, is_wide};
 use crate::compiler::{Addr, Compiler, Lower, no};
 use crate::wasm::code::{ValType, op};
@@ -78,7 +79,7 @@ impl<'p> Compiler<'p> {
 
     pub fn push_pointer(&mut self, operand: Operand) -> Lower<()> {
         self.push_class(operand, Class::I64)?;
-        self.f.code.op(op::I32_WRAP_I64);
+        self.narrow();
         Ok(())
     }
 

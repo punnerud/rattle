@@ -1,9 +1,10 @@
+// Modified for Rattle MPE: a program with anything unsupported is refused. See README.md.
 // Modified for RattleForge: memory that a program gives back is used again. See RATTLEFORGE-CHANGES.md.
 
 use crate::classes::Class;
 use crate::compiler::{
     ABORT_STACK, Addr, CELL_BREAK, CELL_FIRST_REGION, Compiler, FIRST_PAGE, FIXED_IMPORTS, Func,
-    GLOBAL_LIMIT, GLOBAL_SP, GLOBAL_TLS, Job, Key, Lower, REGION_SLOTS, Slot, no,
+    GLOBAL_LIMIT, GLOBAL_SP, GLOBAL_TLS, Job, Key, Lower, REGION_SLOTS, Slot, Unsupported, no,
 };
 use crate::image::Image;
 use crate::parts::{Leaf, Passing, leaf_type};
@@ -40,6 +41,24 @@ impl<'p> Compiler<'p> {
             if passes >= self.options.max_passes {
                 return no("the tables of witnesses did not settle");
             }
+        }
+        // What has no code is a trap so far. A module is only made if there is none.
+        if !self.unsupported.is_empty() {
+            let mut lines: Vec<String> = Vec::new();
+            for entry in self.unsupported.iter() {
+                lines.push(format!("  {}: {}", entry.function, entry.reason));
+            }
+            lines.sort();
+            let mut text = String::from("not supported on wasm:");
+            let mut index = 0;
+            while index < lines.len() {
+                if index == 0 || lines[index] != lines[index - 1] {
+                    text.push('\n');
+                    text.push_str(lines[index].as_str());
+                }
+                index += 1;
+            }
+            return Err(text);
         }
         Ok(Output {
             wasm: self.module.finish(self.import_count),
@@ -264,7 +283,22 @@ impl<'p> Compiler<'p> {
                 let witness = self.carried.witnesses[number as usize];
                 let value = match self.row_value(&key, witness) {
                     Ok(value) => value,
-                    Err(_) => 0,
+                    Err(reason) => {
+                        // A row that no impl of the trait has stays empty. A method that has one and
+                        // gets no code is refused like any other.
+                        match key {
+                            Key::Method(None, trait_id, _, _) => {
+                                if self.is_witness_of(witness, trait_id) {
+                                    self.unsupported.push(Unsupported {
+                                        function: String::from("a method in a dispatch table"),
+                                        reason,
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                        0
+                    }
                 };
                 let at = self.rows_base + (key_index * self.witness_count + number) * 4;
                 self.image.write_u32(at, value);

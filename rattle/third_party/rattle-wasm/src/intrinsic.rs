@@ -1,3 +1,4 @@
+// Modified for Rattle MPE: threads and system calls without an import are refused. See README.md.
 use crate::classes::{Class, Scalar, is_signed, is_wide, scalar_class};
 use crate::compiler::{Addr, Compiler, Lower, Slot, no};
 use crate::wasm::code::{ValType, op};
@@ -257,22 +258,7 @@ impl<'p> Compiler<'p> {
                 self.fetch_update(*operator, scalar, sources[0], sources[1])?;
                 self.finish(target, scalar_class(scalar))
             }
-            Intrinsic::Spawn => {
-                if !self.carried.threaded {
-                    self.carried.threaded = true;
-                    self.changed = true;
-                    self.f.code.i32_const(0);
-                    return self.finish(target, Class::I32);
-                }
-                if count != 3 {
-                    return no("a spawn without three operands");
-                }
-                self.push_class(sources[0], Class::I64)?;
-                self.push_class(sources[1], Class::I64)?;
-                self.push_class(sources[2], Class::I64)?;
-                self.call_slot(self.runtime.spawn);
-                self.finish(target, Class::I32)
-            }
+            Intrinsic::Spawn => no("a thread: threads are not supported on wasm"),
             Intrinsic::Wait => {
                 if self.carried.threaded {
                     if count != 2 && count != 3 {
@@ -312,6 +298,9 @@ impl<'p> Compiler<'p> {
                 let mut text = String::new();
                 for byte in call.name() {
                     text.push(*byte as char);
+                }
+                if !crate::host_calls::is_provided(text.as_str()) {
+                    return Err(format!("the system call {}, which the host does not provide", text));
                 }
                 let import = self.system_import(text.as_str(), count as u32);
                 let mut index = 0;

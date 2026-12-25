@@ -1,7 +1,8 @@
+// Modified for Rattle MPE: rt.narrow, which checks a 64-bit address. See README.md.
 // Modified for RattleForge: memory that a program gives back is used again. See RATTLEFORGE-CHANGES.md.
 
 use crate::compiler::{
-    CELL_BREAK, CELL_FIRST_REGION, CELL_LOCK, CELL_REGIONS, Compiler, GLOBAL_HEAP, GLOBAL_LIMIT,
+    ABORT_ADDRESS, IMPORT_ABORT, CELL_BREAK, CELL_FIRST_REGION, CELL_LOCK, CELL_REGIONS, Compiler, GLOBAL_HEAP, GLOBAL_LIMIT,
     GLOBAL_SP, GLOBAL_TLS, REGION_SLOTS,
 };
 use crate::wasm::code::{Code, ValType, op};
@@ -51,6 +52,9 @@ impl<'p> Compiler<'p> {
         let mut status: Vec<ValType> = Vec::new();
         status.push(ValType::I32);
         self.runtime.start = self.helper("_start", Vec::new(), status);
+        let mut narrowed: Vec<ValType> = Vec::new();
+        narrowed.push(ValType::I32);
+        self.runtime.narrow = self.helper("rt.narrow", wide(1), narrowed);
         if self.carried.threaded {
             self.declare_threads();
         }
@@ -91,9 +95,27 @@ impl<'p> Compiler<'p> {
         self.define_mul_wide();
         self.define_shifts();
         self.define_divide_wide();
+        self.define_narrow();
         let mut code = Code::new();
         code.call(main + self.import_count);
         self.module.define_function(self.runtime.start, Vec::new(), code);
+    }
+
+    fn define_narrow(&mut self) {
+        let mut c = Code::new();
+        c.local_get(0);
+        c.i64_const(32);
+        c.op(op::I64_SHR_U);
+        c.op(op::I64_EQZ);
+        c.op(op::I32_EQZ);
+        c.if_();
+        c.i32_const(ABORT_ADDRESS);
+        c.call(IMPORT_ABORT);
+        c.unreachable();
+        c.end();
+        c.local_get(0);
+        c.op(op::I32_WRAP_I64);
+        self.module.define_function(self.runtime.narrow, Vec::new(), c);
     }
 
     fn lock(&self, c: &mut Code) {
@@ -558,7 +580,7 @@ impl<'p> Compiler<'p> {
         c.return_();
         c.end();
         c.local_get(0);
-        c.op(op::I32_WRAP_I64);
+        self.call_helper(&mut c, self.runtime.narrow);
         c.local_set(start);
         c.local_get(0);
         c.local_get(1);
@@ -567,7 +589,7 @@ impl<'p> Compiler<'p> {
         c.op(op::I64_ADD);
         c.i64_const(!PAGE_MASK);
         c.op(op::I64_AND);
-        c.op(op::I32_WRAP_I64);
+        self.call_helper(&mut c, self.runtime.narrow);
         c.local_set(end);
         c.i32_const(self.free_list as i32);
         c.local_set(link);
@@ -653,7 +675,7 @@ impl<'p> Compiler<'p> {
         c.local_get(moved);
         c.op(op::I32_WRAP_I64);
         c.local_get(0);
-        c.op(op::I32_WRAP_I64);
+        self.call_helper(&mut c, self.runtime.narrow);
         c.local_get(1);
         c.local_get(2);
         c.local_get(1);

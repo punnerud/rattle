@@ -1,3 +1,4 @@
+// Modified for Rattle MPE: the whole address is added in 64 bits and then checked. See README.md.
 use crate::classes::Class;
 use crate::compiler::{Addr, Compiler, Lower, no};
 use crate::wasm::code::{ValType, op};
@@ -74,16 +75,14 @@ impl<'p> Compiler<'p> {
 
     pub fn place(&mut self, place: &Place<'_>) -> Lower<(Addr, Concrete)> {
         let (offset, ty) = self.place_wide(place)?;
-        let mut rest = offset;
-        if rest > 0x3fff_ffff {
-            self.f.code.i64_const(rest as i64);
+        if offset != 0 {
+            self.f.code.i64_const(offset as i64);
             self.f.code.op(op::I64_ADD);
-            rest = 0;
         }
-        self.f.code.op(op::I32_WRAP_I64);
+        self.narrow();
         let local = self.temp(ValType::I32);
         self.f.code.local_set(local);
-        Ok((Addr::Local(local, rest as u32), ty))
+        Ok((Addr::Local(local, 0), ty))
     }
 
     pub fn place_address(&mut self, place: &Place<'_>) -> Lower<()> {

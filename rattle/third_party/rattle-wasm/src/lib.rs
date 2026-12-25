@@ -1,9 +1,11 @@
+// Modified for Rattle MPE: the module host_calls. See README.md.
 pub mod call;
 pub mod casts;
 pub mod census;
 pub mod classes;
 pub mod compiler;
 pub mod driver;
+pub mod host_calls;
 pub mod image;
 pub mod intrinsic;
 pub mod numbers;

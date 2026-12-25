@@ -1,3 +1,4 @@
+// Modified for Rattle MPE: the message for a pointer to a C function. See README.md.
 use crate::casts::CastKind;
 use crate::classes::{Class, is_wide, scalar_class};
 use crate::compiler::{
@@ -208,7 +209,7 @@ impl<'p> Compiler<'p> {
                 self.function_pointer(callee)?;
                 self.finish(target, Class::I64)
             }
-            Rvalue::CFunctionPointer(_) => no("foreign functions are outside v0"),
+            Rvalue::CFunctionPointer(_) => no("a pointer to a C function"),
             Rvalue::TablePointer(index) => {
                 let concrete = self.lookup(*index)?;
                 let address = self.witness_address(concrete);

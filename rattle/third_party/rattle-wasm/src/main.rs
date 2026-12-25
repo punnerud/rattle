@@ -1,9 +1,11 @@
+// Modified for Rattle MPE: the module host_calls. See README.md.
 mod call;
 mod casts;
 mod census;
 mod classes;
 mod compiler;
 mod driver;
+mod host_calls;
 mod image;
 mod intrinsic;
 mod numbers;

@@ -1,5 +1,6 @@
+// Modified for Rattle MPE: foreign functions are refused. See README.md.
 use crate::classes::Class;
-use crate::compiler::{Addr, Compiler, Instance, Job, Key, Lower, SHAPE_FOREIGN, no};
+use crate::compiler::{Addr, Compiler, Instance, Job, Key, Lower, no};
 use crate::parts::{Passing, leaf_type};
 use crate::wasm::code::{ValType, op};
 use crate::wasm::module::FuncType;
@@ -24,7 +25,7 @@ impl<'p> Compiler<'p> {
             None => {}
         }
         if self.program.function(id).is_none() {
-            return Err(format!("no body for {}", self.program.item_name(id)));
+            return no("a function with no MIR, as one of an extern \"C\" block has none");
         }
         let again = match self.compiling {
             Some(now) => now == id,
@@ -94,19 +95,6 @@ impl<'p> Compiler<'p> {
     fn site_type(&mut self, target: Local, operands: &Vec<Operand>) -> Lower<u32> {
         let ty = self.site(target, operands)?;
         Ok(self.module.type_index(&ty))
-    }
-
-    /// Calls a function of an `extern "Rust"` block, which the host gives as the import `foreign.SYMBOL`.
-    /// It takes and returns what a Rattle function of the same header would, so its pointers are ours.
-    fn call_shim(&mut self, target: Local, symbol: &str, operands: &Vec<Operand>) -> Lower<()> {
-        let ty = self.site(target, operands)?;
-        let import = self.import_as(symbol, operands.len() as u32, SHAPE_FOREIGN, ty);
-        self.push_arguments(target, operands)?;
-        match import {
-            Some(number) => self.f.code.call(number),
-            None => self.f.code.unreachable(),
-        }
-        self.take_result(target)
     }
 
     fn site(&mut self, target: Local, operands: &Vec<Operand>) -> Lower<FuncType> {
@@ -204,7 +192,7 @@ impl<'p> Compiler<'p> {
         match callee {
             FunctionRef::Function(id, generic) => {
                 match self.program.shim(*id) {
-                    Some(symbol) => return self.call_shim(target, symbol.as_str(), &sources),
+                    Some(symbol) => return Err(format!("the foreign function {}, of an extern \"Rust\" block", symbol)),
                     None => {}
                 }
                 let args = self.known_all(generic)?;
@@ -240,7 +228,7 @@ impl<'p> Compiler<'p> {
                 self.f.code.call_indirect(type_index);
                 self.take_result(target)
             }
-            FunctionRef::IndirectC(_) => no("foreign functions are outside v0"),
+            FunctionRef::IndirectC(_) => no("a call through a pointer to a C function"),
         }
     }
 
@@ -294,7 +282,7 @@ impl<'p> Compiler<'p> {
                 self.push_class(*pointer, Class::I64)?;
                 Ok(())
             }
-            FunctionRef::IndirectC(_) => no("foreign functions are outside v0"),
+            FunctionRef::IndirectC(_) => no("a call through a pointer to a C function"),
         }
     }
 }

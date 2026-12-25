@@ -1,3 +1,4 @@
+// Modified for Rattle MPE: a 64-bit address is checked before it is narrowed. See README.md.
 // Modified for RattleForge: memory that a program gives back is used again. See RATTLEFORGE-CHANGES.md.
 
 use crate::classes::{Class, Info, Scalar, scalar_class, scalar_of};
@@ -23,6 +24,7 @@ pub const ABORT_STACK: i32 = 1;
 pub const ABORT_HEAP: i32 = 2;
 pub const ABORT_TYPE: i32 = 3;
 pub const ABORT_TABLE: i32 = 4;
+pub const ABORT_ADDRESS: i32 = 5;
 
 pub const IMPORT_ABORT: u32 = 0;
 pub const IMPORT_TRAP: u32 = 1;
@@ -153,6 +155,7 @@ pub struct Runtime {
     pub spawn: u32,
     pub thread: u32,
     pub init: u32,
+    pub narrow: u32,
 }
 
 pub struct Unsupported {
@@ -306,6 +309,7 @@ impl<'p> Compiler<'p> {
                 spawn: 0,
                 thread: 0,
                 init: 0,
+                narrow: 0,
             },
             unsupported: Vec::new(),
             census: HashMap::new(),
@@ -489,10 +493,29 @@ impl<'p> Compiler<'p> {
 
     pub fn push_address(&mut self, addr: Addr) {
         let offset = self.push_base(addr);
-        if offset != 0 {
-            self.f.code.i32_const(offset as i32);
-            self.f.code.op(op::I32_ADD);
+        if offset == 0 {
+            return;
         }
+        match addr {
+            // The base comes from a pointer, so the sum may pass 2^32.
+            Addr::Local(_, _) => {
+                self.f.code.op(op::I64_EXTEND_I32_U);
+                self.f.code.i64_const(offset as i64);
+                self.f.code.op(op::I64_ADD);
+                self.narrow();
+            }
+            _ => {
+                self.f.code.i32_const(offset as i32);
+                self.f.code.op(op::I32_ADD);
+            }
+        }
+    }
+
+    /// Turns the 64-bit address or length on the stack into the 32 bits that the memory takes, and stops
+    /// the program if the high half is not zero. Every such narrowing goes through `rt.narrow`, so this
+    /// and `define_narrow` are what a 64-bit memory would change.
+    pub fn narrow(&mut self) {
+        self.call_slot(self.runtime.narrow);
     }
 
     pub fn push_address_wide(&mut self, addr: Addr) {

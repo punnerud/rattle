@@ -1,3 +1,4 @@
+// Modified for Rattle MPE: addresses with a high half stop, and a missing system call is an error. See README.md.
 import { Files, fileCalls } from './files.mjs';
 import { Streams, streamCalls } from './streams.mjs';
 
@@ -7,7 +8,7 @@ export const EINVAL = 22n;
 export const ENOSYS = 38n;
 export const ENOTTY = 25n;
 
-export const ABORT_KINDS = ['abort', 'stack overflow', 'heap overflow', 'type overflow', 'table overflow'];
+export const ABORT_KINDS = ['abort', 'stack overflow', 'heap overflow', 'type overflow', 'table overflow', 'an address above 4 GiB'];
 
 const scratch = new DataView(new ArrayBuffer(8));
 
@@ -86,9 +87,13 @@ export function createHost(io, options = {}) {
   const missing = new Set();
   const decoder = new TextDecoder();
 
-  const bytes = (pointer, size) => new Uint8Array(memory.buffer, Number(pointer & 0xffffffffn), Number(size));
+  // Every address that a system call is given goes through `at`.
+  const at = (pointer) => {
+    if (BigInt.asUintN(64, pointer) >> 32n !== 0n) throw new Aborted(5);
+    return Number(pointer);
+  };
+  const bytes = (pointer, size) => new Uint8Array(memory.buffer, at(pointer), at(size));
   const view = () => new DataView(memory.buffer);
-  const at = (pointer) => Number(pointer & 0xffffffffn);
   const files = options.fileSystem ?? new Files(options.files ?? {}, options.onFile ?? (() => {}));
   for (const folder of options.folders ?? []) files.addFolder(folder);
   const streams = new Streams(files);
@@ -326,13 +331,7 @@ export function createHost(io, options = {}) {
       } else if (handler) {
         table[entry.name] = handler;
       } else {
-        table[entry.name] = () => {
-          if (!missing.has(entry.name)) {
-            missing.add(entry.name);
-            io.stderr(new TextEncoder().encode(`rattle-wasm host: system call ${entry.name} is not provided\n`));
-          }
-          return -ENOSYS;
-        };
+        throw new Error(`system call ${entry.name} is not provided`);
       }
     }
     return memory ? { rattle, sys: table, env: { memory } } : { rattle, sys: table };

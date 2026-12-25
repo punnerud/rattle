@@ -1,3 +1,4 @@
+// Modified for Rattle MPE: addresses of lanes are checked in 64 bits. See README.md.
 use crate::classes::{Class, Scalar, scalar_class};
 use crate::compiler::{Addr, Compiler, Lower, Slot, no};
 use crate::wasm::code::{ValType, op};
@@ -208,12 +209,15 @@ impl<'p> Compiler<'p> {
 
     fn lane_at(&mut self, base: Addr, size: u32) -> Addr {
         let at = self.temp(ValType::I32);
-        self.f.code.i32_const(size as i32);
-        self.f.code.op(op::I32_MUL);
         self.f.code.local_set(at);
         self.push_address(base);
+        self.f.code.op(op::I64_EXTEND_I32_U);
         self.f.code.local_get(at);
-        self.f.code.op(op::I32_ADD);
+        self.f.code.op(op::I64_EXTEND_I32_U);
+        self.f.code.i64_const(size as i64);
+        self.f.code.op(op::I64_MUL);
+        self.f.code.op(op::I64_ADD);
+        self.narrow();
         self.f.code.local_set(at);
         Addr::Local(at, 0)
     }
@@ -482,7 +486,7 @@ impl<'p> Compiler<'p> {
                     self.push_active(*mask, lane)?;
                     self.f.code.if_with(val);
                     self.push_lane_class(*pointers, lane, Class::I64)?;
-                    self.f.code.op(op::I32_WRAP_I64);
+                    self.narrow();
                     self.f.code.local_set(from);
                     self.load(Addr::Local(from, 0), lanes.scalar)?;
                     self.f.code.else_();
@@ -519,7 +523,7 @@ impl<'p> Compiler<'p> {
                     self.push_active(*mask, lane)?;
                     self.f.code.if_();
                     self.push_lane_class(*pointers, lane, Class::I64)?;
-                    self.f.code.op(op::I32_WRAP_I64);
+                    self.narrow();
                     self.f.code.local_set(to);
                     let lane_from = self.offset(from, lane * lanes.size);
                     self.copy(Addr::Local(to, 0), lane_from, lanes.size as u64);
