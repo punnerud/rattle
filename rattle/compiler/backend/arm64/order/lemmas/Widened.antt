@@ -1,0 +1,345 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The pieces of a run with one empty piece more at some steps**, first in the step. A call that starts a thread has no access, so
+-- the code that opens the new thread's gate has no turn of that step to do it in. This gives it one. It is built from the pieces that
+-- there are: `extra` says which steps get one, and `reach` is a step from which on none does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, first_rises
+from native.Bool use ltb
+from native.Decide use dec_le, ℕ_discrete
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (parts : Parts) (extra : (thread step : ℕ) → Bool) (reach : ℕ) (within : (t n : ℕ) → extra t n ≡ true → n < reach) where
+  abbrev pub one : (thread step : ℕ) → ℕ
+  one t n = cond (extra t n) 1 0
+
+  one_low : (t n : ℕ) → one t n ≤ 1
+  one_low t n = go (extra t n)
+    where
+      go : (it : Bool) → cond it 1 0 ≤ 1
+      go true = omega
+      go false = omega
+
+  -- How many empty pieces the steps before `n` got.
+  pub more : (thread step : ℕ) → ℕ
+  more _ zero = 0
+  more t (suc n) = more t n + one t n
+
+  mod _ where
+    unfolding more
+
+    pub more_first : (t : ℕ) → more t 0 ≡ 0
+    more_first _ = refl
+
+    pub more_next : (t n : ℕ) → more t (suc n) ≡ more t n + one t n
+    more_next _ _ = refl
+
+  pub wide_first : (thread step : ℕ) → ℕ
+  wide_first t n = parts.first t n + more t n
+
+  mod _ where
+    unfolding wide_first
+
+    pub first_is : (t n : ℕ) → wide_first t n ≡ parts.first t n + more t n
+    first_is _ _ = refl
+
+  wide_next : (t n : ℕ) → wide_first t (suc n) ≡ parts.first t (suc n) + (more t n + one t n)
+  wide_next t n = first_is t (suc n) ∙ ap (λ m. parts.first t (suc n) + m) (more_next t n)
+
+  wide_step : (t n : ℕ) → wide_first t n ≤ wide_first t (suc n)
+  wide_step t n =
+      let a = first_is t n in
+      let b = wide_next t n in
+      let c = parts.rises t n in
+      omega only (a, b, c)
+
+  wide_rises : (t low high : ℕ) → low ≤ high → wide_first t low ≤ wide_first t high
+  wide_rises t low zero under =
+      let same : low ≡ 0 = omega only (under) in
+      subst⁻¹ (λ n. wide_first t n ≤ wide_first t 0) same (omega)
+  wide_rises t low (suc high) under =
+      go (ℕ_discrete low (suc high)) (λ less. wide_rises t low high less)
+    where
+      go : Dec (low ≡ suc high) → (low ≤ high → wide_first t low ≤ wide_first t high) → wide_first t low ≤ wide_first t (suc high)
+      go (yes same) _ = subst⁻¹ (λ n. wide_first t n ≤ wide_first t (suc high)) same (omega)
+      go (no other) earlier =
+          let a = earlier (omega only (under, other)) in
+          let b = wide_step t high in
+          omega only (a, b)
+
+  -- ## The last step that begins at or before a slot, among the first ones
+
+  last : (thread slot limit : ℕ) → ℕ
+  last _ _ zero = 0
+  last t j (suc n) = cond (ltb j (wide_first t (suc n))) (last t j n) (suc n)
+
+  last_begun : (t j n : ℕ) → wide_first t (last t j n) ≤ j
+  unfolding last
+  last_begun t j zero =
+      let a = first_is t 0 in
+      let b = parts.is_first t in
+      let c = more_first t in
+      omega only (a, b, c)
+  last_begun t j (suc n) = go (ltb j (wide_first t (suc n))) refl (last_begun t j n)
+    where
+      go : (past : Bool) → ltb j (wide_first t (suc n)) ≡ past → wide_first t (last t j n) ≤ j
+          → wide_first t (cond past (last t j n) (suc n)) ≤ j
+      go true _ earlier = earlier
+      go false is _ = grind_qf only is
+
+  last_greatest : (t j n m : ℕ) → m ≤ n → wide_first t m ≤ j → m ≤ last t j n
+  unfolding last
+  last_greatest _ _ zero _ low _ = omega only (low)
+  last_greatest t j (suc n) m low begun =
+      go (ltb j (wide_first t (suc n))) refl (ℕ_discrete m (suc n)) (λ less. last_greatest t j n m less begun)
+    where
+      go : (past : Bool) → ltb j (wide_first t (suc n)) ≡ past → Dec (m ≡ suc n) → (m ≤ n → m ≤ last t j n)
+          → m ≤ cond past (last t j n) (suc n)
+      go true is (yes same) _ =
+          let over : j < wide_first t (suc n) = grind_qf only is in
+          let as_n : wide_first t m ≡ wide_first t (suc n) = ap (wide_first t) same in
+          absurd (omega only (over, as_n, begun))
+      go true _ (no other) earlier = earlier (omega only (low, other))
+      go false _ _ _ = omega only (low)
+
+  -- How far to look for the step of a slot.
+  far : (thread slot : ℕ) → ℕ
+  far t j = cond (ltb reach (parts.number t j)) (parts.number t j) reach
+
+  far_reach : (t j : ℕ) → reach ≤ far t j
+  unfolding far
+  far_reach t j = go (ltb reach (parts.number t j)) refl
+    where
+      go : (over : Bool) → ltb reach (parts.number t j) ≡ over → reach ≤ cond over (parts.number t j) reach
+      go true is = grind_qf only is
+      go false _ = omega
+
+  far_number : (t j : ℕ) → parts.number t j ≤ far t j
+  unfolding far
+  far_number t j = go (ltb reach (parts.number t j)) refl
+    where
+      go : (over : Bool) → ltb reach (parts.number t j) ≡ over → parts.number t j ≤ cond over (parts.number t j) reach
+      go true _ = omega
+      go false is = grind_qf only is
+
+  pub wide_number : (thread slot : ℕ) → ℕ
+  wide_number t j = last t j (far t j)
+
+  wide_begun : (t j : ℕ) → wide_first t (wide_number t j) ≤ j
+  unfolding wide_number
+  wide_begun t j = last_begun t j (far t j)
+
+  -- From `reach` on no step gets an empty piece.
+  more_stays : (t n : ℕ) → reach ≤ n → more t (suc n) ≡ more t n
+  more_stays t n over = go (extra t n) refl
+    where
+      go : (it : Bool) → extra t n ≡ it → more t (suc n) ≡ more t n
+      go true is = absurd (omega only (within t n is, over))
+      go false is =
+          let none_here : one t n ≡ 0 = ap (λ b. cond b 1 0) is in
+          let next = more_next t n in
+          omega only (next, none_here)
+
+  wide_in : (t n j : ℕ) → wide_first t n ≤ j → j < wide_first t (suc n) → wide_number t j ≡ n
+  unfolding wide_number
+  wide_in t n j low high =
+      let found = last_begun t j (far t j) in
+      let not_past : last t j (far t j) ≤ n = elim (dec_le (suc n) (last t j (far t j))) [
+          | yes past ↦
+              let later = wide_rises t (suc n) (last t j (far t j)) past in
+              absurd (omega only (later, found, high))
+          | no under ↦ omega only (under)
+        ] in
+      let near : n ≤ far t j = elim (dec_le reach n) [
+          | yes over ↦ absurd_or over
+          | no under ↦
+              let a = far_reach t j in
+              omega only (under, a)
+        ] in
+      let at_least = last_greatest t j (far t j) n near low in
+      omega only (not_past, at_least)
+    where
+      -- A step past `reach` has its slots where the pieces that there were had them.
+      absurd_or : reach ≤ n → n ≤ far t j
+      absurd_or over =
+          let stays = more_stays t n over in
+          let here = first_is t n in
+          let next = first_is t (suc n) in
+          let c = more t n in
+          let in_step : parts.number t (j - c) ≡ n =
+              parts.is_in t n (j - c) (omega only (here, low)) (omega only (here, next, stays, low, high)) in
+          let rising = parts.numbers_rise t (j - c) j (omega) in
+          let a = far_number t j in
+          omega only (in_step, rising, a)
+
+  last_within : (t j n : ℕ) → last t j n ≤ n
+  unfolding last
+  last_within _ _ zero = omega
+  last_within t j (suc n) = go (ltb j (wide_first t (suc n))) (last_within t j n)
+    where
+      go : (past : Bool) → last t j n ≤ n → cond past (last t j n) (suc n) ≤ suc n
+      go true earlier = omega only (earlier)
+      go false _ = omega
+
+  wide_rising : (t i j : ℕ) → i ≤ j → wide_number t i ≤ wide_number t j
+  unfolding wide_number far
+  wide_rising t i j low =
+      let found = last_begun t i (far t i) in
+      let begun : wide_first t (last t i (far t i)) ≤ j = omega only (found, low) in
+      let rising = parts.numbers_rise t i j low in
+      let further : far t i ≤ far t j = go (ltb reach (parts.number t i)) refl rising in
+      let near : last t i (far t i) ≤ far t j = omega only (last_within t i (far t i), further) in
+      last_greatest t j (far t j) (last t i (far t i)) near begun
+    where
+      go : (over : Bool) → ltb reach (parts.number t i) ≡ over → parts.number t i ≤ parts.number t j
+          → cond over (parts.number t i) reach ≤ far t j
+      go true _ rising =
+          let a = far_number t j in
+          omega only (rising, a)
+      go false _ _ = far_reach t j
+
+  -- ## Where each piece is
+
+  -- Past all that the pieces of a step have.
+  pub top : (thread slot count : ℕ) → ℕ
+  top _ _ zero = 0
+  top t s (suc count) =
+      cond (ltb (parts.offset t s + parts.size t s) (top t (suc s) count)) (top t (suc s) count) (parts.offset t s + parts.size t s)
+
+  top_over : (t s count at : ℕ) → s ≤ at → at < s + count → parts.offset t at + parts.size t at ≤ top t s count
+  unfolding top
+  top_over _ _ zero _ low high = absurd (omega only (low, high))
+  top_over t s (suc count) at low high =
+      go (ltb (parts.offset t s + parts.size t s) (top t (suc s) count)) refl (ℕ_discrete at s)
+        (λ a b. top_over t (suc s) count at a b)
+    where
+      go : (more_after : Bool) → ltb (parts.offset t s + parts.size t s) (top t (suc s) count) ≡ more_after → Dec (at ≡ s)
+          → (suc s ≤ at → at < suc s + count → parts.offset t at + parts.size t at ≤ top t (suc s) count)
+          → parts.offset t at + parts.size t at
+            ≤ cond more_after (top t (suc s) count) (parts.offset t s + parts.size t s)
+      go true is (yes same) _ =
+          let under : parts.offset t s + parts.size t s < top t (suc s) count = grind_qf only is in
+          let as_s : parts.offset t at + parts.size t at ≡ parts.offset t s + parts.size t s =
+              ap (λ u. parts.offset t u + parts.size t u) same in
+          omega only (under, as_s)
+      go true _ (no other) later = later (omega only (low, other)) (omega only (high))
+      go false _ (yes same) _ =
+          let as_s : parts.offset t at + parts.size t at ≡ parts.offset t s + parts.size t s =
+              ap (λ u. parts.offset t u + parts.size t u) same in
+          omega only (as_s)
+      go false is (no other) later =
+          let over : top t (suc s) count ≤ parts.offset t s + parts.size t s = grind_qf only is in
+          let a = later (omega only (low, other)) (omega only (high)) in
+          omega only (over, a)
+
+  abbrev pub step_top : (thread step : ℕ) → ℕ
+  step_top t n = top t (parts.first t n) (parts.first t (suc n) - parts.first t n)
+
+  -- What a slot of step `n` is: the empty piece, one of those that were there, or past the step.
+  data Place : Type 0 where
+    empty : Place
+    was : (slot : ℕ) → Place
+    past : Place
+
+  abbrev place_in : (thread step slot : ℕ) → (inside first : Bool) → Place
+  place_in t n j inside first = cond inside (cond first empty (was (j - (more t n + one t n)))) past
+
+  place : (thread slot : ℕ) → Place
+  place t j =
+      let n = wide_number t j in
+      place_in t n j (ltb j (wide_first t (suc n))) (ltb j (wide_first t n + one t n))
+
+  abbrev place_of : (thread step slot : ℕ) → Place
+  place_of t n j = place_in t n j (ltb j (wide_first t (suc n))) (ltb j (wide_first t n + one t n))
+
+  offset_of : (thread step slot : ℕ) → Place → ℕ
+  offset_of _ _ _ empty = 0
+  offset_of t _ _ (was s) = parts.offset t s
+  offset_of t n j past = step_top t n + j
+
+  size_of : (thread : ℕ) → Place → ℕ
+  size_of _ empty = 0
+  size_of t (was s) = parts.size t s
+  size_of _ past = 0
+
+  wide_offset : (thread slot : ℕ) → ℕ
+  wide_offset t j = offset_of t (wide_number t j) j (place t j)
+
+  wide_size : (thread slot : ℕ) → ℕ
+  wide_size t j = size_of t (place t j)
+
+  -- A slot of a step that isn't the empty piece is one of the step's own pieces.
+  in_old : (t n j : ℕ) → wide_first t n + one t n ≤ j → j < wide_first t (suc n)
+      → (parts.first t n ≤ j - (more t n + one t n)) × (j - (more t n + one t n) < parts.first t (suc n))
+  in_old t n j low high =
+      let a = first_is t n in
+      let b = wide_next t n in
+      (omega only (a, low), omega only (b, high, low, a))
+
+  wide_apart : (t j later : ℕ) → j < later → wide_number t j ≡ wide_number t later
+      → wide_offset t j + wide_size t j ≤ wide_offset t later
+  unfolding wide_offset wide_size place offset_of size_of
+  wide_apart t j later less same =
+      let n = wide_number t j in
+      let begun = wide_begun t j in
+      let by_tests = go n (ltb j (wide_first t (suc n))) refl (ltb j (wide_first t n + one t n)) refl
+          (ltb later (wide_first t (suc n))) refl (ltb later (wide_first t n + one t n)) refl begun in
+      subst (λ m. offset_of t n j (place_of t n j) + size_of t (place_of t n j) ≤ offset_of t m later (place_of t m later))
+        same by_tests
+    where
+      -- The offset and size of a slot of step `n`, by the two tests.
+      At : (n s : ℕ) → (inside first : Bool) → Type 0
+      At n s inside first =
+          offset_of t (wide_number t s) s (place_in t (wide_number t s) s inside first) ≡ offset_of t n s (place_in t n s inside first)
+
+      go : (n : ℕ) → (a : Bool) → ltb j (wide_first t (suc n)) ≡ a → (b : Bool) → ltb j (wide_first t n + one t n) ≡ b
+          → (c : Bool) → ltb later (wide_first t (suc n)) ≡ c → (d : Bool) → ltb later (wide_first t n + one t n) ≡ d
+          → wide_first t n ≤ j
+          → offset_of t n j (place_in t n j a b) + size_of t (place_in t n j a b) ≤ offset_of t n later (place_in t n later c d)
+      go _ true _ true _ _ _ _ _ _ = omega
+      go n _ _ _ _ true _ true two begun =
+          let under : later < wide_first t n + one t n = grind_qf only two in
+          let single = one_low t n in
+          absurd (omega only (under, begun, less, single))
+      go n false one_is b _ true c_is _ _ _ =
+          let over : wide_first t (suc n) ≤ j = grind_qf only one_is in
+          let under : later < wide_first t (suc n) = grind_qf only c_is in
+          absurd (omega only (over, under, less))
+      go n false _ _ _ false _ _ _ _ =
+          let beyond : step_top t n + j + 0 ≤ step_top t n + later = omega only (less) in
+          beyond
+      go n true a_is false b_is false _ _ _ _ =
+          let high : j < wide_first t (suc n) = grind_qf only a_is in
+          let low : wide_first t n + one t n ≤ j = grind_qf only b_is in
+          let old = in_old t n j low high in
+          let under = top_over t (parts.first t n) (parts.first t (suc n) - parts.first t n) (j - (more t n + one t n)) old.0
+              (omega only (old.0, old.1)) in
+          omega only (under)
+      go n true a_is false b_is true c_is false d_is _ =
+          let high : j < wide_first t (suc n) = grind_qf only a_is in
+          let low : wide_first t n + one t n ≤ j = grind_qf only b_is in
+          let high_later : later < wide_first t (suc n) = grind_qf only c_is in
+          let low_later : wide_first t n + one t n ≤ later = grind_qf only d_is in
+          let old = in_old t n j low high in
+          let old_later = in_old t n later low_later high_later in
+          let shift = more t n + one t n in
+          let number = parts.is_in t n (j - shift) old.0 old.1 in
+          let number_later = parts.is_in t n (later - shift) old_later.0 old_later.1 in
+          parts.apart t (j - shift) (later - shift) (omega only (less, low, first_is t n)) (number ∙ sym number_later)
+
+  pub widened : Parts
+  widened = record {
+    first = wide_first;
+    number = wide_number;
+    offset = wide_offset;
+    size = wide_size;
+    limit = parts.limit;
+    is_first = λ t. first_is t 0 ∙ ap (λ m. parts.first t 0 + m) (more_first t) ∙ ap (λ m. m + 0) (parts.is_first t);
+    numbers_rise = wide_rising;
+    rises = wide_step;
+    is_begun = wide_begun;
+    is_in = wide_in;
+    apart = wide_apart;
+  }

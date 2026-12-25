@@ -290,7 +290,8 @@ from what their loads found, and the pieces of a step have its bytes, each once.
 It has an event for each byte that a step loads or stores, with the step's kind, thread and place, and a barrier for each barrier
 word. It has no load, no store but the first values, and no barrier that no step makes. It has each start that `spawns` says a
 step makes (`started_by`, `started_at`), and no other; for programs on ARM64 that is `spawns_at`, a granted `pthread_create`.
-The single-copy atomic parts of an access are one, and the calls of the system lie between the program's barriers. `IsFormed`:
+So no two calls of a run that has such a graph give the same number
+(`one_call_per_number` in `GatedRun`); the number is one for each start, not the `pthread_t`. The single-copy atomic parts of an access are one, and the calls of the system lie between the program's barriers. `IsFormed`:
 thread 0 has the first values alone, each load has a source, the stores to a byte come one after the other, the halves of an
 update are paired, and what is one with an access is an access.
 
