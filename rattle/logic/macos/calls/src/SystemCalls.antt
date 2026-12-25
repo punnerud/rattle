@@ -95,61 +95,27 @@ sending_flags = has_only_the_bits 0x8_0080
 abbrev pub receiving_flags : (flags : ℕ) → Bool
 receiving_flags = has_only_the_bits 0xc2
 
--- What macOS's `recvmsg` writes of its header. XNU's `recvmsg_nocancel` (bsd/kern/uipc_syscalls.c, xnu-12377.1.9)
--- copies the header in, and after a success copies all of it out again, `copyout(msghdrp, uap->msg, size_of_msghdr)`,
--- which for a 64-bit process is the 48 bytes of `struct user64_msghdr`: `msg_flags` at 44 to 47 is the last field. Linux
--- writes only the fields that it changes. So on macOS every byte from 0 to 47 may change, also one that another thread
--- writes while the call waits. Nothing past 47 does. A program that received on a Mac, with a thread that filled a
--- 64-byte header with 0xEE while the call waited, found 0 to 47 written back.
-mod _ (header : Pointer) where
-  abbrev pub besides_received : (flags : ℕ) (address : Option Buffer) → Footprint
-  besides_received flags none = record {
-    arguments = [ flags, 0, 0, 0, 0, 1, 1 ];
-    sent = [];
-    filled = [ field_at header 0 48 ];
-  }
-  besides_received flags (some it) = record {
-    arguments = [ flags, 1, 1, 0, 0, 1, 1 ];
-    sent = [ field_at header 8 4 ];
-    filled = [ it, field_at header 0 48 ];
-  }
-
--- Linux's `message_footprint`, with that in place of Linux's fields.
-abbrev pub received_footprint : (header list : Bytes) → List Value → Option Footprint
-received_footprint header list [ int u32 (pos descriptor), ptr start, int u32 (pos flags) ] = do
-  it ← header_in header
-  let more = besides_received start flags it.address
-  own ← list_footprint true descriptor it.list it.count more.arguments list
-  only_if (receiving_flags flags && all (may_list true (header_at start)) own.filled)
-      (record own { sent = own.sent ++ more.sent; filled = own.filled ++ more.filled })
-received_footprint _ _ _ = none
-
-abbrev pub receive_message : SystemCall
-receive_message = record (message true receiving_flags) { footprint = received_footprint }
-
--- **A limit of ours, and not macOS's rule:** a call of `kevent` here has its event list, which it fills, apart from what
--- it sends, the change list and the timeout. kevent(2) lets a program pass one array as both lists. The kernel then
--- reads each change after it has written what it says of the changes before it (XNU, bsd/kern/kern_event.c,
--- `kevent_internal`), so what a request shows as sent may not be what the kernel reads. That call is undefined here.
-abbrev pub overlap : Buffer → Buffer → Bool
-overlap a b = ltb a.start.address (b.start.address + b.size) && ltb b.start.address (a.start.address + a.size)
-
-abbrev pub keep_sent_apart : Footprint → Option Footprint
-keep_sent_apart it =
-    only_if (all (λ (own : Buffer). all (λ (other : Buffer). not (overlap own other)) it.filled) it.sent) it
-
-abbrev pub sends_apart : Option SystemCall → Option SystemCall
-sends_apart none = none
-sends_apart (some call) = some (record call {
-  footprint = λ header list operands. call.footprint header list operands >>= keep_sent_apart;
-})
-
 -- A panic's message, which goes to the standard error as `write` would send it; those whose buffers are in a list;
 -- the one that never returns; and messages on a socket. Sending takes `MSG_DONTWAIT` and `MSG_NOSIGNAL`, and
 -- receiving `MSG_PEEK`, `MSG_WAITALL` and `MSG_DONTWAIT`.
 --
 -- A message's header is Linux's, which macOS's 48-byte `struct msghdr` lies in: the same fields at the same offsets.
--- What `recvmsg` may change of it is macOS's own, `receive_message` below.
+--
+-- **macOS's `recvmsg` stores more of the header than this table says may change, and no proved program can see that.**
+-- It is Linux's here (`message true`): bytes 8-11 (with a name), 40-47 and 48-51 may change. XNU's `recvmsg_nocancel`
+-- (bsd/kern/uipc_syscalls.c, xnu-12377.1.9) copies all 48 bytes of the header in and, after a success, all of them out
+-- again. It changes `msg_namelen` (8-11), `msg_controllen` (40-43) and `msg_flags` (44-47), and stores every other
+-- byte with the value that it read. After a failure it stores nothing. A thread that reads such a byte meanwhile sees
+-- the same value, whether macOS has stored it again or not. A thread that writes one meanwhile would have its write
+-- undone, and no proved program has one: the start of a call loads all of `row.header operands` by a plain access of
+-- the caller (`start_call`, `semantics/machine/src/World.antt`: "A system call makes plain accesses as the calling
+-- thread, and synchronizes with nothing. So a conflicting access during it races with the request or with the reply."),
+-- and the caller does nothing until the reply that a writer could synchronize with. That `recvmsg`'s header holds all
+-- 48 is `recvmsg_loads_its_header` in `host`. C code that writes the header during the call is outside this.
+-- `tests/msghdr.c` holds what is said of the bytes against the macOS that runs it.
+--
+-- The header that is loaded has 56 bytes, as Linux's: bytes 48-55 lie past macOS's header. The program has to own 8
+-- bytes that macOS never touches, which is stricter.
 -- macOS's list's length and control data's size are 32 bits, with 4 bytes after each, where its flags are after
 -- the second. Linux's reads each of those as 64 bits, so it is only ever stricter: the control data's word has to
 -- be 0, and a length that doesn't fit in 32 bits is more than 1024, which it refuses. It loads 56 bytes, 8 more
@@ -163,9 +129,8 @@ macos_calls name =
           (cond (same_name name "pwritev") (some (vectored false at_offset))
             (cond (same_name name "exit") (some exit_group) (
               cond (same_name name "sendmsg") (some (message false sending_flags)) (
-                cond (same_name name "recvmsg") (some receive_message) (
-                  cond (same_name name "kevent") (sends_apart (find_row name rows))
-                    (find_row name rows)))))))))
+                cond (same_name name "recvmsg") (some (message true receiving_flags)) (
+                  find_row name rows))))))))
 
 -- The test of the row that has this name, for `RattleMacosSignatures`.
 abbrev pub row_test : (name : String) → (argument : ℕ → ℕ) → Bool
