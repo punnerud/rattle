@@ -1,8 +1,20 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- **A whole program that starts threads, on macOS.** Each run of its words that Arm's rules allow, a graph of accesses, is one in
--- which the threads take turns: of the words as they lie, with no gate, and each thread after a call that started it (`Starts`). The
--- process of the source follows those turns (`Forking.follows`), and no such turns have a race.
+-- **A whole program that starts threads, on macOS.** Take a run of its words that Arm's rules allow: a graph of accesses that is
+-- formed and allowed, with what each thread ran (`Spawned.threads_in_turns`). Then there are turns of the words as they lie, with no
+-- gate, each thread after a call that started it (`Starts`), in which every load gets what the graph has for it and memory ends as the
+-- graph's newest stores left it; the process of the source comes to where those turns are (`Forking.follows`), and no such turns
+-- have a race. The order of the atomic accesses that `threads_in_turns` also says (`not_ob`, `versions`) is of the turns with gates
+-- and isn't carried over: what the program observes is in `gets` and `follows`.
+--
+-- Two limits are in the premises on the run:
+-- * `all_started`: no thread of the run but the first runs without a `pthread_create` of the program's words that started it. So a
+--   thread that foreign C begins is outside.
+-- * `end` (`size`, `is_size`): the graph is finite, as long as one likes. A part of an endless run counts when it is itself a graph
+--   that is formed and allowed, with its run; that an endless run has such parts that reach as far as one likes isn't proved.
+--
+-- No premise says what memory holds from `parts.limit` on: the run is moved to a graph where those addresses are out of the way of
+-- the gates (`Cleared`).
 
 from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
@@ -64,7 +76,22 @@ from Rattle.arm64_order.specs.Lemmas.Machine use There
 from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, gave
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use spawns_at
 from Rattle.arm64_order.specs.Lemmas.Spawned use done_at, its_graph, more_of, the_bound, wide_parts
+use Rattle.arm64_order.specs.Lemmas.Cleared
 from Rattle.arm64_order.specs.Lemmas.Threads use Code, Done
+from Rattle.arm64_order.specs.Lemmas.Cleared use
+    SameTurns, allowed_same, cleared_free, cleared_low, loads_low, moved, moved_low, moved_once, race_same, started_same, starts_same,
+    turns_same
+from Rattle.arm64_order.specs.Lemmas.Dropped use WithoutGates, keeps_barriers_gated, no_races_gated, without_gates
+from Rattle.arm64_order.specs.Lemmas.Granting use capped, gate_of, gates, its_gate, started
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, NoRaces
+from Rattle.arm64_order.specs.Lemmas.Spawned use InTurnsToo, threads_in_turns
+from Rattle.arm64_order.specs.Lemmas.Starting use lag, runs
+from Rattle.arm64_order.specs.Lemmas.Spawned use done_at
+from Rattle.arm64_theorems.specs.Lemmas.Safe use never_races, sound
+use Rattle.arm64_theorems.specs.Lemmas.Forking
+from Rattle.arm64_darwin.specs.Lemmas.Starting use
+    keeps_barriers_on_macos_with_starts, never_race_on_macos_with_starts, starting_fits
+from Prim.Native.Nat use zero, ◌*◌
 from Rattle.arm64_order.specs.Lemmas.Widened use limit_is
 from Rattle.arm64_theorems.specs.Lemmas.Forking use Followed
 from Prim.Native.Nat use suc, ◌<◌
@@ -115,19 +142,60 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         (has_of_words word_at start parts g r is_run ram has is_known is_dependency) formed size is_size)
       (all_started : (t n : ℕ) → r.ran t n → ¬ (t ≡ 0)
         → (u : ℕ) × (m : ℕ) × (r.ran u m) × (spawns_at word_at (r.before u m) ≡ some t)) where
-    -- The steps' pieces, with one empty piece more where a call starts a thread. All that follows is said of these.
+    -- The run over the graph in which the addresses from the limit on are out of the way (`Cleared`): the gates there hold 0.
+    abbrev pub cl_graph : Graph
+    cl_graph = Cleared.its_graph word_at start parts g r is_run ram has is_known is_dependency
+
+    abbrev pub cl_run : Run (arm64 word_at) start parts cl_graph
+    cl_run = Cleared.its_run word_at start parts g r is_run ram has is_known is_dependency
+
+    abbrev pub cl_is_run : IsRun (arm64 word_at) start parts cl_graph cl_run
+    cl_is_run = Cleared.its_is_run word_at start parts g r is_run ram has is_known is_dependency
+
+    abbrev pub cl_ram : (address : ℕ) → ℕ
+    cl_ram = Cleared.its_ram word_at start parts g r is_run ram has is_known is_dependency
+
+    abbrev pub cl_has : HasEvents (arm64 word_at) start parts cl_graph cl_run cl_ram (spawns_at word_at)
+    cl_has = Cleared.its_events word_at start parts g r is_run ram has is_known is_dependency
+
+    abbrev pub cl_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts cl_graph cl_run cl_is_run cl_ram cl_has t j)
+    cl_known = Cleared.its_known word_at start parts g r is_run ram has is_known is_dependency
+
+    abbrev pub cl_dependency : (load store : ℕ) → Dec (ByWords word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known load store)
+    cl_dependency = Cleared.its_dependency word_at start parts g r is_run ram has is_known is_dependency
+
+    abbrev pub cl_full : Graph
+    cl_full = its_graph word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency
+
+    abbrev pub cl_formed : IsFormed cl_full
+    cl_formed = Cleared.its_formed word_at start parts g r is_run ram has is_known is_dependency formed
+
+    abbrev pub cl_allowed : IsAllowed cl_full
+    cl_allowed = Cleared.its_allowed word_at start parts g r is_run ram has is_known is_dependency allowed
+
+    abbrev pub cl_asked : FromRun word_at start parts cl_full
+        (run_of_words word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency)
+        (is_run_of_words word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency) cl_ram
+        (has_of_words word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency) cl_formed size is_size
+    cl_asked = Cleared.its_asked word_at start parts g r is_run ram has is_known is_dependency formed size is_size asked
+
+    -- The steps' pieces, with one empty piece more where a call starts a thread. All that follows is said of these. They are computed
+    -- from the run over the cleared graph, which has the same steps.
     abbrev pub the_parts : Parts
-    the_parts = wide_parts word_at start parts g r is_run ram has is_known is_dependency formed allowed size is_size asked all_started
+    the_parts = wide_parts word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency cl_formed cl_allowed size
+        is_size cl_asked all_started
 
     abbrev wider_limit : table_at macos + table_size macos ≤ the_parts.limit
     wider_limit = subst⁻¹ (λ n. table_at macos + table_size macos ≤ n) (limit_is parts _ _ _) is_wide
 
     abbrev pub its_bound : ℕ
-    its_bound = the_bound word_at start parts g r is_run ram has is_known is_dependency formed allowed size is_size asked all_started
+    its_bound = the_bound word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency cl_formed cl_allowed size
+        is_size cl_asked all_started
 
     -- Where the access at slot `s` of `parts` is among them.
     abbrev pub wide_slot : (thread slot : ℕ) → ℕ
-    wide_slot t s = s + more_of word_at start parts g r is_run ram has is_known is_dependency formed allowed size is_size asked all_started t (suc (parts.number t s))
+    wide_slot t s = s + more_of word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency cl_formed cl_allowed
+        size is_size cl_asked all_started t (suc (parts.number t s))
 
     -- **The words as they lie**, without gates.
     abbrev pub its_words : Code
@@ -185,4 +253,138 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
             → (race.other ≡ 0) ⊎ IsStarted word_at start the_parts its_bound ram others race.other → ⊥
 
       pub source_theorem : InSource
-      source_theorem = ?
+      source_theorem = record {
+        turns = without.kept;
+        may = real_may;
+        in_order = real_in_order;
+        is_done = λ t s low ran. subst (λ slots. wide_slot t s < slots t) (same without.kept).slot (kept_done t s low ran);
+        gets = λ t s a low ran reads.
+            let done : wide_slot t s < (run its_words cl_ram without.kept).slot t = kept_done t s low ran in
+            let got = it.gets t s a low ran reads in
+            let both = without.alike.gave t (skip_of t) (gate_past t s low ran) (wide_slot t s) a done in
+            sym (ap (λ gave. gave t (wide_slot t s) a) (same without.kept).gave)
+            ∙ both ∙ ap (λ m. (run gated cl_ram it.turns).gave t m a) (sym (is_after t s)) ∙ got;
+        untouched = λ a low none_stores.
+            kept_memory a low
+            ∙ it.untouched a low (λ y stores at_a. none_stores y stores (moved_once parts.limit _ _ (at_a ∙ sym (moved_there a low))))
+            ∙ cleared_low parts.limit ram a low;
+        written = λ a x low stores at_a newest.
+            kept_memory a low
+            ∙ it.written a x low stores (ap (moved parts.limit) at_a ∙ moved_there a low)
+                (λ y stores_y at_y. newest y stores_y (moved_once parts.limit _ _ (at_y ∙ sym (moved_there a low))));
+        follows = Forking.follows (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet))
+            word_at is_image none_outside asks calls start the_parts wider_limit origin source
+            (never_races (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+              calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path)
+              (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+            (sound (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+              calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path)
+              (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+            (apart (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+              calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path)
+              (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+            starts.writable_is_loaded (AtStart address_of may_call own.image quiet) to_system
+            (unborn (silent_steps quiet) abi (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+              calls has_stack origin before (runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path)
+              (AtStart address_of may_call own.image quiet) to_system start the_parts wider_limit)
+            its_bound ram as_origin
+            (starting_fits address_of may_call quiet abi own source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
+                  has_stack origin before path to_system start the_parts wider_limit darwin ram starts_as)
+            without.kept real_may real_in_order;
+        no_race = never_race_on_macos_with_starts address_of may_call quiet abi own source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
+                  has_stack origin before path to_system start the_parts wider_limit darwin ram starts_as as_origin its_bound;
+      }
+        where
+          agree : (a : ℕ) → a < the_parts.limit → cl_ram a ≡ ram a
+          agree a low = cleared_low parts.limit ram a (subst (λ n. a < n) (limit_is parts _ _ _) low)
+
+          gated : Code
+          gated = started word_at start the_parts its_bound
+
+          shut : (t at : ℕ) → gates word_at start the_parts its_bound t ≡ some at → cl_ram at ≡ 0
+          shut t at has =
+              let is : at ≡ gate_of word_at start the_parts its_bound (capped word_at start the_parts its_bound t) =
+                its_gate word_at start the_parts its_bound t at has in
+              let number : ℕ = capped word_at start the_parts its_bound t in
+              let limit : the_parts.limit ≡ parts.limit = limit_is parts _ _ _ in
+              let whole : at ≡ parts.limit + 4 * number + 1 = omega only (is, limit) in
+              ap cl_ram whole ∙ cleared_free parts.limit ram number
+
+          same : (turns : List ℕ) → SameTurns its_words the_parts.limit cl_ram ram agree
+              (loads_low word_at start the_parts its_bound cl_ram ram agree) turns
+          same turns = turns_same word_at start the_parts its_bound cl_ram ram agree turns
+
+          no_races : NoRaces gated cl_ram
+          no_races =
+              no_races_gated word_at start the_parts its_bound cl_ram shut λ turns allowed in_order race one other.
+                never_race_on_macos_with_starts address_of may_call quiet abi own source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
+                  has_stack origin before path to_system start the_parts wider_limit darwin ram starts_as as_origin its_bound turns
+                  (allowed_same word_at start the_parts its_bound cl_ram ram agree turns allowed)
+                  (starts_same word_at start the_parts its_bound cl_ram ram agree turns in_order)
+                  (race_same word_at start the_parts its_bound cl_ram ram agree turns race)
+                  (elim one [ | inl first ↦ inl first | inr started ↦ inr (started_same word_at start the_parts its_bound cl_ram ram agree turns race.one started) ])
+                  (elim other [ | inl first ↦ inl first | inr started ↦ inr (started_same word_at start the_parts its_bound cl_ram ram agree turns race.other started) ])
+
+          barriers : KeepsBarriers gated cl_ram
+          barriers =
+              keeps_barriers_gated word_at start the_parts its_bound cl_ram shut λ turns allowed in_order t which can.
+                let it_same = same turns in
+                let fenced =
+                  keeps_barriers_on_macos_with_starts address_of may_call quiet abi own source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
+                  has_stack origin before path to_system start the_parts wider_limit darwin ram starts_as as_origin its_bound turns
+                    (allowed_same word_at start the_parts its_bound cl_ram ram agree turns allowed)
+                    (starts_same word_at start the_parts its_bound cl_ram ram agree turns in_order) t
+                    (elim which [ | inl first ↦ inl first | inr started ↦ inr (started_same word_at start the_parts its_bound cl_ram ram agree turns t started) ])
+                    (sym (ap (λ slots. its_words.can t (slots t) ((run its_words cl_ram turns).gave t)) it_same.slot
+                        ∙ ap (λ gave. its_words.can t ((run its_words ram turns).slot t) (gave t)) it_same.gave) ∙ can)
+                in
+                ap (λ slots. its_words.is_fenced t (slots t) ((run its_words cl_ram turns).gave t)) it_same.slot
+                ∙ ap (λ gave. its_words.is_fenced t ((run its_words ram turns).slot t) (gave t)) it_same.gave
+                ∙ fenced
+
+          it : InTurnsToo word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency cl_formed cl_allowed size is_size
+              cl_asked all_started no_races barriers
+          it = threads_in_turns word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency cl_formed cl_allowed size
+              is_size cl_asked all_started no_races barriers
+
+          without : WithoutGates word_at start the_parts its_bound cl_ram it.turns
+          without = without_gates word_at start the_parts its_bound cl_ram shut it.turns it.may
+
+          real_may : Allowed its_words ram without.kept
+          real_may = allowed_same word_at start the_parts its_bound cl_ram ram agree without.kept without.may
+
+          real_in_order : Starts word_at start the_parts its_bound ram without.kept
+          real_in_order = starts_same word_at start the_parts its_bound cl_ram ram agree without.kept without.in_order
+
+          -- A thread's turns at its gate: none for the first, one for each other.
+          skip_of : (thread : ℕ) → ℕ
+          skip_of zero = 0
+          skip_of (suc _) = 1
+
+          gate_past : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+              → lag (gates word_at start the_parts its_bound) t ((run gated cl_ram it.turns).slot t) ((run gated cl_ram it.turns).gave t)
+                ≡ runs (skip_of t)
+          gate_past zero s low ran = it.past_gate zero s low ran
+          gate_past (suc u) s low ran = it.past_gate (suc u) s low ran
+
+          -- A thread's slot in the turns with gates is the one in the turns without, after its gate.
+          is_after : (t s : ℕ) → done_at word_at start parts cl_graph cl_run cl_is_run cl_ram cl_has cl_known cl_dependency cl_formed cl_allowed size
+                is_size cl_asked all_started t s ≡ skip_of t + wide_slot t s
+          is_after zero s = omega
+          is_after (suc u) s = omega
+
+          kept_done : (t s : ℕ) → s < parts.first t (suc (parts.number t s)) → r.ran t (parts.number t s)
+              → wide_slot t s < (run its_words cl_ram without.kept).slot t
+          kept_done t s low ran =
+              let done = it.is_done t s low ran in
+              let slots = without.alike.slots t (skip_of t) (gate_past t s low ran) in
+              let at = is_after t s in
+              omega only (done, slots, at)
+
+          kept_memory : (a : ℕ) → a < parts.limit → (run its_words ram without.kept).memory a ≡ (run gated cl_ram it.turns).memory a
+          kept_memory a low =
+              let low' : a < the_parts.limit = subst⁻¹ (λ n. a < n) (limit_is parts _ _ _) low in
+              sym ((same without.kept).memory a low') ∙ sym (without.alike.bytes a low')
+
+          moved_there : (a : ℕ) → a < parts.limit → moved parts.limit a ≡ a
+          moved_there a low = moved_low parts.limit a (grind_qf only low)
