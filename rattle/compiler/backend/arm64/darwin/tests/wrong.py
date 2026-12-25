@@ -239,6 +239,8 @@ wrong |= {
     "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
         ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "helpers"),
     "a C function whose result depends on what it is given": (AP, "gives = λ _. answer }", "gives = λ x. x 0 }", "is_constant"),
+    "a C function without room": (CE, "λ _ sp. leb (2 ^ 42) sp", "λ _ sp. ltb sp (2 ^ 42)", "the_call_has_room"),
+    "C called with SP a word too low": (CE, "→ cpu.registers.sp ≡ 2 ^ 42", "→ cpu.registers.sp ≡ 2 ^ 42 - 8", "the_call_has_room"),
     "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
     "a C function at `OSAtomicAdd32`": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 79, 83, 65, 116, 111, 109, 105, 99, 65, 100, 100, 51, 50 ]", "is_apart"),
     "a C function in the program's code": (CE, "getpid_at = example_address getpid.name", "getpid_at = 2 ^ 32 + 2 ^ 14 + 4", "gets_its_number"),
@@ -415,9 +417,6 @@ steps_at = {"a new stack without room": "keeps_promise", "a quiet call in the pr
 for name, (file, old, new) in solved.items():
     path, before, after, step = wrong[name]
     wrong[name] = (f"{path} {file}", (before, old), (after, new), steps_at.get(name, step))
-# Accepted: `gets_its_number` runs on `loose_chip`, which asks no room, and SP is below 2^42 where C is called.
-controls["room for C only below 2^42"] = ("lemmas/CallingExample.antt", "calling example_address (λ _ _. true)",
-    "calling example_address (λ _ sp. ltb sp (2 ^ 42))")
 controls["the steps that the solver is given"] = (" ".join(dict.fromkeys(file for file, *_ in solved.values())),
     tuple(old for _, old, _ in solved.values()), tuple(new for *_, new in solved.values()))
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits", "has_room"]; rings = ["finds_one"]

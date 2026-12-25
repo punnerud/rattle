@@ -248,7 +248,7 @@ isn't one of the two functions that find a failure's number (`AreApart`). `askin
   compiler links it. The compiler that ships by default has another call sequence, and nothing here is about that.
 - **Not claimed**: that `_call_c` clears its note, the word that says that C is running. `IsBack` leaves that place out.
   It belongs to callbacks, where the note is read.
-- **Its wrong variants**: `tests/wrong.py` has 18, all refused, and 18 of those refusals count: each comes at the contract
+- **Its wrong variants**: `tests/wrong.py` has 19, all refused, and 19 of those refusals count: each comes at the contract
   that was changed, at a claim about what the code does, or at what a word means. A lemma that spells the old word,
   a missing name, or types that no longer fit show nothing.
 
