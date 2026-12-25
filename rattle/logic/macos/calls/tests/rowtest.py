@@ -86,6 +86,9 @@ S("sendmsg",W,"v[0]","PUT(p,&h,48)","0"); S("recvmsg",W,"v[0]","PUT(p,&h,48)","0
 # Further calls, only for what they do to the descriptor table.
 ALSO={"dup2":[("dup2_equal",F,["f","f"]),("dup2_unused",F,["f","9"])]}
 
+# The rows whose function C declares with `...`.
+FIXED=set()
+
 def run_in(folder, rows, watch=False):
     missing=[r[0] for r in rows if r[0] not in R]; assert not missing,missing
     C=open(os.path.join(HERE,"rowtest.c.in"),encoding="utf-8").read(); body=[]
@@ -93,23 +96,27 @@ def run_in(folder, rows, watch=False):
     if watch: calls+=[(other,name,sym,res,ks,(setup,args)) for name,sym,res,ks in rows for other,setup,args in ALSO.get(name,[])]
     for label,name,sym,res,ks,(setup,args) in calls:
         assert len(args)==len(ks),(name,ks,args)
-        call=[];fill=[];scalar=[]
+        call=[];fill=[];scalar=[];raw=[]
         for i,(k,a) in enumerate(zip(ks,args)):
             w=k.split()[0].lstrip("(")
-            if w in("narrow","wide"): call.append(f"({'int' if w=='narrow' else 'long'})({a})"); scalar.append(call[-1]); continue
+            if w in("narrow","wide"): call.append(f"({'int' if w=='narrow' else 'long'})({a})"); scalar.append(call[-1]); raw.append(f"upper((long)({a}))" if w=="narrow" else f"wide((long)({a}))"); continue
             scalar.append("-1")
             if w=="path": size=f"(strlen({a})+1)"; d=0; a=f"strcpy((char*)p,{a})"
             else:
                 m=re.search(r"items (\d+) (\d+)",k); size=f"((size_t)({args[int(m[1])]})*{m[2]})" if m else re.search(r"fixed (\d+)",k)[1]
                 d={"input":0,"output":1,"updated":2}[w]
             if a: a=a.replace("PUT(p,",f"put(p,{i},")
-            fill.append(f"b[{i}]=place({i},{size},{d},how); {{unsigned char*p=b[{i}];(void)p;{a+';' if a else ''}}} seal({i});"); call.append(f"(void*)b[{i}]")
+            fill.append(f"b[{i}]=place({i},{size},{d},how); {{unsigned char*p=b[{i}];(void)p;{a+';' if a else ''}}} seal({i});"); call.append(f"(void*)b[{i}]"); raw.append(f"(long)b[{i}]")
         limit={"zero":"1","small":"(1L<<31)","unsigned":"(1L<<32)","wide":"0"}[res]
         cast={"wide":"(long)","unsigned":"(long)(unsigned)"}.get(res,"(long)(int)")
         two=[i for i,k in enumerate(ks) if re.match(r"\(?output",k)]
         first,second=(scalar+["-1","-1"])[:2]
         filled=f"(const int*)b[{two[-1]}]" if name in ("pipe","socketpair") else "0"
-        body.append(f'static long t_{label}(int how,unsigned char**b){{ {setup} {" ".join(fill)} if(watching)snapshot(); errno=77; long r={cast}{sym}({", ".join(call)}); if(watching)report("{name}",r,{first},{second},{filled}); return r; }}')
+        # The dirty call goes to libSystem's symbol, as a program of the table does: by the name of the one that takes all
+        # its arguments in registers, where C declares the function with `...`.
+        in_library=("__"+sym) if name in FIXED else sym
+        loose=f'((long(*)({",".join(["long"]*len(raw)) or "void"}))dlsym(RTLD_DEFAULT,"{in_library}"))({", ".join(raw)})'
+        body.append(f'static long t_{label}(int how,unsigned char**b){{ {setup} {" ".join(fill)} if(watching)snapshot(); errno=77; long r=dirty?{cast.replace("(long)","(long)",1)}{loose}:{cast}{sym}({", ".join(call)}); if(watching)report("{name}",r,{first},{second},{filled}); return r; }}')
         counted=[i for i,k in enumerate(ks) if re.match(r"\(?output",k) and k.endswith("true")]
         if label==name:         body.append(f'static const int c_{name}[]={{{"".join(str(i)+"," for i in counted)}-1}};')
     for name,sym,res,ks in rows:
@@ -119,9 +126,13 @@ def run_in(folder, rows, watch=False):
         body.append(f"static const struct claim w_{name}[8]={{{','.join(c) or '{0,0,0}'}}};")
     main="".join(f'one("{n}",t_{n},{ {"zero":"1","small":"(1L<<31)","unsigned":"(1L<<32)","wide":"0"}[res]},c_{n},w_{n});\n' for n,_,res,_ in rows)
     watched="".join(f"watch(t_{label});\n" for label,*_ in calls) if watch else ""
+    dirtied="".join(f'compare("{name}",t_{name},how);\n' for name,_,_,ks in rows if any(k.split()[0].lstrip("(")=="narrow" for k in ks))
     program=os.path.join(folder,"rowtest")
-    open(program+".c","w",encoding="utf-8").write(C.replace("//BODY\n","\n".join(body)+"\n",2).replace("//WATCH",watched).replace("//MAIN",main))
+    open(program+".c","w",encoding="utf-8").write(C.replace("//BODY\n","\n".join(body)+"\n",2).replace("//WATCH",watched).replace("//DIRTY",dirtied).replace("//MAIN",main))
     subprocess.run(["clang","-O1","-Wno-everything","-o",program,program+".c","-lutil"],check=True)
+    if watch in ("dirty", "control"):
+        out=subprocess.run([program,"dirty","1" if watch=="dirty" else "2"],cwd=folder,capture_output=True,text=True,check=True,timeout=300).stdout
+        return [l.split()[1:] for l in out.splitlines() if l.startswith("DIRTY ")]
     if watch:
         out=subprocess.run([program,"descriptors"],cwd=folder,capture_output=True,text=True,check=True,timeout=300).stdout
         return [l for l in out.splitlines() if l.startswith("FDS ")]
@@ -135,6 +146,8 @@ def table(antt):
     """The rows of the table, as AnTT evaluates them, in one line."""
     ran = subprocess.run([antt, "nf", "--whole", "src/Calls.antt", "every_row"], capture_output=True, text=True)
     if ran.returncode: sys.exit(ran.stdout + ran.stderr)
+    for r in re.split(r"record \{\s*name\s*=\s*", ran.stdout)[1:]:
+        if re.search(r"fixed\s*=\s*(?:Option\.)?some", r): FIXED.add(re.match(r'"(\w+)"',r)[1])
     return " ".join(ran.stdout.split())
 
 def run(rows):
@@ -188,6 +201,22 @@ def descriptors(rows, says):
     wrong+=[f"no line from the call: {n}" for n in sorted({r[0] for r in rows}-{l.split()[1] for l in lines})]
     return len(lines),wrong
 
+def upper_halves(rows):
+    """Each row with a 32-bit argument, called with other things in the upper halves of those arguments' registers:
+    whether it fails, with which `errno`, and what it answers, are to be what they are with clean registers."""
+    with tempfile.TemporaryDirectory() as folder:
+        calls=run_in(folder, rows, watch="dirty")
+    with tempfile.TemporaryDirectory() as folder:
+        control=run_in(folder, rows, watch="control")
+    wrong=[]
+    for name,clean,dirty,clean_error,dirty_error in calls:
+        clean,dirty=int(clean),int(dirty)
+        same = clean==dirty or name in ("getpid",) and clean>0 and dirty>0
+        if not same or clean_error!=dirty_error: wrong.append(f"{name}: {clean} (errno {clean_error}) became {dirty} (errno {dirty_error})")
+    if all(clean==dirty and e==f for _,clean,dirty,e,f in control):
+        wrong.append("the control, which dirties 64-bit numbers too, changed nothing")
+    return len(calls),wrong
+
 def header_of_messages():
     """What `SystemCalls` says of `recvmsg`'s header, which no row says (`msghdr.c`)."""
     with tempfile.TemporaryDirectory() as folder:
@@ -205,6 +234,9 @@ def main():
     calls, differ = descriptors(rows, descriptor_table())
     for line in differ: print("descriptors:", line)
     print(f"{calls} calls against Table.antt, {len(differ)} differ")
-    sys.exit(1 if header_of_messages() or wrong or differ else 0)
+    dirtied, changed = upper_halves(rows)
+    for line in changed: print("upper halves:", line)
+    print(f"{dirtied} rows with dirty upper halves, {len(changed)} changed")
+    sys.exit(1 if header_of_messages() or wrong or differ or changed else 0)
 
 if __name__ == "__main__": main()
