@@ -34,6 +34,7 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py`. Then AnTT reads the crates of [macOS's table of functions](../../logic/macos/calls/README.md), which the compiler doesn't use yet. A theorem there says that what crates assume of each call is what is proved of the table | `build` |
 | `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
 | `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
+| `darwin-wrong` 1 to 6 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch takes a row from an earlier run by the same compiler if the key of `arm64_darwin`'s contracts, the files of `darwin/` and `macho/`, the row and the lines that judge it are the same. A run from nothing tries all | `arm64-ground` |
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
@@ -148,7 +149,7 @@ The key covers the compiler, which has AnTT in it, the options, the logic, the i
 the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums, if they were run by the same `one_step.py`. So
 
 - **a branch that changes the compiler's own code gains nothing here**, because its compiler is another one,
-- the wrong variants, the wrong models, `recheck` and `hardware` always run ([one exception](#put-together-from-steps-proved-from-nothing) for `hardware`),
+- the wrong variants, but for the rows of part `darwin`, the wrong models, `recheck` and `hardware` always run ([one exception](#put-together-from-steps-proved-from-nothing) for `hardware`),
 - such a run says `ACCEPTED, N OF M STEPS REUSED from runs ...` and `full: no`, never that it was a full check. The verdict refuses reused
   steps in any other run.
 
