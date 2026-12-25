@@ -7,12 +7,15 @@
                                                   a relocation of OBJECT, or of the other half, names SYMBOL, which
                                                   the half defines. No line: the program is linked without C of ours.
     c_halves.py route SHIM.o THREADS.o PROGRAM    reads the finished file: `plain` if it has no symbol that either
-                                                  object defines and no thread-local section, else what it has.
+                                                  object defines, no thread-local section, and macho_parse.py, the proof's
+                                          model of dyld, accepts it; else what it has or how it is refused.
 
 tools/rattle-mac/build.sh and quick.py, tools/arm64-port/P3.9/link.sh and the upstream suite link by this one rule."""
 import os
 import subprocess
 import sys
+
+import macho_parse
 
 HALVES = ("shim.c", "threads.c")
 
@@ -62,7 +65,10 @@ def route(shim, threads, program):
     if any(line.split()[:2] and line.split()[0] == "sectname" and line.split()[1].startswith("__thread_")
            for line in run("otool", "-l", program)):
         got.append("thread-locals")
-    return " ".join(got) or "plain"
+    if got:
+        return " ".join(got)
+    refused = macho_parse.refusals(program)
+    return f"no-C-half but parse refuses: {'; '.join(refused)}" if refused else "plain"
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools/rattle-mac"))
+import c_halves  # noqa: E402
 import lay_std  # noqa: E402
 UPSTREAM = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 BASH = "/opt/homebrew/bin/bash"
@@ -431,10 +432,15 @@ class Runner:
                   *options, "--output", linked, *objects)
         # As tools/rattle-mac/build.sh does for foreign objects.
         native = [*native, self.out / "entry.o", "-Wl,-e,_rattle_darwin_main"] if native else []
-        done = subprocess.run(["cc", "-arch", "arm64", linked, *self.runtime, *native, "-o", exe],
+        halves = [str(o) for o in self.runtime if o.name != "entry.o"]
+        needed = [dict(zip(c_halves.HALVES, halves))[half]
+                  for half, _, _ in c_halves.need(*halves, [str(linked), *map(str, native[:1])])]
+        done = subprocess.run(["cc", "-arch", "arm64", linked, *needed, *native, "-o", exe],
                               capture_output=True, text=True)
         if done.returncode:
             raise Failed("ld: " + (done.stderr.strip().splitlines() or [""])[0][:200])
+        # A pass says what it is a pass of: read from the finished file.
+        (work / "route").write_text(c_halves.route(*halves, str(exe)) + (" own-C" if native else ""))
 
     def program(self, t, variant, work):
         name = t["name"].split(".")[0]
@@ -655,6 +661,8 @@ class Runner:
                 t["root"] = root
             exe = self.program(t, {"darwin": "baseline", "darwin-dev": "dev"}.get(variant, variant), work)
             detail = self.run_program(t, exe, work)
+            if (work / "route").exists():
+                detail = f"{detail}; linked: {(work / 'route').read_text()}"
             exe.unlink()  # The sources, objects and logs say how to make it again.
             return "pass", detail
         except Unsupported as e:

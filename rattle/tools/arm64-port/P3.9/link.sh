@@ -58,11 +58,17 @@ else
 fi
 
 rm -f "$out"
-# A program whose code names nothing of the runtime's C files, as one of macOS's system that calls no C, is linked
-# without them.
-if [ "$#" = 0 ] && ! otool -r -v "$object" | grep '_rattle_' > /dev/null; then
-  cc -arch arm64 "$object" -o "$out"
+# Each of the runtime's C files only if something names one of its functions (tools/rattle-mac/c_halves.py).
+needed=$(python3 "$root/tools/rattle-mac/c_halves.py" need "$shim" "$threads" "$object") || fail "c_halves.py failed"
+halves=()
+# CC_ARG may be C objects that name them: then both, as before.
+if [ "$#" != 0 ]; then halves=("$shim" "$threads")
 else
-  cc -arch arm64 "$object" "$shim" "$threads" -o "$out" "$@"
+  while read -r half symbol from; do
+    [ -n "$half" ] || continue
+    if [ "$half" = shim.c ]; then halves+=("$shim"); else halves+=("$threads"); fi
+    echo "link.sh: $half, asked for by $symbol in $from" >&2
+  done <<< "$needed"
 fi
+cc -arch arm64 "$object" ${halves[@]+"${halves[@]}"} -o "$out" "$@"
 codesign -v "$out" || fail "codesign -v rejects $out"

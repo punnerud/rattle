@@ -19,10 +19,12 @@ macOS's calls (`std::os::macos`, `#[system_call = "read"]` and so on), and the l
 name. There is no layer of C between them, and no `extern "C"` block, with one exception: `std::os::darwin::process`
 starts programs with `posix_spawnp`, since the table has no row that starts one.
 
-A program that calls no C, itself or through std, is linked as `cc prog.o -o prog`, with no C file of Rattle's.
-One that names a foreign function, in code or in data, also gets the runtime's C half (`runtime/darwin/threads.c`,
-`shim.c`), and so does one that exports a function for C. A link without C refuses a program that names any other
-function that it doesn't define.
+`build.sh` links each of the runtime's two C files, `runtime/darwin/shim.c` and `threads.c`, only if something names
+one of its functions (`tools/rattle-mac/c_halves.py`), and says the route that the finished file got: `plain`, or what
+it has of C. A program that calls no C, itself or through std, is plain: it has no symbol of the two files and no
+thread-local section, and the proof's model of dyld accepts it (`macho_parse.py`, a transcription of `parse` in
+`MachO.antt`). One that names a foreign function, in code or in data, or that exports one for C, gets the C files. A
+link without them refuses a program that names any other function that it doesn't define.
 
 ## What is covered, and what isn't
 
@@ -49,7 +51,6 @@ See "What changes for a program" below. Further:
 
 ## What changes for a program
 
-- `std::process::exit` doesn't link yet (the runtime lacks its routine).
 - `std::os::linux` isn't there; `std::os::macos` has the calls of macOS's table.
 - A read or write of one buffer asks for at most 0x7ffff000 bytes, as Linux's kernel does, so a larger one does a part
   on both. A vectored one (`read_vectored`, `write_vectored`) whose buffers hold more than `INT_MAX` bytes together gives

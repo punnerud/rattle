@@ -14,7 +14,8 @@
 #                 each crate's shims as an rlib, and one staticlib root over them all.
 #   5. c          clang -arch arm64 -O2 -c for each c: file.
 #   6. link       `rattle link --unproved --target aarch64-macos` (a Mach-O object with `_main`).
-#   7. mac-link   cc -arch arm64 linked.o shim.o threads.o C-objects librattle_foreign.a, then codesign -v.
+#   7. mac-link   cc -arch arm64 linked.o [shim.o] [threads.o] C-objects librattle_foreign.a, then codesign -v; a C
+#                 file of the runtime's only if something names it (c_halves.py). Says the route that the file got.
 #                 With --self-link, P5.1's writer instead of cc (see README: what it cannot carry).
 # With --prove, the proof driver (tools/prove/rattle-prove) proves the Rattle crates, the Mac's std among them. Step 2
 # is skipped. Without Rust or C, OUT is what the driver's verdict compiled from the MIR that it checked; with them, the
@@ -754,13 +755,18 @@ if [ $self_link = 0 ]; then
     say "about 1 GiB or more to link: ld gets -no_fixup_chains, since it crashes on 1 GiB of data without it"
   fi
 fi
-# threads.c is linked only if something names one of its functions: a program that C calls, or the older encoder's code.
-threads=()
-if [ -n "$(comm -12 <(nm -gUj "$mac/threads.o" | sort) <(nm -uj "$linked" "$mac/shim.o" ${entry:+"$entry"} ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"} 2>/dev/null | sort -u))" ]; then
-  threads=("$mac/threads.o")
-fi
+# shim.c and threads.c are linked each only if something names one of its functions (c_halves.py): a program that
+# calls no C, of its own or ours, is linked without them.
+halves_need=$(python3 "$here/c_halves.py" need "$mac/shim.o" "$mac/threads.o" "$linked" ${entry:+"$entry"} \
+  ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"}) || die "c_halves.py could not read the objects"
+halves=()
+while read -r half symbol from; do
+  [ -n "$half" ] || continue
+  halves+=("$mac/${half%.c}.o")
+  say "C half: $half, asked for by $symbol in $from"
+done <<< "$halves_need"
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" "$mac/shim.o" ${threads[@]+"${threads[@]}"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
+  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${halves[@]+"${halves[@]}"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
@@ -772,7 +778,7 @@ else
   help=$({ "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1)
   case $help in *--entry*) is_new=1 ;; esac
   # P5.1's writer reads relocatable Mach-O objects only, so the staticlib's members are handed over one by one.
-  natives=("$mac/shim.o" ${threads[@]+"${threads[@]}"} ${c_objects[@]+"${c_objects[@]}"})
+  natives=(${halves[@]+"${halves[@]}"} ${c_objects[@]+"${c_objects[@]}"})
   if [ -n "$foreign_a" ]; then
     rm -rf "$work/members"
     python3 "$here/crates.py" unar "$foreign_a" "$work/members" > "$work/members.txt" || die "could not read $foreign_a"
@@ -813,6 +819,11 @@ else
     "(the writer binds every import to libSystem)"
 fi
 codesign -v "$out" 2> "$work/codesign.log" || { cat "$work/codesign.log" >&2; die "codesign -v rejects $out"; }
+# What the finished file has of C, read from it, and what was linked of the program's own.
+route=$(python3 "$here/c_halves.py" route "$mac/shim.o" "$mac/threads.o" "$out") || die "c_halves.py could not read $out"
+[ ${#c_objects[@]} = 0 ] || route="$route own-C"
+[ -z "$foreign_a" ] || route="$route Rust"
+say "route: $route"
 say "phase mac-link $(since "$t") s ($how); built $out in $(since "$t_all") s"
 if [ $prove = 1 ]; then
   say "proved: the Rattle part of $out is the driver's objects ($work/link.objects), the rest is Rust and C (trusted)"
