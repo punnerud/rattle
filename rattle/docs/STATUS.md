@@ -300,9 +300,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       race (`never_race_in_turns` in [`Safe.antt`](../compiler/backend/arm64/theorems/lemmas/Safe.antt)), but for the two gaps below. Accepted with
       stored results only, so far. All 45 wrong variants of these proofs are refused. 14 of them show that a wrong step is found out. The other 31
       weaken what a proof is given, and show only that it is used.
-    - [ ] A program that meets all premises of `never_race_in_turns` at once. None is shown, so the theorem isn't shown to say something of any
-      program. The examples in `order` meet only the premises there, for their own words. On macOS the model's kernel first needs
-      the service that ends the start (`sets_up`).
+    - [ ] A program with threads that meets all premises of `never_race_in_turns` at once. All are met for one thread, by the Table program
+      ([`Turns.antt`](../compiler/backend/arm64/darwin/lemmas/Turns.antt)). **The theorems about threads cover programs that map no memory after the
+      start, and start no thread:** that the program's call reaches libSystem with the same request is shown only where there is no such call.
     - [ ] **Gap: atomics of different sizes.** Our theorem says nothing of a source where two threads use the same bytes atomically in different
       sizes in one of the two ways that MIR allows: two `SeqCst` updates, or a compare-exchange as the only one that may write. This is a premise
       of the theorem (`never_mixes`) and not one of our assumptions, so M7.4 isn't done while it stands. For all other atomics, and for the
