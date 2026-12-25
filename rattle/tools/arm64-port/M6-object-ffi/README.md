@@ -1,5 +1,7 @@
 # ARM64 separate objects with C callers
 
+**Retired.** The M6 experimental builds (`--m6-mir-arm64`, `--m6-native-arm64`) patched the compiler before it had `-O3` for ARM64. It has had it since 5d8158263, so the scripts no longer mean anything and are not checked. What this page asks for needs such a build, so it is a record, not instructions to follow.
+
 Use a native ARM64 compiler staged with [per-crate O3](../M6-native/enable-object.py)
 and Xcode command line tools.
 

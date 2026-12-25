@@ -275,12 +275,16 @@ V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
 - **Premises about our own code**: `_lend`, the program's code and `_take_back` each come to the word after the call to it. They
   may ask the kernel on the way (`Way`), and what the thread may read and write can be something else afterwards, as when
   `_lend` maps a stack. After each of them the thread still has the block, the frame and the 4096 bytes below the block (`IsReady`).
-  **None of this is proved from the two routines' own words**, and no contract says yet which words they are.
+  **None of this is proved from the two routines' own words.** `hosted` proves which instructions each of them is
+  (`Lends` and `TakesBack` in `abi/ffi/hosted/specs/Entry.antt`), but not what those do.
 - **That they leave SP and `_enter`'s frame alone is no premise where they run with rights that leave the frame out**
   (`code_keeps`, `lend_keeps`, `take_back_keeps`, by `Within.antt`): no step of theirs writes SP or what they may not write.
   This covers only a stretch that asks the kernel for nothing. `_lend` asks it when it maps a stack, and so may the program's
   code, so for those it is still a premise.
-- **What it assumes about C** is 22 [below](#what-is-assumed).
+- **What it assumes about C** is 23 [below](#what-is-assumed).
+- **Its wrong variants**: `tests/wrong.py` has 7, all refused. 5 of those refusals count: registers that come back from the wrong
+  place, SP off by 16 at the return, V14 and V15 left out, the block kept in X21 while the code runs, and X22 stored in the
+  block's place. The other 2 let the code write the word at its SP, or C's registers in the frame, and show only that these premises are used.
 - **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
   about `from_c`, by which a thread's end comes in.
 
@@ -379,8 +383,11 @@ for a program that has them. What that takes for granted:
   call of `pthread_create`, and another as the new thread's first word. For them to order anything, the new
   thread must begin because of the call, by something that it gets from memory which the call wrote, such as its argument.
   That happens in libSystem and the kernel, so it is assumed. POSIX says it outright: `pthread_create` is on the list of
-  functions that synchronize memory (XBD 4.12). A program that C starts its threads for, by `../../runtime/darwin/threads.c`,
-  has no barrier of ours and rests on that promise alone. In `order`, `starts` is this assumption.
+  functions that synchronize memory (XBD 4.12). That both are in the routine's words is `lemmas/ThreadBarriers.antt`. The
+  routine is that of the encoder that the proofs are about (`WRITES_A64` is false in `../over`'s assembler). A program that
+  C calls, or one of the encoder that writes A64, starts its threads by `../../runtime/darwin/threads.c`, which
+  has no barrier of ours and rests on POSIX's promise alone. No rule of a graph gives it anything, and no theorem covers
+  it. In `order`, `pthread_create_starts` is assumption 22 below, which says less than POSIX.
   The three words that the spawning thread leaves are stored by `STLR`. With the barrier, `STR` would do as well, but the
   original's thread model asks for each as an atomic write, and on ARM64 the proof takes only an ordered access for that (`Orders`).
 - **These premises don't contradict each other**: `ThreadExample.antt` has one kernel that is as `IsDarwin` and `HasThreads`
@@ -490,10 +497,17 @@ following.
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
 21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16.
+22. **A thread doesn't run before the call of `pthread_create` that starts it.** A call that is granted stores something,
+    after the caller's instructions before it, and the new thread loads it before its first instruction. Neither is taken
+    to be a release or an acquire. POSIX asks for more (XBD 4.12 in POSIX.1-2017). With Arm's rules this puts each `DMB
+    ISH` of the caller's before the call before each `DMB ISH` of the new thread, which is the rule
+    `pthread_create_starts` in [`Graph`](../order/specs/Graph.antt). So what is published at a start is by the two
+    barriers of our own words. No such rule is taken for a thread's end: who waits for it learns of it from a word in
+    memory, and only the barriers order that. No theorem uses the rule for a whole program yet.
 
 **For code that C calls** (`HasRun` in `CalledFromC.antt`, a premise of `enter_gives_back`)
 
-22. C that the program's code calls in turn leaves two places alone: the 8 bytes at the SP that the code got from `_enter`, and
+23. C that the program's code calls in turn leaves two places alone: the 8 bytes at the SP that the code got from `_enter`, and
     the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
     this: it says nothing of a program that C calls back.
 
@@ -524,11 +538,10 @@ It also has 18 changes to what `threads_never_race` says: that a step leaves the
 threads race along a run, and that two atomics on a common byte are on the same bytes unless the source mixes sizes.
 
 The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. They were checked
-for x86-64 on an M1 on 24 December 2026, with everything else that has changed since `main`: contracts, theorem and typing of 76
-of the 77 crates that have a theorem and that a change reaches, `rattle` among them. The last, `proof_terms`, has its contracts
-accepted, and its theorem was still being checked when this was written. The run used stored results, so it wasn't from nothing, and AnTT's
-second checker hasn't read it. 38 of the crates were checked at `63fd5984a`, and the others at `f48b8d648`, after
-a change to a proof of `runtime_theory` that doesn't reach the 38.
+for x86-64 on an M1 on 24 December 2026, with everything else that has changed since `main`: contracts, theorem and typing of all 77
+crates that have a theorem and that a change reaches, `rattle` among them. The run used stored results, so it wasn't from nothing, and AnTT's
+second checker hasn't read it. 39 of the crates were checked at `63fd5984a`, and the others at `f48b8d648`, after
+a change to a proof of `runtime_theory` that doesn't reach the 39.
 
 `tests/programs.py OUT` lets `write` make the files of the five programs from the objects that the theorems are about,
 which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.

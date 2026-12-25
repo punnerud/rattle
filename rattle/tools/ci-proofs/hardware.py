@@ -11,6 +11,7 @@ import pin, tools
 
 REPO = tools.ROOT
 TEST = "rattle/compiler/backend/arm64/prove.py"
+MEMORY = "rattle/tools/ci-proofs/own_checks.py"  # it runs AnTT's own tests of its memory, which are in `antt`
 FOLDERS = ("antt", "rattle/logic", "rattle/compiler/backend/arm64/model")
 ROOTS = ("hardware", "wrong_model")
 
@@ -74,7 +75,7 @@ def key(commit):
     parts, modules = parts_of_test(git("show", f"{commit}:{TEST}"))
     all, found = files_of(commit)
     # A module that is a file beside prove.py counts whole, and Python's own only by its name.
-    found |= {p for m in modules if (p := f"{os.path.dirname(TEST)}/{m}.py") in all}
+    found |= {p for m in modules if (p := f"{os.path.dirname(TEST)}/{m}.py") in all} | ({MEMORY} & all.keys())
     lines = [*(all[p] for p in sorted(found)), *modules]
     return hashlib.sha256("\n".join([*lines, *parts]).encode()).hexdigest()
 

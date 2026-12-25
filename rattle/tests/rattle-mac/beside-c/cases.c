@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #define _XOPEN_SOURCE_EXTENDED 1
 #include <sys/ucontext.h>
 
@@ -177,6 +178,19 @@ static void read_watch(const char *watch) {
   }
 }
 
+enum { SECONDS = 90 };  // of rounds with signals, on the clock that only goes forward
+static struct timespec began;
+
+static void read_clock(struct timespec *now) {
+  if (clock_gettime(CLOCK_MONOTONIC, now)) abort();
+}
+
+uint64_t is_time_up(void) {
+  struct timespec now;
+  read_clock(&now);
+  return now.tv_sec - began.tv_sec >= SECONDS;
+}
+
 // Gives 0, and does nothing, without WATCH: upstream allows no call from a signal's handler.
 uint64_t start_signals(Callback handler) {
   const char *watch = getenv("WATCH");
@@ -184,13 +198,15 @@ uint64_t start_signals(Callback handler) {
   read_watch(watch);
   on_signal = handler;
   receiver = pthread_self();
+  read_clock(&began);
   struct sigaction action = {.sa_sigaction = handle, .sa_flags = SA_SIGINFO | SA_RESTART};
   if (sigaction(SIGUSR1, &action, NULL) || pthread_create(&sender, NULL, send, NULL)) abort();
   return 1;
 }
 
-static void print_hits(void) {
-  printf("signals %llu\n", (unsigned long long)signals);
+// The first line says how many signals came, and after it what `more` says.
+static void print_hits(const char *more) {
+  printf("signals %llu%s\n", (unsigned long long)signals, more);
   for (int i = 0; i < range_count; i++)
     for (uint64_t at = starts[i]; at < ends[i]; at += 4)
       printf("%d %llu %llu\n", i, (unsigned long long)(at - starts[i]),
@@ -198,11 +214,13 @@ static void print_hits(void) {
   fflush(stdout);
 }
 
-uint64_t stop_signals(void) {
+uint64_t stop_signals(uint64_t rounds) {
   atomic_store(&stopping, 1);
   pthread_join(sender, NULL);
   signal(SIGUSR1, SIG_IGN);
-  print_hits();
+  char more[40];
+  snprintf(more, sizeof more, " rounds %llu", (unsigned long long)rounds);
+  print_hits(more);
   return wrong;
 }
 
@@ -245,7 +263,7 @@ uint64_t aim_at_next(Callback handler) {
   if (aimed_at >= ends[aimed_range]) {
     if (++aimed_range >= range_count) {
       set_breakpoint(0);
-      print_hits();
+      print_hits("");
       return 0;
     }
     aimed_at = starts[aimed_range];

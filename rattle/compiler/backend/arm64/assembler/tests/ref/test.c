@@ -595,7 +595,8 @@ static void locked_case(LockedOp op, Width w, i32 offset, u64 mem0, u64 rax0, u6
     }
 }
 
-// Whether a compare-swap passes its DMB ISHLD, which stands last. ADD x5, x5, #1 in its place counts.
+// DMB ISHLD is the word right after the only CASAL of a compare-swap, and it runs whether or not that stores: ADD x5, x5, #1 in its
+// place counts one.
 static void barrier_case(Width w, u64 mem0, u64 rax0, u64 r0) {
     reset(&m);
     put(&m.out, mov_reg(X, 6, 0));
@@ -603,18 +604,23 @@ static void barrier_case(Width w, u64 mem0, u64 rax0, u64 r0) {
     put(&m.out, mov_reg(X, 5, 31));
     Address a = {Rdx, 0};
     machine_locked(&m.out, &m.flags, LockCompareSwap, w, a, Rcx);
-    u32 last;
-    memcpy(&last, m.out.bytes + m.out.len - 4, 4);
-    CHECK(last == 0xD50339BF, "cas%d ends with %08x, not DMB ISHLD", (int)bits_of(w), last);
-    last = 0x910004A5;
-    memcpy(m.out.bytes + m.out.len - 4, &last, 4);
+    u32 words = (u32)(m.out.len / 4), swaps = 0, at = 0, next = 0;
+    for (u32 i = 0; i < words; i++) {
+        u32 word;
+        memcpy(&word, m.out.bytes + 4 * i, 4);
+        if ((word & 0x3FE0FC00) == 0x08E0FC00) swaps++, at = i; // CASAL of any width
+    }
+    CHECK(swaps == 1 && at + 1 < words, "cas%d has %u CASAL", (int)bits_of(w), swaps);
+    memcpy(&next, m.out.bytes + 4 * (at + 1), 4);
+    CHECK(next == 0xD50339BF, "cas%d has %08x after its CASAL, not DMB ISHLD", (int)bits_of(w), next);
+    next = 0x910004A5;
+    memcpy(m.out.bytes + 4 * (at + 1), &next, 4);
     ret_x(5);
     memory_word[2] = mem0;
     jit_load(m.out.bytes, m.out.len);
     u64 got = ((u64 (*)(u64, u64, u64))(void *)jit)(rax0, r0, (u64)(uintptr_t)&memory_word[2]);
-    bool fails = ((mem0 ^ rax0) & width_mask(w)) != 0;
-    CHECK(got == (u64)fails, "cas%d mem %llx rax %llx: %llu barriers, want %d", (int)bits_of(w),
-          (unsigned long long)mem0, (unsigned long long)rax0, (unsigned long long)got, fails);
+    CHECK(got == 1, "cas%d mem %llx rax %llx: %llu barriers, want 1", (int)bits_of(w),
+          (unsigned long long)mem0, (unsigned long long)rax0, (unsigned long long)got);
 }
 
 static void locked(void) {

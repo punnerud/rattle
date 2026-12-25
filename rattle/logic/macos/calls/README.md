@@ -3,6 +3,8 @@
 The table of the functions of macOS's library that a program may call (`src/Calls.antt`), and what each call means for
 MIR (`src/SystemCalls.antt`). Both are trusted. Taken from roscopeco/rattle eaa7067 and changed.
 
+**The compiler doesn't use this table yet.** Nothing that it builds, and no theorem about it, reads these crates.
+
 **`recvmsg` has a meaning and no signature.** macOS writes all 48 bytes of the message's header back, where Linux
 writes only the fields that it changed, and the signature that Linux's `recvmsg` has says that the others stay. So
 `host` describes no `recvmsg`, and no contract can call it yet. `sendmsg` keeps its signature.

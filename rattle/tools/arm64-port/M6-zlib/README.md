@@ -1,5 +1,7 @@
 # Native O3 on the zlib examples
 
+**Retired.** The M6 experimental builds (`--m6-mir-arm64`, `--m6-native-arm64`) patched the compiler before it had `-O3` for ARM64. It has had it since 5d8158263, so the scripts no longer mean anything and are not checked. What this page asks for needs such a build, so it is a record, not instructions to follow.
+
 From this directory on Apple Silicon, set RATTLE_BIN to a compiler built
 with `--m6-native-arm64` and run both commands.
 

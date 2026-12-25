@@ -1,5 +1,7 @@
 # Experimental ARM64 selection inside the compiler
 
+**Retired.** The M6 experimental builds (`--m6-mir-arm64`, `--m6-native-arm64`) patched the compiler before it had `-O3` for ARM64. It has had it since 5d8158263, so the scripts no longer mean anything and are not checked. `build-native.sh` refuses both options. The rest of this page is a record of what was done, not instructions to follow.
+
 From the repository root, choose a fresh work directory and the native
 bootstrap compiler. Use the same release cache as for other native builds.
 

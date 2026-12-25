@@ -4,7 +4,7 @@
 -- stand-ins at the imports of `munmap` (`is_unmap`), of `mmap` (`is_map`) and of a wait, a wake or a yield (`is_other`), and 0 everywhere else. For a
 -- call that maps or unmaps, the second step stands 2^64 further on, where the image has nothing and no function is (`is_low`, `are_low`). Then the
 -- theorem's premises on the words hold: `is_image`, `none_outside`, `asks`, that no word of the model asks for a service, and those of
--- `HasPageCalls`. What is said of services is of the kernel in `System.antt`.
+-- `HasPageCalls`. A barrier of the image is never taken for a call. What is said of services is of the kernel in `System.antt`.
 --
 -- A program asks macOS by a jump to a function of libSystem. These are outside the image, so the word there is 0, which `decode` has no
 -- instruction for. Inside the image that kernel serves only the two traps, and `decode` has neither.
@@ -14,19 +14,22 @@ from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.System use AreOutside, all_calls, byte_is as holds_byte, call_at, found_there, is_byte, service_at, traps, word_is
 from Rattle.arm64_darwin.specs.Called use Called, calling
-from Rattle.arm64_darwin.specs.Chip use darwin_chip
+from Rattle.arm64_darwin.specs.Chip use Silent, darwin_chip, place_of as silent_place
+from Rattle.arm64_darwin.specs.Lemmas.Silent use runs_low, silent_steps
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use Call, break_word, symbol_of
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts
 from Rattle.arm64_order.specs.Lemmas.Calls use
     call_of_others, is_for_call, is_for_pages, to_clear, to_give, to_spoil, to_take
-from Rattle.arm64_theorems.specs.Lemmas.InProcess use HasPageCalls, IsSecond
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use AnswersFit, CallsReach, HasPageCalls, IsSecond
 from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
 from Rattle.arm64_theory.specs.Chip use HasWord
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from RattleFunction.Processor use Image, Rights
 use RattleFunction.Processor
-from RattleThreads.Machine use Host
+from RattleThreads.Kernel use Service
+from RattleThreads.Machine use Host, Process
 from RattleLanguage.Bytes use in_range
 from RattleLanguage.Options use is_some
 from RattleLists.Cases use both_true, by_test as by_bool
@@ -35,7 +38,7 @@ from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, get_or, none, none-ne-some, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none) where
   abbrev has_code : (address : ℕ) → Bool
@@ -48,9 +51,14 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
   abbrev word_there : (address : ℕ) → ℕ
   word_there a = byte_at a + 256 * (byte_at (a + 1) + 256 * (byte_at (a + 2) + 256 * byte_at (a + 3)))
 
+  -- Where the image has `DMB ISHLD`, that is the word, whatever the place is said to be. A thread that comes from a CASAL is to meet it.
+  abbrev is_barrier : (address : ℕ) → Bool
+  is_barrier a = has_code a && eqb (word_there a) 0xD50339BF
+
   abbrev first_word : (address : ℕ) → ℕ
   first_word a =
-      cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (has_code a) (word_there a % 2 ^ 32) 0)))
+      cond (is_barrier a) 0xD50339BF (
+        cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (has_code a) (word_there a % 2 ^ 32) 0))))
 
   abbrev second_word : (first : ℕ) → ℕ
   second_word first = cond (eqb first to_spoil) to_give (cond (eqb first to_take) to_clear 0)
@@ -69,15 +77,20 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
 
   place_of : (a : ℕ) → Place a
   place_of a = by_bool (ltb a (2 ^ 64))
-      (λ low. by_bool (is_unmap a)
-        (λ is. unmaps_here (rw (low, is) refl))
-        (λ no_unmap. by_bool (is_map a)
-          (λ is. maps_here (rw (low, no_unmap, is) refl))
-          (λ no_map. by_bool (is_other a)
-            (λ is. others_here (rw (low, no_unmap, no_map, is) refl))
-            (λ no_other. by_bool (has_code a)
-              (λ has. word_here has (rw (low, no_unmap, no_map, no_other, has) refl))
-              (λ hasn't. nothing_here (inl hasn't) (rw (low, no_unmap, no_map, no_other, hasn't) refl))))))
+      (λ low. by_bool (is_barrier a)
+        (λ is.
+          let (has, same) = both_true _ _ is in
+          let word : word_there a ≡ 0xD50339BF = grind_qf only same in
+          word_here has (rw (low, is, word) refl))
+        (λ no_barrier. by_bool (is_unmap a)
+          (λ is. unmaps_here (rw (low, no_barrier, is) refl))
+          (λ no_unmap. by_bool (is_map a)
+            (λ is. maps_here (rw (low, no_barrier, no_unmap, is) refl))
+            (λ no_map. by_bool (is_other a)
+              (λ is. others_here (rw (low, no_barrier, no_unmap, no_map, is) refl))
+              (λ no_other. by_bool (has_code a)
+                (λ has. word_here has (rw (low, no_barrier, no_unmap, no_map, no_other, has) refl))
+                (λ hasn't. nothing_here (inl hasn't) (rw (low, no_barrier, no_unmap, no_map, no_other, hasn't) refl)))))))
       (λ not_low.
         let high : 2 ^ 64 ≤ a = grind_qf only not_low in
         by_bool (eqb (first_word (a - 2 ^ 64)) to_spoil)
@@ -136,6 +149,17 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
     | nothing_here (inr high) _ ↦ absurd (low_word a word has high)
     | second_here _ is ↦ inr (second_calls (chosen a) is)
   ]
+
+  -- **No place that stands for a call has the barrier as the image's word**, whatever the image is.
+  pub isn't_barrier : (a : ℕ) → is_for_call (chosen a) ≡ true → HasWord image a 0xD50339BF → ⊥
+  isn't_barrier a call has =
+      let (code, word) = is_there a 0xD50339BF has in
+      let is : is_barrier a ≡ true = rw (code, word) refl in
+      by_bool (ltb a (2 ^ 64))
+        (λ low.
+          let barrier : chosen a ≡ 0xD50339BF = rw (low, is) refl in
+          false≢true (sym (ap is_for_call barrier) ∙ call))
+        (λ not_low. low_word a 0xD50339BF has (grind_qf only not_low))
 
   no_instr : (word : ℕ) (i : Instr) → decode word ≡ none → decode word ≡ some i → ⊥
   no_instr word i never is = none-ne-some i (sym never ∙ is)
@@ -217,21 +241,68 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
   not_in_image a second = is_low a (is_high a second)
 
   -- Together they are what `Safe.antt` asks, for a processor that runs nothing of its own there.
-  pub has_page_calls : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi)) → host.image.bytes ≡ image.bytes
+  -- The premise is the whole image, `host.image ≡ image`. It was equal bytes only, which says less, so the lemma says less now: the image
+  -- that runs is the one that was linked. Whoever calls it first has to show that.
+  pub has_page_calls : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi)) → host.image ≡ image
       → ((s : Registers) → IsSecond (chosen s.pc) → host.kernel.service_at s ≡ none)
       → ((rights : Rights) (cpu : Processor.Cpu Registers) → more.MayRun host.image rights cpu → cpu.registers.pc < 2 ^ 64)
-      -- A fact of the finished image: no stub begins with `DMB ISHLD`.
-      → ((a : ℕ) → is_for_call (chosen a) ≡ true → HasWord host.image a 0xD50339BF → ⊥)
       → HasPageCalls more abi host chosen
-  has_page_calls more abi host same asks_nothing runs_low isn't_barrier = record {
+  has_page_calls more abi host same asks_nothing runs_low = record {
     taking = taking;
     spoiling = spoiling;
     no_others = no_others;
-    isn't_barrier = isn't_barrier;
-    not_in_image = λ a second. ap (λ bytes. bytes a) same ∙ not_in_image a second;
+    isn't_barrier = λ a call has. isn't_barrier a call (subst (λ image. HasWord image a 0xD50339BF) same has);
+    not_in_image = λ a second. ap (λ (image : Image). image.bytes a) same ∙ not_in_image a second;
     asks_nothing = asks_nothing;
     isn't_run = λ rights cpu runs second. omega only (runs_low rights cpu runs, is_high cpu.registers.pc second);
   }
+
+  -- ### Where no place stands for a call
+
+  -- Every word is then a word of 32 bits, so none is a stand-in. A thread that jumps into libSystem goes no further in the turns.
+  -- Then the two premises of `Safe.antt` about the calls hold, of any process: no thread ever comes to a call that is followed.
+  mod _ (no_unmap : (a : ℕ) → is_unmap a ≡ false) (no_map : (a : ℕ) → is_map a ≡ false) (no_other : (a : ℕ) → is_other a ≡ false) where
+    first_is_small : (a : ℕ) → first_word a < 2 ^ 32
+    first_is_small a = by_bool (is_barrier a)
+        (λ is.
+          let word : first_word a ≡ 0xD50339BF = rw is refl in
+          omega only word)
+        (λ no_barrier. by_bool (has_code a)
+          (λ has.
+            let word : first_word a ≡ word_there a % 2 ^ 32 = rw (no_barrier, no_unmap a, no_map a, no_other a, has) refl in
+            omega only word)
+          (λ hasn't.
+            let word : first_word a ≡ 0 = rw (no_barrier, no_unmap a, no_map a, no_other a, hasn't) refl in
+            omega only word))
+
+    pub is_small : (a : ℕ) → chosen a < 2 ^ 32
+    is_small a = by_bool (ltb a (2 ^ 64))
+        (λ low.
+          let word : chosen a ≡ first_word a = rw low refl in
+          omega only (word, first_is_small a))
+        (λ not_low.
+          let first : ℕ = first_word (a - 2 ^ 64) in
+          let few : first < 2 ^ 32 = first_is_small (a - 2 ^ 64) in
+          let no_spoil : eqb first to_spoil ≡ false = grind_qf only few in
+          let no_take : eqb first to_take ≡ false = grind_qf only few in
+          let word : chosen a ≡ 0 = rw (not_low, no_spoil, no_take) refl in
+          omega only word)
+
+    pub reaches_system : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi))
+        (Asks : Service → Registers → Type 0) (origin : Process (processor_of (wider more) abi))
+        → CallsReach more abi host chosen Asks origin
+    reaches_system more abi host Asks origin now goes landed t s is = (
+        λ word. absurd (omega only (word, is_small s.pc)),
+        λ word. absurd (omega only (word, is_small s.pc)),
+        λ word. absurd (omega only (word, is_small s.pc)))
+
+    pub answers_fit : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi))
+        (Asks : Service → Registers → Type 0) (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ)
+        → AnswersFit more abi host chosen Asks start parts ram
+    answers_fit more abi host Asks start parts ram turns allowed t n can low = (
+        λ word. absurd (omega only (word, is_small _)),
+        λ word. absurd (omega only (word, is_small _)),
+        λ word. absurd (omega only (word, is_small _)))
 
   mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called)
       (abi : Running.Abi (darwin_chip (calling address_of may_call called))) (outside : AreOutside address_of image) where
@@ -288,3 +359,35 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
         by_found none same = rw (same, no_word 0, no_word break_word) refl
         by_found (some call) same = absurd (
             omega only (is_high s.pc second, found_there address_of may_call called image abi s.pc all_calls call same, are_low call))
+
+-- **The premises of `Safe.antt` about the words, on macOS.** For every image whose bytes and whose libSystem lie below 2^64, and a
+-- process whose kernel serves what `System.antt`'s does.
+pub record HasMacWords (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
+    : Type 0 where
+  pub is_image : (address word : ℕ) → HasWord host.image address word → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true)
+  pub none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
+      → decode (word_at address) ≡ some i → ⊥
+  pub asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+      → host.kernel.service_at s ≡ none
+  pub calls : HasPageCalls more abi host word_at
+
+mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none)
+    (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called) (outside : AreOutside address_of image)
+    -- Where libSystem is.
+    (are_low : (call : Call) → address_of (symbol_of call) < 2 ^ 64)
+    (silent_low : (which : Silent) → silent_place (calling address_of may_call called) which < 2 ^ 64)
+    (computing_low : (address : ℕ) → is_some ((calling address_of may_call called).computes address) ≡ true → address < 2 ^ 64)
+    (abi : Running.Abi (wider (silent_steps (calling address_of may_call called))))
+    (host : Host (processor_of (wider (silent_steps (calling address_of may_call called))) abi)) (same : host.image ≡ image)
+    (serves : (s : Registers) → host.kernel.service_at s ≡ service_at address_of may_call called image abi s) where
+  pub words_on_macos : HasMacWords (silent_steps (calling address_of may_call called)) abi host (chosen image is_unmap is_map is_other is_low)
+  words_on_macos = record {
+    is_image = λ address word has. is_image image is_unmap is_map is_other is_low address word
+        (subst (λ image. HasWord image address word) same has);
+    none_outside = λ address i none_there isnt is. none_outside image is_unmap is_map is_other is_low address i
+        (sym (ap (λ (image : Image). image.bytes address) same) ∙ none_there) isnt is;
+    asks = λ s i isnt is. serves s ∙ asks image is_unmap is_map is_other is_low address_of may_call called abi outside s i isnt is;
+    calls = has_page_calls image is_unmap is_map is_other is_low (silent_steps (calling address_of may_call called)) abi host same
+        (λ s second. serves s ∙ asks_nothing image is_unmap is_map is_other is_low address_of may_call called abi outside are_low s second)
+        (λ rights cpu runs. runs_low (calling address_of may_call called) silent_low computing_low host.image rights cpu runs);
+  }

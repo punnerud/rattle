@@ -12,7 +12,9 @@ use Arm64.Richer
 from Arm64.Richer use decode_richer, return, sum_constant
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.ByName use Answered, Numbered, Row, RowReturns, find_row, int_answer, row_service
+from Rattle.arm64_darwin.specs.ByName use
+    Answer, Answered, Numbered, Row, RowReturns, find_row, int_answer, long_answer, row_service, unsigned_answer,
+    zero_answer
 from Rattle.arm64_darwin.specs.Chip use
     Calls, Leaves, Quiet, Reads, Silent, add_symbol, adds_zero, asks_error, closes_map, darwin_chip,
     detaches, detaches_itself, error_symbol, gets_computed, gets_number, gets_place, gets_self,
@@ -64,28 +66,73 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 -- Keep what the routine keeps, then `rcx` to X3 before X1 is written, `rdi` to X0 and `rsi` to X1. X2 is `rdx` already.
 abbrev pub front : List ℕ
 front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 1, move 0 7,
-    move 1 6 ]
+    move 1 6, move 4 8, move 5 9 ]
 
--- `ADD W17, W0, #1` and `CBZ X17` to word 23: a write of W17 clears the upper half.
-abbrev pub looking : List ℕ
-looking = [ 0x11000411, 0xB4000171 ]
+-- Word 13 sets X17 to 0 if the function failed, and word 14 is `CBZ X17` to word 25.
+abbrev pub test_word : Answer → ℕ
+test_word int_answer = 0x11000411  -- `ADD W17, W0, #1`, which clears the upper half
+test_word long_answer = 0x91000411  -- `ADD X17, X0, #1`
+test_word unsigned_answer = 0xD2800031  -- `MOVZ X17, #1`
+test_word zero_answer = 0x11000011  -- `ADD W17, W0, #0`: `MOV W17, W0`
+
+abbrev pub tested : Answer → (word : ℕ) → ℕ
+tested int_answer word = (word % 2 ^ 32 + 1) % 2 ^ 32
+tested long_answer word = (word + 1) % 2 ^ 64
+tested unsigned_answer _ = 1
+tested zero_answer word = word % 2 ^ 32
+
+-- Word 15, after a success.
+abbrev pub extend_word : Answer → ℕ
+extend_word int_answer = 0x93407C00  -- `SXTW X0, W0`
+extend_word long_answer = 0xAA0003E0  -- `MOV X0, X0`
+extend_word unsigned_answer = 0xD3407C00  -- `UBFM X0, X0, #0, #31`
+extend_word zero_answer = 0x93407C00
+
+abbrev pub branch_word : ℕ
+branch_word = 0xB4000171
 
 -- `error` and `add` are where libSystem has `__error` and `OSAtomicAdd32`.
-pub record HasNamed (image : Image) (ram : ℕ → ℕ) (base destination error add : ℕ) : Type 0 where
-  pub before : (k : ℕ) → k < 10 → HasWord image (base + 4 * k) (get_or front k 0)
-  pub reaches : Gets image ram (base + 40) destination
-  pub looks : (k : ℕ) → k < 2 → HasWord image (base + 4 * (k + 11)) (get_or looking k 0)
-  pub extends : HasWord image (base + 4 * 13) 0x93407C00  -- `SXTW X0, W0`
-  pub after : (k : ℕ) → k < 9 → HasWord image (base + 4 * (k + 14)) (get_or back_words k 0)
-  pub finds_error : Gets image ram (base + 92) error
-  pub reading : (k : ℕ) → k < 2 → HasWord image (base + 4 * (k + 24)) (get_or reading_words k 0)
-  pub adds : Gets image ram (base + 104) add
-  pub widens : HasWord image (base + 4 * 27) 0xD3407C00  -- `UBFM X0, X0, #0, #31`
-  pub negates : HasWord image (base + 4 * 28) 0xCB0003E0  -- `NEG X0, X0`
-  pub after_failure : (k : ℕ) → k < 9 → HasWord image (base + 4 * (k + 29)) (get_or back_words k 0)
+pub record HasNamed (answer : Answer) (image : Image) (ram : ℕ → ℕ) (base destination error add : ℕ)
+    : Type 0 where
+  pub before : (k : ℕ) → k < 12 → HasWord image (base + 4 * k) (get_or front k 0)
+  pub reaches : Gets image ram (base + 48) destination
+  pub tests : HasWord image (base + 4 * 13) (test_word answer)
+  pub branches_on : HasWord image (base + 4 * 14) branch_word
+  pub extends : HasWord image (base + 4 * 15) (extend_word answer)
+  pub after : (k : ℕ) → k < 9 → HasWord image (base + 4 * (k + 16)) (get_or back_words k 0)
+  pub finds_error : Gets image ram (base + 100) error
+  pub reading : (k : ℕ) → k < 2 → HasWord image (base + 4 * (k + 26)) (get_or reading_words k 0)
+  pub adds : Gets image ram (base + 112) add
+  pub widens : HasWord image (base + 4 * 29) 0xD3407C00  -- `UBFM X0, X0, #0, #31`
+  pub negates : HasWord image (base + 4 * 30) 0xCB0003E0  -- `NEG X0, X0`
+  pub after_failure : (k : ℕ) → k < 9 → HasWord image (base + 4 * (k + 31)) (get_or back_words k 0)
+
+-- ## What the answers' words do with each kind
+
+below_2_63 : (answer : Answer) (count word : ℕ) → Answered answer (pos count) word → count < 2 ^ 63
+below_2_63 int_answer _ _ is = omega only is
+below_2_63 long_answer _ _ is = omega only is
+below_2_63 unsigned_answer _ _ is = omega only is
+below_2_63 zero_answer _ _ is = omega only is
+
+zero_after_failure : (answer : Answer) (less word : ℕ)
+    → Answered answer (negsuc less) word
+    → tested answer (word % 2 ^ 64) ≡ 0
+zero_after_failure int_answer _ _ is = omega only is
+zero_after_failure long_answer _ _ is = grind_qf only is
+zero_after_failure unsigned_answer _ _ never = absurd (omega only never)
+zero_after_failure zero_answer _ _ is = omega only is
+
+other_after_success : (answer : Answer) (count word : ℕ)
+    → Answered answer (pos count) word
+    → ¬ (tested answer (word % 2 ^ 64) ≡ 0)
+other_after_success int_answer _ _ is = λ zero. absurd (omega only (is, zero))
+other_after_success long_answer _ _ is = λ zero. absurd (omega only (is, zero))
+other_after_success unsigned_answer _ _ _ = λ zero. absurd (omega only zero)
+other_after_success zero_answer _ _ is = λ zero. absurd (omega only (is, zero))
 
 first_words : {image : Image} {base : ℕ}
-    → ((k : ℕ) → k < 10 → HasWord image (base + 4 * k) (get_or front k 0))
+    → ((k : ℕ) → k < 12 → HasWord image (base + 4 * k) (get_or front k 0))
     → (k : ℕ) → k < 7
     → HasWord image (base + 4 * k) (get_or keep_words k 0)
 first_words code zero _ = code 0 omega
@@ -228,28 +275,28 @@ mod _ {quiet : Quiet} {interface : Interface}
     }
 
     -- From word 23, after a failure: minus the thread's error.
-    gives_error : {destination : ℕ} → (parameters : List Passing) (less number place : ℕ)
+    gives_error : {destination : ℕ} → (answer : Answer) (parameters : List Passing) (less number place : ℕ)
         → number ≡ suc less
         → number < 2 ^ 31
         → place < 2 ^ 64
         → fits i64 (negsuc less) ≡ true
         → (ram : ℕ → ℕ)
-        → HasNamed build.host.image ram base destination quiet.finds_error quiet.adds
+        → HasNamed answer build.host.image ram base destination quiet.finds_error quiet.adds
         → {readable writable : (address : ℕ) → Bool} → ImageIsRead build.host.image readable
         → ((address : ℕ) → free address ≡ true → readable address ≡ true)
         → {now : Cpu Registers}
         → load 8 (w 4) ram ≡ load 8 (w 4) start.bytes
-        → Knows (base + 4 * 23) start.registers.sp (answered w number place) ram now
+        → Knows (base + 4 * 25) start.registers.sp (answered w number place) ram now
         → RunsTo build (plain readable writable)
             (λ last.
               ((address : ℕ) → free address ≡ false → last.bytes address ≡ ram address)
               × Result parameters (negsuc less) last)
             now
     unfolding decode decode_more decode_richer
-    gives_error parameters less number place is_error is_int is_word is_i64 ram code {readable} {writable} image_is_read
+    gives_error answer parameters less number place is_error is_int is_word is_i64 ram code {readable} {writable} image_is_read
           may_pop same knows =
         let sp = start.registers.sp in
-        let known_there = without 16 ((30, base + 92 + 4) ∷ without 30 (answered w number place)) in
+        let known_there = without 16 ((30, base + 100 + 4) ∷ without 30 (answered w number place)) in
         goes_on {quiet = quiet} {interface = interface} build region start
           (gets {readable = readable} {writable = writable} (Knows quiet.finds_error sp known_there ram) sp
             image_is_read code.finds_error (omega only is_aligned) (omega only is_low) refl knows
@@ -261,8 +308,8 @@ mod _ {quiet : Quiet} {interface : Interface}
               let (calls, same_ram) =
                 quietly {rights = plain readable writable} outside (asks_error, there.at, refl) step in
               let (leaves, is_place) = finds_place calls there.at in
-              let back = goes_on_at 24 number place omega there refl (omega only tt) there.has.1 leaves same_ram in
-              let back_with : Knows (base + 8 + 4 * 22) sp ((0, place) ∷ answered w number place) ram after =
+              let back = goes_on_at 26 number place omega there refl (omega only tt) there.has.1 leaves same_ram in
+              let back_with : Knows (base + 16 + 4 * 22) sp ((0, place) ∷ answered w number place) ram after =
                 record {
                   at = back.at ∙ omega only;
                   has_sp = back.has_sp;
@@ -272,16 +319,16 @@ mod _ {quiet : Quiet} {interface : Interface}
               goes_on {quiet = quiet} {interface = interface} build region start
                 (Failing.reads_number {readable = readable} {writable = writable}
                   (Knows quiet.adds sp
-                    (without 16 ((30, base + 104 + 4) ∷ without 30 ((0, 0) ∷ (1, place) ∷ answered w number place)))
+                    (without 16 ((30, base + 112 + 4) ∷ without 30 ((0, 0) ∷ (1, place) ∷ answered w number place)))
                     ram)
-                  (base + 8) sp (omega only is_aligned) (omega only is_low) w number place
+                  (base + 16) sp (omega only is_aligned) (omega only is_low) w number place
                   (λ k few. subst (λ at. HasWord build.host.image at (get_or reading_words k 0)) (omega only tt)
                     (code.reading k few))
                   is_word back_with
                   λ _ at_call.
                     gets {readable = readable} {writable = writable}
                       (Knows quiet.adds sp
-                        (without 16 ((30, base + 104 + 4) ∷ without 30 ((0, 0) ∷ (1, place) ∷ answered w number place)))
+                        (without 16 ((30, base + 112 + 4) ∷ without 30 ((0, 0) ∷ (1, place) ∷ answered w number place)))
                         ram)
                       sp {known = (0, 0) ∷ (1, place) ∷ answered w number place} image_is_read code.adds (omega only is_aligned) (omega only is_low) refl
                       (record {
@@ -302,19 +349,19 @@ mod _ {quiet : Quiet} {interface : Interface}
                       let (calls, same_ram) =
                         quietly {rights = plain readable writable} outside (adds_zero, asks.at, refl) step in
                       let (leaves, is_number) = finds_number calls asks.at in
-                      let back = goes_on_at 27 number place omega asks refl (omega only tt) asks.has.1.1.1 leaves
+                      let back = goes_on_at 29 number place omega asks refl (omega only tt) asks.has.1.1.1 leaves
                           same_ram in
                       goes_on {quiet = quiet} {interface = interface} build region start
                         (Library.gives {readable = readable} {writable = writable}
-                          (Knows (base + 4 * 29) sp ((0, 2 ^ 64 - number) ∷ saved w) ram)
-                          base sp is_aligned (omega only is_low) {value = number} {i = ubfm 0 0 31} 27 0 _ back omega
+                          (Knows (base + 4 * 31) sp ((0, 2 ^ 64 - number) ∷ saved w) ram)
+                          base sp is_aligned (omega only is_low) {value = number} {i = ubfm 0 0 31} 29 0 _ back omega
                           code.widens refl refl refl refl
                           (rw back.has.0 (omega only (is_number, asks.has.1.1.1.0, is_int)))
                           λ _ widened.
                             Library.gives {readable = readable} {writable = writable}
-                              (Knows (base + 4 * 29) sp ((0, 2 ^ 64 - number) ∷ saved w) ram)
+                              (Knows (base + 4 * 31) sp ((0, 2 ^ 64 - number) ∷ saved w) ram)
                               base sp is_aligned (omega only is_low) {value = 2 ^ 64 - number}
-                              {i = sum sub 0 31 0} 28 0 _ widened omega code.negates refl refl refl refl
+                              {i = sum sub 0 31 0} 30 0 _ widened omega code.negates refl refl refl refl
                               (rw widened.has.0 (omega only (is_error, is_int)))
                               λ _ negated.
                                 arrives (Entering.keeping {image = build.host.image} {readable = readable}
@@ -323,52 +370,105 @@ mod _ {quiet : Quiet} {interface : Interface}
                           gives_back {quiet = quiet} {interface = interface} build region known routine arguments start
                             base is_aligned (omega only is_low) frame is_for_x86 parameters (negsuc less)
                             (2 ^ 64 - number) (omega only (is_error, is_int)) is_i64
-                            (grind_qf only (is_error, is_int)) {writable = writable} image_is_read may_pop 29 omega
+                            (grind_qf only (is_error, is_int)) {writable = writable} image_is_read may_pop 31 omega
                             code.after_failure same negated
 
-    -- Words 11 and 12: to word 13 with a result that isn't -1 in W0, and to word 23 with -1.
-    looks32 : {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0) {ram : ℕ → ℕ}
+    -- Words 13 and 14: to word 15 after a success, and to word 25 after a failure.
+    looks : {readable writable : (address : ℕ) → Bool} (answer : Answer) (Goal : Cpu Registers → Type 0) {ram : ℕ → ℕ}
         {now : Cpu Registers} (word number place : ℕ)
-        → ((k : ℕ) → k < 2 → HasWord build.host.image (base + 4 * (k + 11)) (get_or looking k 0))
-        → Knows (base + 4 * 11) start.registers.sp ((0, word) ∷ answered w number place) ram now
-        → ((word % 2 ^ 32 + 1) % 2 ^ 32 ≡ 0
+        → HasWord build.host.image (base + 4 * 13) (test_word answer)
+        → HasWord build.host.image (base + 4 * 14) branch_word
+        → Knows (base + 4 * 13) start.registers.sp ((0, word) ∷ answered w number place) ram now
+        → (tested answer word ≡ 0
             → (after : Cpu Registers)
-            → Knows (base + 4 * 23) start.registers.sp
-                ((17, (word % 2 ^ 32 + 1) % 2 ^ 32) ∷ (0, word) ∷ answered w number place) ram after
+            → Knows (base + 4 * 25) start.registers.sp ((17, tested answer word) ∷ (0, word) ∷ answered w number place)
+                ram after
             → Library.Goes {image = build.host.image} {readable = readable} {writable = writable} Goal base
                 start.registers.sp is_aligned (omega only is_low) after)
-        → (¬ ((word % 2 ^ 32 + 1) % 2 ^ 32 ≡ 0)
+        → (¬ (tested answer word ≡ 0)
             → (after : Cpu Registers)
-            → Knows (base + 4 * 13) start.registers.sp
-                ((17, (word % 2 ^ 32 + 1) % 2 ^ 32) ∷ (0, word) ∷ answered w number place) ram after
+            → Knows (base + 4 * 15) start.registers.sp ((17, tested answer word) ∷ (0, word) ∷ answered w number place)
+                ram after
             → Library.Goes {image = build.host.image} {readable = readable} {writable = writable} Goal base
                 start.registers.sp is_aligned (omega only is_low) after)
         → Library.Goes {image = build.host.image} {readable = readable} {writable = writable} Goal base
             start.registers.sp is_aligned (omega only is_low) now
     unfolding decode decode_more decode_richer
-    looks32 {readable} {writable} Goal word number place code knows fails counts =
+    looks {readable} {writable} int_answer Goal word number place test branch knows fails counts =
         let sp = start.registers.sp in
         Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned (omega only is_low)
-          {value = (word % 2 ^ 32 + 1) % 2 ^ 32} {i = richer (sum_constant false false false 1 17 0)} 11 17 _ knows
-          omega (code 0 omega) refl refl refl refl (rw knows.has.0 (omega only tt))
+          {value = tested int_answer word} {i = richer (sum_constant false false false 1 17 0)} 13 17 _ knows omega test refl refl refl refl (rw knows.has.0 (omega only tt))
           λ _ summed.
             Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
-              (omega only is_low) 12 17 11 23 summed omega (code 1 omega) refl refl refl (omega only is_low) fails counts
+              (omega only is_low) 14 17 11 25 summed omega branch refl refl refl (omega only is_low) fails counts
+    looks {readable} {writable} long_answer Goal word number place test branch knows fails counts =
+        let sp = start.registers.sp in
+        Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned (omega only is_low)
+          {value = tested long_answer word} {i = richer (sum_constant true false false 1 17 0)} 13 17 _ knows omega test refl refl refl refl (rw knows.has.0 (omega only tt))
+          λ _ summed.
+            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+              (omega only is_low) 14 17 11 25 summed omega branch refl refl refl (omega only is_low) fails counts
+    looks {readable} {writable} unsigned_answer Goal word number place test branch knows fails counts =
+        let sp = start.registers.sp in
+        Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned (omega only is_low)
+          {value = tested unsigned_answer word} {i = movz 17 1 0} 13 17 _ knows omega test refl refl refl refl refl
+          λ _ summed.
+            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+              (omega only is_low) 14 17 11 25 summed omega branch refl refl refl (omega only is_low) fails counts
+    looks {readable} {writable} zero_answer Goal word number place test branch knows fails counts =
+        let sp = start.registers.sp in
+        Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned (omega only is_low)
+          {value = tested zero_answer word} {i = richer (sum_constant false false false 0 17 0)} 13 17 _ knows omega test refl refl refl refl (rw knows.has.0 (omega only tt))
+          λ _ summed.
+            Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+              (omega only is_low) 14 17 11 25 summed omega branch refl refl refl (omega only is_low) fails counts
+
+    -- Word 15: the result in X0 as MIR has it.
+    widens_answer : {readable writable : (address : ℕ) → Bool} (answer : Answer) (Goal : Cpu Registers → Type 0)
+        {ram : ℕ → ℕ} {now : Cpu Registers} (count word : ℕ) {known : List (ℕ × ℕ)}
+        → HasWord build.host.image (base + 4 * 15) (extend_word answer)
+        → Answered answer (pos count) word
+        → Knows (base + 4 * 15) start.registers.sp ((17, tested answer (word % 2 ^ 64)) ∷ (0, word % 2 ^ 64) ∷ known)
+            ram now
+        → ((after : Cpu Registers)
+            → Knows (base + 4 * 16) start.registers.sp
+                ((0, count) ∷ without 0 ((17, tested answer (word % 2 ^ 64)) ∷ (0, word % 2 ^ 64) ∷ known)) ram after
+            → Library.Goes {image = build.host.image} {readable = readable} {writable = writable} Goal base
+                start.registers.sp is_aligned (omega only is_low) after)
+        → Library.Goes {image = build.host.image} {readable = readable} {writable = writable} Goal base
+            start.registers.sp is_aligned (omega only is_low) now
+    unfolding decode decode_more decode_richer
+    widens_answer {readable} {writable} int_answer Goal count word code gives knows rest =
+        Library.gives {readable = readable} {writable = writable} Goal base start.registers.sp is_aligned
+          (omega only is_low) {value = count} {i = sbfm 0 0 31} 15 0 _ knows omega code refl refl refl refl
+          (grind_qf only (gives, knows.has)) rest
+    widens_answer {readable} {writable} long_answer Goal count word code gives knows rest =
+        Library.moves {readable = readable} {writable = writable} Goal base start.registers.sp is_aligned
+          (omega only is_low) {value = count} 15 0 0 knows omega code refl refl
+          (ap some (grind_qf only gives)) (omega only gives) rest
+    widens_answer {readable} {writable} unsigned_answer Goal count word code gives knows rest =
+        Library.gives {readable = readable} {writable = writable} Goal base start.registers.sp is_aligned
+          (omega only is_low) {value = count} {i = ubfm 0 0 31} 15 0 _ knows omega code refl refl refl refl
+          (rw knows.has.1.0 (omega only gives)) rest
+    widens_answer {readable} {writable} zero_answer Goal count word code gives knows rest =
+        Library.gives {readable = readable} {writable = writable} Goal base start.registers.sp is_aligned
+          (omega only is_low) {value = count} {i = sbfm 0 0 31} 15 0 _ knows omega code refl refl refl refl
+          (grind_qf only (gives, knows.has)) rest
 
     -- From the word after `BL`.
-    answers : {destination : ℕ} → (parameters : List Passing) (result : ℤ)
+    answers : {destination : ℕ} → (answer : Answer) (parameters : List Passing) (result : ℤ)
         → fits i64 result ≡ true
         → (now : Cpu Registers)
-        → Answered int_answer result (now.registers.x 0)
+        → Answered answer result (now.registers.x 0)
         → Numbered result (now.registers.x error_number)
         → load 8 (w 4) now.bytes ≡ load 8 (w 4) start.bytes
-        → Knows (base + 4 * 11) start.registers.sp (saved w) now.bytes now
+        → Knows (base + 4 * 13) start.registers.sp (saved w) now.bytes now
         → ((ram : ℕ → ℕ)
             → Holds ram build.host.image.bytes
-            → HasNamed build.host.image ram base destination quiet.finds_error quiet.adds)
+            → HasNamed answer build.host.image ram base destination quiet.finds_error quiet.adds)
         → RunsWithin build free (λ _. false) (Result parameters result) now
     unfolding decode decode_more decode_richer
-    answers parameters (pos count) is_i64 now gives _ same knows has_code readable writable may_write may_read =
+    answers answer parameters (pos count) is_i64 now gives _ same knows has_code readable writable may_write may_read =
         let sp = start.registers.sp in
         let ram = now.bytes in
         let word = now.registers.x 0 % 2 ^ 64 in
@@ -381,7 +481,7 @@ mod _ {quiet : Quiet} {interface : Interface}
         let Ends : Cpu Registers → Type 0 = λ last.
           ((address : ℕ) → free address ≡ false → last.bytes address ≡ ram address)
           × Result parameters (pos count) last in
-        let at_answer : Knows (base + 4 * 11) sp ((0, word) ∷ answered w number place) ram now =
+        let at_answer : Knows (base + 4 * 13) sp ((0, word) ∷ answered w number place) ram now =
           record {
             at = knows.at;
             has_sp = knows.has_sp;
@@ -390,23 +490,22 @@ mod _ {quiet : Quiet} {interface : Interface}
           } in
         knows_image λ has_image.
           let code = has_code ram has_image.1 in
+          let small : count < 2 ^ 63 = below_2_63 answer count (now.registers.x 0) gives in
           goes_on {quiet = quiet} {interface = interface} build region start
-            (looks32 {readable = readable} {writable = writable} (Knows (base + 4 * 14) sp ((0, count) ∷ saved w) ram)
-              word number place code.looks at_answer
-              (λ is_failure _ _. absurd (omega only (gives, is_failure)))
+            (looks {readable = readable} {writable = writable} answer
+              (Knows (base + 4 * 16) sp ((0, count) ∷ saved w) ram) word number place code.tests code.branches_on at_answer
+              (λ is_failure _ _. absurd (other_after_success answer count (now.registers.x 0) gives is_failure))
               λ _ _ at_back.
-                Library.gives {readable = readable} {writable = writable}
-                  (Knows (base + 4 * 14) sp ((0, count) ∷ saved w) ram) base sp is_aligned (omega only is_low)
-                  {value = count} {i = sbfm 0 0 31} 13 0 _ at_back omega code.extends refl refl refl refl
-                  (grind_qf only (gives, at_back.has))
+                widens_answer {readable = readable} {writable = writable} answer
+                  (Knows (base + 4 * 16) sp ((0, count) ∷ saved w) ram) count (now.registers.x 0) code.extends gives at_back
                   λ _ extended.
                     arrives (Entering.keeping {image = build.host.image} {readable = readable} {writable = writable}
                       (λ _. Unit) base sp (λ has. (has.0, has.1.1.1.1)) extended))
             λ _ extended.
               gives_back {quiet = quiet} {interface = interface} build region known routine arguments start base
-                is_aligned (omega only is_low) frame is_for_x86 parameters (pos count) count (omega only gives) is_i64
-                (grind_qf only gives) {writable = writable} image_is_read may_pop 14 omega code.after same extended
-    answers parameters (negsuc less) is_i64 now gives tells_it same knows has_code readable writable may_write
+                is_aligned (omega only is_low) frame is_for_x86 parameters (pos count) count (omega only small) is_i64
+                (grind_qf only small) {writable = writable} image_is_read may_pop 16 omega code.after same extended
+    answers answer parameters (negsuc less) is_i64 now gives tells_it same knows has_code readable writable may_write
           may_read =
         let sp = start.registers.sp in
         let ram = now.bytes in
@@ -420,7 +519,7 @@ mod _ {quiet : Quiet} {interface : Interface}
         let Ends : Cpu Registers → Type 0 = λ last.
           ((address : ℕ) → free address ≡ false → last.bytes address ≡ ram address)
           × Result parameters (negsuc less) last in
-        let at_answer : Knows (base + 4 * 11) sp ((0, word) ∷ answered w number place) ram now =
+        let at_answer : Knows (base + 4 * 13) sp ((0, word) ∷ answered w number place) ram now =
           record {
             at = knows.at;
             has_sp = knows.has_sp;
@@ -430,14 +529,15 @@ mod _ {quiet : Quiet} {interface : Interface}
         knows_image λ has_image.
           let code = has_code ram has_image.1 in
           goes_on {quiet = quiet} {interface = interface} build region start
-            (looks32 {readable = readable} {writable = writable}
-              (Knows (base + 4 * 23) sp (answered w number place) ram) word number place code.looks at_answer
+            (looks {readable = readable} {writable = writable} answer
+              (Knows (base + 4 * 25) sp (answered w number place) ram) word number place code.tests code.branches_on
+              at_answer
               (λ _ _ at_error.
                 arrives (Entering.keeping {image = build.host.image} {readable = readable} {writable = writable}
                   (λ _. Unit) base sp (λ has. has.1.1) at_error))
-              λ is_answer _ _. absurd (is_answer (omega only gives)))
+              λ is_answer _ _. absurd (is_answer (zero_after_failure answer less (now.registers.x 0) gives)))
             λ _ at_error.
-              gives_error parameters less number place (omega only (tells_it.0, tells_it.1))
+              gives_error answer parameters less number place (omega only (tells_it.0, tells_it.1))
                 (omega only (tells_it.0, tells_it.1)) omega is_i64 ram code {writable = writable} image_is_read may_pop
                 same at_error
 
@@ -447,15 +547,14 @@ mod _ {quiet : Quiet} {interface : Interface}
         → may_call row.symbol start.registers.sp ≡ true
         → start.registers.pc ≡ base
         → (find_it : (ℕ → ℕ) → Option Transfer)
-        → ((x : ℕ → ℕ) → x 0 ≡ w 7 → x 1 ≡ w 6 → x 2 ≡ w 2 → x 3 ≡ w 1 → find_row row x ≡ find_it)
-        → row.answer ≡ int_answer
+        → ((x : ℕ → ℕ) → x 0 ≡ w 7 → x 1 ≡ w 6 → x 2 ≡ w 2 → x 3 ≡ w 1 → x 4 ≡ w 8 → x 5 ≡ w 9 → find_row row x ≡ find_it)
         → (parameters : List Passing)
         → ((ram : ℕ → ℕ)
             → Holds ram build.host.image.bytes
-            → HasNamed build.host.image ram base (address_of row.symbol) quiet.finds_error quiet.adds)
+            → HasNamed row.answer build.host.image ram base (address_of row.symbol) quiet.finds_error quiet.adds)
         → Requests build free (finds_transfer find_it) (Then parameters) start
     unfolding decode decode_more decode_richer
-    runs_named row address_of may_call behaves may is_there find_it is_found is_int parameters has_code readable
+    runs_named row address_of may_call behaves may is_there find_it is_found parameters has_code readable
           writable may_write may_read =
         let sp = start.registers.sp in
         let service : Service = finds_transfer find_it in
@@ -466,42 +565,60 @@ mod _ {quiet : Quiet} {interface : Interface}
         knows_image λ has_image.
           let holds = has_image.1 in
           let code = has_code start.bytes holds in
+          let first_known : Knows (base + 4 * 0) sp
+              [ (4, w 4), (3, w 3), (5, w 5), (12, w 12), (13, w 13), (14, w 14), (15, w 15), (7, w 7), (6, w 6), (2, w 2),
+                (1, w 1), (8, w 8), (9, w 9) ]
+              start.bytes start =
+            record {
+              at = omega only is_there;
+              has_sp = refl;
+              has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))))))));
+              has_ram = refl;
+            } in
           as_asked {quiet = quiet} {interface = interface} build region start (
-            Library.keeps {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low) w
-              fits_all (first_words code.before)
-              (record {
-                at = omega only is_there;
-                has_sp = refl;
-                has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))))));
-                has_ram = refl;
-              })
-              λ _ a.
-                Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low) 7 3 1
-                  a omega (code.before 7 omega) refl refl refl (fits_all 1)
-                  λ _ b.
-                    Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned
-                      (omega only is_low) 8 0 7 b omega (code.before 8 omega) refl refl refl (fits_all 7)
-                      λ _ c.
-                        Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned
-                          (omega only is_low) 9 1 6 c omega (code.before 9 omega) refl refl refl (fits_all 6)
-                          λ _ d.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              0 19 4 first_known omega (code.before 0 omega) refl refl refl (fits_all 4) λ _ a.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              1 20 3 a omega (code.before 1 omega) refl refl refl (fits_all 3) λ _ b.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              2 23 5 b omega (code.before 2 omega) refl refl refl (fits_all 5) λ _ c.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              3 24 12 c omega (code.before 3 omega) refl refl refl (fits_all 12) λ _ d.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              4 25 13 d omega (code.before 4 omega) refl refl refl (fits_all 13) λ _ e.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              5 26 14 e omega (code.before 5 omega) refl refl refl (fits_all 14) λ _ f.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              6 27 15 f omega (code.before 6 omega) refl refl refl (fits_all 15) λ _ g.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              7 3 1 g omega (code.before 7 omega) refl refl refl (fits_all 1) λ _ h.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              8 0 7 h omega (code.before 8 omega) refl refl refl (fits_all 7) λ _ i.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              9 1 6 i omega (code.before 9 omega) refl refl refl (fits_all 6) λ _ j.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              10 4 8 j omega (code.before 10 omega) refl refl refl (fits_all 8) λ _ k.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              11 5 9 k omega (code.before 11 omega) refl refl refl (fits_all 9) λ _ l.
                             gets {readable = readable} {writable = writable} Ends sp
                               {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 1), (27, w 15), (26, w 14), (25, w 13),
-                                  (24, w 12), (23, w 5), (20, w 3), (19, w 4) ]}
+                                  (24, w 12), (23, w 5), (20, w 3), (19, w 4), (4, w 8), (5, w 9) ]}
                               image_is_read
                               (code.reaches) (omega only is_aligned) (omega only is_low) refl
                               (record {
-                                at = d.at ∙ omega only;
-                                has_sp = d.has_sp;
-                                has = (read_of 1 d refl, (read_of 0 d refl, (read_of 2 d refl, (read_of 3 d refl,
-                                    (read_of 27 d refl, (read_of 26 d refl, (read_of 25 d refl, (read_of 24 d refl,
-                                    (read_of 23 d refl, (read_of 20 d refl, (read_of 19 d refl, tt)))))))))));
-                                has_ram = d.has_ram;
+                                at = l.at ∙ omega only;
+                                has_sp = l.has_sp;
+                                has = (read_of 1 l refl, (read_of 0 l refl, (read_of 2 l refl, (read_of 3 l refl,
+                                    (read_of 27 l refl, (read_of 26 l refl, (read_of 25 l refl, (read_of 24 l refl,
+                                    (read_of 23 l refl, (read_of 20 l refl, (read_of 19 l refl, (read_of 4 l refl,
+                                    (read_of 5 l refl, tt)))))))))))));
+                                has_ram = l.has_ram;
                               })
                               λ asking there.
                                 let due : find_row row (argument asking.registers) ≡ find_it =
                                   is_found (argument asking.registers) (read_of 0 there refl) (read_of 1 there refl)
-                                    (read_of 2 there refl) (read_of 3 there refl) in
+                                    (read_of 2 there refl) (read_of 3 there refl)
+                                    (read_of 4 there refl) (read_of 5 there refl) in
                                 let served : build.host.kernel.service_at asking.registers ≡ some service =
                                   behaves.serves asking.registers there.at (rw there.has_sp may)
                                   ∙ ap (λ (it : (ℕ → ℕ) → Option Transfer). some (finds_transfer it)) due in
@@ -513,10 +630,7 @@ mod _ {quiet : Quiet} {interface : Interface}
                                       λ (number to : ℕ) (is_kept : (leb 19 number && ltb number 30) ≡ true)
                                           (is : asking.registers.x number % 2 ^ 64 ≡ to).
                                         ap (◌% 2 ^ 64) (back.keeps number is_kept) ∙ is in
-                                    answers parameters result is_i64 after
-                                      (subst (λ answer. Answered answer result (after.registers.x 0)) is_int
-                                        back.gives_result)
-                                      back.tells_error
+                                    answers row.answer parameters result is_i64 after back.gives_result back.tells_error
                                       (same_word start.bytes after.bytes
                                         (λ address inside.
                                           same address inside ∙ ap (λ (bytes : ℕ → ℕ). bytes address) there.has_ram)

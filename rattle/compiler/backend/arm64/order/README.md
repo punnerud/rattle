@@ -91,7 +91,15 @@ wording was needed for it: a byte that one thread is about to read plainly may o
   `unmap_pages` does so far: a thread's end and a start that fails have the first alone.
 
 It also takes that the threads have started (`IsSame`): all that will ever make an access are there at one point, and none is started later. A
-program that starts a thread in the middle of its run isn't covered. And it takes that only a word outside the model asks the system (`asks`).
+program that starts a thread in the middle of its run isn't covered. A first piece is there: [`Starting.antt`](lemmas/Starting.antt) makes,
+of any code, the code in which a started thread first looks at a byte until it isn't 0.
+While the byte is 0 the thread stays there (`is_shut`). `opening` there makes the code in which the parent's turn that starts it stores 1
+to the byte, in place of what the code does at that turn: that is `pthread_create`, not code of ours. Only such a turn stores there
+(`stays_open`, `unopened`), if no access of the code's is at a gate. [`Granting.antt`](lemmas/Granting.antt) says which turns those are in a run of words: the first turn of a start that is granted, by the
+answer in the caller's registers, at a gate `parts.limit` and the new thread's number up, where no access of the code's is.
+[`Published.antt`](lemmas/Published.antt) shows that where a thread is past its gate, a turn that stored there was done before, and all that
+its thread did earlier. So a run in turns orders what `pthread_create_starts` of `Graph` orders, and more. It says nothing of a graph, whose events have
+no gate. Nothing uses any of this beside a process yet. And it takes that only a word outside the model asks the system (`asks`).
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
@@ -120,11 +128,9 @@ It isn't about nothing: all its premises, `NoRaces` among them, hold of the smal
 with a plain store between two barriers, and the other finds it with LDAR and stores it with STLR. They hold of the two threads in `Both` too, whose
 words are ARM64's. Both show `NoRaces` of the program itself.
 
-**That is said of `Whole.antt`'s premises, not of `Safe.antt`'s.** Nobody has shown one program that meets all of these at once: a host and `layouts`,
-`linked`, `starts`, `safe`, the two gaps' premises, and `as_origin` with two threads. So it isn't shown that `never_race_in_turns` and `runs_in_turns`
-say something of any program. What we know from reading:
-- With the kernel in [`System.antt`](../darwin/lemmas/System.antt), `starts` can hold only of a process that gives up before `main`. The
-  original's start ends in the service `sets_up`, and that kernel doesn't have it yet.
+**The premises of `Safe.antt` can be met together**: [`Turns.antt`](../darwin/lemmas/Turns.antt) meets all of them at once for the Table program
+with one thread. It asks `may_call` to say yes everywhere, has no stand-ins and a kernel without threads, and says nothing of which steps thread 0
+takes. **With two threads it isn't shown.** The original has no concrete program with two threads that meets its own threads theorem.
 - `IsLinked` asks that the source's target is x86-64 (`is_x86`). It is about layouts, and our generator's theorem is for that target too.
 
 **Why `is_image` and `asks` can hold on macOS.** [`Chosen.antt`](../darwin/lemmas/Chosen.antt) proves it for the kernel in `System.antt`, whose functions are
@@ -184,8 +190,17 @@ on the M1. The assembler's code is one word shorter.
   (`keeps_barriers` in `../theorems/lemmas/InProcess.antt`), as there is no race in any (`no_races`),
 - `Whole` and `ByWords` take both as premises about runs in turns (`NoRaces`, `KeepsBarriers`), and `Safe` proves both.
 
-One thing is asked of the finished image: no place that stands for a call begins with `DMB ISHLD` (`isn't_barrier` in `HasPageCalls`). A stub of the linker's
-begins with another word. A call of `munmap` is `DMB ISH; BL; DMB ISH`, and `Fenced` has that form.
+No place that stands for a call may have `DMB ISHLD` as the image's word (`isn't_barrier` in `HasPageCalls`). Which places stand for one is ours to choose, and
+[`Chosen.antt`](../darwin/lemmas/Chosen.antt) never takes such a word for a call. So it holds for every image, and nothing is asked of the finished one. A call of `munmap` is `DMB ISH; BL; DMB ISH`, and `Fenced` has that form.
+
+**From MIR's atomics to these words.** The above is about words that run. That each atomic of MIR *is* one of them is in
+[`InCode.antt`](../theorems/lemmas/InCode.antt). The generators prove the original's `Simulation`, where MIR passes an atomic operation or a fence by one rule
+alone (`by_atomic`), and that rule asks for the right to an atomic access. `Orders` in `Chip.antt` gives it only to LDAR, STLR, SWPAL, LDADDAL and CASAL.
+- [`Generated.antt`](../theorems/lemmas/Generated.antt) says it of the baseline's functions, and of those of O3 and Quick,
+- `atomics_on_each_thread` in [`Threads.antt`](../theorems/lemmas/Threads.antt) says it of every function of a program, whichever of them wrote it,
+- `silent_adds_none` in [`Silent.antt`](../darwin/lemmas/Silent.antt) says that macOS's own steps make no atomic access, so it holds there too.
+
+It is about the words that a thread comes to, and says nothing of others.
 
 **Why this doesn't go in a circle.** The run on ARM64 is a graph. What a thread does in it is known only once we know that it goes as in turns, and the barrier
 is part of why it does. The original's proof for x86-64 has the same question, and we looked at how it answers it:
@@ -224,8 +239,8 @@ assembler. `../performs/lemmas/Ordered.antt` says the same of these words as `Or
 so in a finished program isn't joined to it yet. The barrier is another matter: `Exchanging.antt` shows it of the image, as `MayRun` asks.
 
 **Two kinds of our own code aren't covered.**
-- *The older encoder*, `../assembler/src/machine.rt`, which `--compact` and O3 without `--proved-quick` use. It writes the barrier after the
-  comparison, and a B.EQ skips it where the CASAL stored. By our reading that is right, since it compares with what the CASAL gave, but nothing is proved about it.
+- *The older encoder*, `../assembler/src/machine.rt`, which `--compact` and O3 without `--proved-quick` use. It writes `DMB ISHLD` as
+  the next word after each CASAL too, which its test with a C reference (`../assembler/tests/ref`) checks. Nothing is proved about it.
 - *The C code* with atomics, such as `threads.c`. The C compiler chooses its words, and no theorem of ours says anything about them.
 
 **Two things that Arm doesn't promise,** which an earlier version of `IsKept` said:
@@ -419,8 +434,11 @@ are of aligned words.
   `refinement/function/src/Simulation.antt`, which lets it change with no instruction, where MIR turns an address into
   a pointer. To close the point, show that such an address came by an access that orders. Whoever joins the threads has
   to do that.
-- **How a thread starts.** `starts` in `Graph` orders what a thread did before it started another. It isn't a rule of
-  Arm's but a promise by the system, and it asks for nothing unless a run says that a thread was started.
+- **How a thread starts.** `pthread_create_starts` in `Graph` orders each `DMB ISH` of a thread before it started
+  another before each `DMB ISH` of the new one. It isn't a rule of Arm's: it is what Arm's rules give once a thread
+  doesn't run before the call that starts it (assumption 22 in [darwin](../darwin/README.md#what-is-assumed)). What the
+  parent did is ordered before what the new thread does only by the two barriers that the program has itself. It asks for
+  nothing unless a run says that a thread was started.
 - **The threads aren't joined to the compiler's code yet.** The accesses of a program now come from the ARM64 model, see
   [below](#from-a-run-of-the-model). What is left is:
   - that the compiler's own words meet the conditions about the code, each for all programs. The examples show that they can be met,

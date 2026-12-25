@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The code by which a program reaches libSystem's functions when no other linker comes after ours. Each C function
+//! gets an item under its own name, so that a `BL` to the name arrives there. The item loads the function's address from the
+//! table that `dyld` fills in, which starts where the image's last page ends (`LocalsEnd`), and jumps.
+//!
+//! Only X16 and X17 change, which any call may change.
+
+ghost { from Rattle.runtime.specs.Stubs use stub_code, stubs_from };
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
+ghost { from native.List use length };
+ghost { from std.List use ◌++◌ };
+
+use base::Name;
+use object::{Code, Contents, Declaration, Definition, Field, Marker, Relocation, Symbol, foreign_id};
+
+/// The load's offset is below 256, and an address takes 8 bytes.
+pub const MOST: usize = 32;
+
+fn put(bytes: &mut Vec<u8>, word: u32)
+    ensures { bytes.new ≡ bytes.old ++ little_endian 4 word }
+{
+    bytes.extend_from_slice(&word.to_le_bytes());
+}
+
+/// The item for the function whose address is number `slot` in the table.
+pub fn stub(slot: u32) -> Code
+    requires { slot < 32 }
+    ensures { result ≡ stub_code slot }
+{
+    let mut bytes = Vec::with_capacity(28);
+    put(&mut bytes, 0x1000_00B0); // ADR X16, the address after the distance
+    put(&mut bytes, 0x9800_0071); // LDRSW X17, the distance
+    put(&mut bytes, 0x8B11_0210); // ADD X16, X16, X17
+    put(&mut bytes, 0x1400_0002); // B past the distance
+    put(&mut bytes, 0);
+    put(&mut bytes, 0xF840_0210 + slot * 0x8000); // LDUR X16, [X16, #8 * slot]
+    put(&mut bytes, 0xD61F_0200); // BR X16
+    let mut relocations = Vec::with_capacity(1);
+    relocations.push(Relocation::new(16, Field::NearWord, Symbol::Marker(Marker::LocalsEnd)));
+    Code::new(bytes, relocations)
+}
+
+/// An item for each of the C functions, in the order that the table has them in.
+pub fn stubs(names: &[&str]) -> Vec<Definition>
+    requires { length names.now ≤ 32 }
+    ensures { result ≡ stubs_from 0 names.now }
+{
+    let mut all = Vec::with_capacity(names.len());
+    for index in 0..names.len() {
+        let name = names[index];
+        let declaration = Declaration::new(Symbol::Function(foreign_id(name)), Name::new(name), Vec::new());
+        all.push(Definition::new(declaration, Contents::Code(stub(index as u32))));
+    }
+    all
+}
