@@ -10,3 +10,7 @@ writes only the fields that it changed, and the signature that Linux's `recvmsg`
 **`kevent` has a meaning and no signature** either. Its meaning is undefined when the event list overlaps what the call
 sends. That is a limit of ours: kevent(2) lets a program pass one array as both lists. No signature can say yet that two
 buffers are apart, so `host` describes no `kevent`. `kevent_change`, which fills nothing, keeps its signature.
+
+`tests/headers.py` holds the table against Apple's headers. `tests/rowtest.py` calls each function on this Mac and holds
+what it writes against its row, and `tests/mutate.py` shows that it refuses wrong rows. They prove nothing: one set of
+arguments for each row, on one version of macOS.
