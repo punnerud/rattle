@@ -1,5 +1,7 @@
 # Whole-program MIR optimization on Apple Silicon
 
+**Retired.** The M6 experimental builds (`--m6-mir-arm64`, `--m6-native-arm64`) patched the compiler before it had `-O3` for ARM64. It has had it since 5d8158263, so the scripts no longer mean anything and are not checked. `build-native.sh` refuses both options. The rest of this page is a record of what was done, not instructions to follow.
+
 Build a separate compiler from the repository root. Set STAGE1B to the
 native bootstrap compiler and choose an empty work directory.
 

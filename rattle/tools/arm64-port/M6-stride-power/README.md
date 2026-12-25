@@ -1,5 +1,7 @@
 # Power-of-two ARM64 address scaling
 
+**Retired.** The M6 experimental builds (`--m6-mir-arm64`, `--m6-native-arm64`) patched the compiler before it had `-O3` for ARM64. It has had it since 5d8158263, so the scripts no longer mean anything and are not checked. What this page asks for needs such a build, so it is a record, not instructions to follow.
+
 [The staging step](../M6-native/enable-powers.py) runs immediately after
 [unit-stride removal](../M6-native/enable-stride.py) in an isolated native
 compiler build. It replaces constant setup and multiplication of X3

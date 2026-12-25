@@ -41,6 +41,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 - [x] **M6**. Extend optimized ARM64 code generation and compare results with
   baseline before enabling it by default. The [native regression suite](../tools/arm64-port/M6-native/#regression-checkpoint)
   passed on 22 December. Baseline remains the default.
+  The M6 experimental builds (`--m6-mir-arm64`, `--m6-native-arm64`) patched the compiler before it had `-O3` for ARM64. It has had it since 5d8158263, so the scripts no longer mean anything and are not checked. What is listed below is the record of them.
   - [x] Test [660 wrapping products](../tools/arm64-port/M6-boundary/README.md) and
     [prove the arithmetic](../tools/arm64-port/M6-proof/README.md) of the opt-in optimization.
   - [x] Reject unsupported native `-O3` output for `build`, `object` and `verdict`
@@ -103,7 +104,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   image of less than 2 GiB, programs with real calls and the default table space included. It is about the file of the linker for Linux, and not yet about a
   Mac file. **It isn't a proved program yet** either way: what the runtime's routines do isn't proved (M7.6).
   Quick has a proved encoder too, in a build with `--proved-quick`. A build without options has no Quick: its development builds use the
-  baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the older O3 builds (`--m6-…`) still use
+  baseline. Native O3 in a build with `--proved-quick` has one as well. `--compact`, `--quick-arm64` and the `--m6-arm64` still use
   the older encoder, which isn't proved, and a compiler built with one of those has it for the baseline too.
   **A known fault in the release of 23 December,** which has the older encoder: it writes no barrier after a compare-exchange that fails. By Arm's
   rules another thread may then see an earlier load as if it came after what follows the exchange, which Rattle's memory model doesn't allow for a
