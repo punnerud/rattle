@@ -1,0 +1,310 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A program on macOS that starts threads.** As `Loosest.antt`, but the looser kernel may also start a thread: it may answer
+-- `pthread_create` in any way that has the form (`Created`), and start the new thread with any registers that begin as it was asked
+-- to (`IsBegunAsAsked`). That kernel is still one as `IsDarwin` and `HasThreads` say, so what is proved of a program from them holds
+-- of it. Each run under the first is one under it.
+
+from Arm64.Decode use Instr, decode
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Answers use mapping_may_answer, may_answer, others_may_answer
+from Rattle.arm64_darwin.specs.Lemmas.Loosest use AtCall, HasForm, IsFollowed, never_starts
+from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct
+from Rattle.arm64_darwin.specs.Lemmas.ThreadSystem use
+    ThreadCall, ThreadsAreDistinct, closes_pages, creates, maps_aligned, sleeps_there, wakes_there
+use Rattle.arm64_darwin.specs.Lemmas.TwoSteps
+from Rattle.arm64_darwin.specs.Lemmas.TwoSteps use is_created, writes_id_holds, writer
+from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart, is_writer
+from Rattle.arm64_darwin.specs.Chip use Quiet, Silent, closes_map, darwin_chip, mapping_place, place_of, tells_id
+from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_steps
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Starts use IsBegunAsAsked, StartsAsAsked
+from Rattle.arm64_darwin.specs.System use
+    Call, IsDarwin, Returns, argument, gives_way, maps_pages, service_for, symbol_of, unmaps_pages
+from Rattle.arm64_darwin.specs.Threads use
+    Begins, ComesBack, Created, HasRoom, HasThreads, create_symbol, from_close, from_map, from_unmap, from_wait, from_wake, from_yield
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, is_for_call, macos, table_at, table_size, to_create
+from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Paired use Races
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, state
+from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, begins, run
+from Rattle.arm64_processor.specs.Chip use HasWord
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use
+    AnswersFit, CallsReach, HasPageCalls, IsSame, KeepsCallers, MayStart, PassesArguments
+from Rattle.arm64_theorems.specs.Lemmas.Looser use looser_forking, runs_there
+from Rattle.arm64_theorems.specs.Lemmas.Safe use
+    apart, keeps_barriers_in_started_turns, never_races, no_races_in_started_turns, sound, unborn
+from Rattle.arm64_theorems.specs.Lemmas.Wider use wider
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleInstances.Behavior use IsSafe, Source
+from RattleIntegers.Integer use ℤ
+from RattleFunction.Processor use Image
+from RattleLanguage.Bytes use Range
+from RattleFunction.Processor use plain
+from RattleLanguage.Options use is_some
+from RattleThreads.Kernel use Service, starts_thread
+from Rattle.arm64_theorems.specs.Lemmas.Others use OnlyReturns, may_wait, may_wake, may_yield
+from RattleThreads.Machine use Host, Label, Process
+from RattleThreads.Mixing use MayMix
+from RattleThreads.Runs use ProcessSteps
+from RattleThreads.Start use IsStartWith, Layouts
+from RattleThreads.Theorem use IsLinked
+from std.Bool use Bool, false, false≢true, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (image : Image) (quiet : Quiet) where
+  -- A thread is at `pthread_create`.
+  abbrev pub AtStart : Service → Registers → Type 0
+  AtStart service s = AtCall address_of image service s ⊎ ((service ≡ starts_thread) × (s.pc ≡ address_of create_symbol))
+
+  -- Any answer to a call that has the form.
+  abbrev pub HasStartForm : (before : Registers) (result : ℤ) (after : Registers) → Type 0
+  HasStartForm before result after =
+      HasForm address_of image before result after ⊎ ((before.pc ≡ address_of create_symbol) × Created quiet before result after)
+
+  -- Any new thread that begins as it was asked to.
+  abbrev pub BeginsThere : (parent child : Registers) → Type 0
+  BeginsThere parent child = (parent.pc ≡ address_of create_symbol) × IsBegunAsAsked quiet may_call parent child
+
+  never_only : (service : Service) → OnlyReturns service → ¬ (service ≡ starts_thread)
+  never_only _ may_yield is = cc only is
+  never_only _ may_wait is = cc only is
+  never_only _ may_wake is = cc only is
+
+  followed : (service : Service) (s : Registers) → ¬ (service ≡ starts_thread) → AtStart service s → AtCall address_of image service s
+  followed _ _ isnt is_there = elim is_there [
+    | inl it ↦ it
+    | inr (is, _) ↦ absurd (isnt is)
+  ]
+
+  -- `dyld` finds `pthread_create` apart from the other functions that a thread is followed at, and from those that come back.
+  mod _ (distinct : AreDistinct address_of) (threads_apart : ThreadsAreDistinct address_of image) where
+    create_apart : (call : Call) → ¬ (address_of create_symbol ≡ address_of (symbol_of call))
+    create_apart call = threads_apart.no_call creates call
+
+    comes_back_elsewhere : {symbol : Name} → ComesBack symbol → ¬ (address_of symbol ≡ address_of create_symbol)
+    comes_back_elsewhere from_wait same = absurd (cc only (threads_apart.among sleeps_there creates same))
+    comes_back_elsewhere from_wake same = absurd (cc only (threads_apart.among wakes_there creates same))
+    comes_back_elsewhere from_close same = absurd (cc only (threads_apart.among closes_pages creates same))
+    comes_back_elsewhere from_yield same = threads_apart.no_call creates gives_way (sym same)
+    comes_back_elsewhere from_unmap same = threads_apart.no_call creates unmaps_pages (sym same)
+    comes_back_elsewhere from_map same = threads_apart.no_call creates maps_pages (sym same)
+
+    comes_back_as : {symbol : Name} → ComesBack symbol → (call : Call) → address_of symbol ≡ address_of (symbol_of call)
+        → symbol ≡ symbol_of call
+    comes_back_as from_wait call same = absurd (threads_apart.no_call sleeps_there call same)
+    comes_back_as from_wake call same = absurd (threads_apart.no_call wakes_there call same)
+    comes_back_as from_close call same = absurd (threads_apart.no_call closes_pages call same)
+    comes_back_as from_yield call same = ap symbol_of (distinct.among gives_way call same)
+    comes_back_as from_unmap call same = ap symbol_of (distinct.among unmaps_pages call same)
+    comes_back_as from_map call same = ap symbol_of (distinct.among maps_pages call same)
+
+    mod _ (abi : Abi (darwin_chip quiet)) (host : Host (processor_of (darwin_chip quiet) abi)) where
+      abbrev pub started_kernel : Host (processor_of (darwin_chip quiet) abi)
+      started_kernel = looser_forking host HasStartForm BeginsThere
+
+      -- **What `IsDarwin` says of the first kernel, it says of the looser one.**
+      pub still_darwin_starting : IsDarwin abi host.kernel image address_of may_call → IsDarwin abi started_kernel.kernel image address_of may_call
+      still_darwin_starting it = record {
+        is_quiet = it.is_quiet;
+        asks_room = it.asks_room;
+        finds_error = it.finds_error;
+        is_not_run = it.is_not_run;
+        panics = it.panics;
+        overflows = it.overflows;
+        serves = it.serves;
+        resumes = λ before after call service result is_at asks answer. elim answer [
+          | inl own ↦ it.resumes before after call service result is_at asks own
+          | inr (inl (its, (other, _, is_there, its_ask), returns_it)) ↦
+              let same : call ≡ other = distinct.among call other (sym is_at ∙ is_there) in
+              subst (λ service. Returns service before result after)
+                (some-injective _ _ (sym its_ask ∙ sym (ap (λ call. service_for image call (argument before)) same) ∙ asks)) returns_it
+          | inr (inr (at, _)) ↦ absurd (create_apart call (sym at ∙ is_at))
+        ];
+        keeps_stack = λ before after result answer. elim answer [
+          | inl own ↦ it.keeps_stack before after result own
+          | inr (inl (_, _, returns_it)) ↦ returns_it.keeps_stack
+          | inr (inr (_, created)) ↦ created.keeps_stack
+        ];
+        new_stack_has_room = λ parent child forks. elim forks [
+          | inl own ↦ it.new_stack_has_room parent child own
+          | inr (_, begun) ↦ begun.may_call_there
+        ];
+      }
+
+      -- **And what `HasThreads` says.**
+      pub still_threads : IsDarwin abi host.kernel image address_of may_call → HasThreads abi host.kernel address_of may_call
+          → HasThreads abi started_kernel.kernel address_of may_call
+      still_threads darwin it = record {
+        serves_wait = it.serves_wait;
+        serves_wake_one = it.serves_wake_one;
+        serves_wake_all = it.serves_wake_all;
+        serves_create = it.serves_create;
+        is_created = λ before after result at room serves answer. elim answer [
+          | inl own ↦ it.is_created before after result at room serves own
+          | inr (inl (_, (call, _, is_there, _), _)) ↦ absurd (create_apart call (sym at ∙ is_there))
+          | inr (inr (_, created)) ↦ created
+        ];
+        serves_mapping = it.serves_mapping;
+        is_mapped = λ before after result at room serves answer. elim answer [
+          | inl own ↦ it.is_mapped before after result at room serves own
+          | inr (inl (_, (call, _, is_there, _), _)) ↦
+              absurd (threads_apart.no_call maps_aligned call (sym asks_at ∙ sym at ∙ is_there))
+          | inr (inr (is_there, _)) ↦ absurd (cc only (threads_apart.among creates maps_aligned (sym is_there ∙ at ∙ asks_at)))
+        ];
+        serves_map = it.serves_map;
+        serves_close = it.serves_close;
+        serves_exit = it.serves_exit;
+        serves_yield = it.serves_yield;
+        serves_unmap = it.serves_unmap;
+        returns = λ before after service result {symbol} comes not_transfer at room serves answer. elim answer [
+          | inl own ↦ it.returns before after service result comes not_transfer at room serves own
+          | inr (inl (its, (other, _, is_there, its_ask), returns_it)) ↦
+              let same : symbol ≡ symbol_of other = comes_back_as comes other (sym at ∙ is_there) in
+              let its_room : may_call (symbol_of other) before.sp ≡ true = subst (λ name. may_call name before.sp ≡ true) same room in
+              let served : host.kernel.service_at before ≡ some its = darwin.serves before other its is_there its_room its_ask in
+              subst⁻¹ (λ service. Returns service before result after) (some-injective _ _ (sym serves ∙ served)) returns_it
+          | inr (inr (is_there, _)) ↦ absurd (comes_back_elsewhere comes (sym at ∙ is_there))
+        ];
+        keeps_stack = (still_darwin_starting darwin).keeps_stack;
+        new_stack_has_room = λ parent child forks. elim forks [
+          | inl own ↦ it.new_stack_has_room parent child own
+          | inr (_, begun) ↦ begun.has_room
+        ];
+        begins = λ parent child at forks. elim forks [
+          | inl own ↦ it.begins parent child at own
+          | inr (_, begun) ↦ begun.begins
+        ];
+      }
+        where
+          asks_at : quiet.asks_map ≡ address_of mapping_place
+          asks_at = ap (λ (quiet : Quiet). quiet.asks_map) darwin.is_quiet
+
+-- **The theorem of `Safe.antt` for a program that starts threads, on macOS.** Of the words as they lie, in the turns in which no thread
+-- runs before it's started. Besides what `Loosest.never_race_on_macos` asks, it asks that the run's threads begin as they were asked to
+-- (`StartsAsAsked`), and `IsDarwin`, by which the ID of the new thread is written by nothing else.
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
+    (own : Host (processor_of (wider (silent_steps quiet)) abi)) (source : Source)
+    -- What the original asks.
+    (layouts : Layouts (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) source)
+    (given : Option Range) (first : Process (processor_of (wider (silent_steps quiet)) abi))
+    (linked : (place : layouts.Place) → IsLinked (layouts.build place))
+    (starts : IsStartWith (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet))
+        layouts given first)
+    (safe : IsSafe source)
+    -- The two gaps.
+    (never_mixes : ¬ MayMix source)
+    (word_at : (address : ℕ) → ℕ)
+    (is_image : (address word : ℕ) → HasWord own.image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true))
+    (none_outside : (address : ℕ) (i : Instr) → own.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
+        → decode (word_at address) ≡ some i → ⊥)
+    (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+        → own.kernel.service_at s ≡ none)
+    (calls : HasPageCalls (silent_steps quiet) abi
+        (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) word_at)
+    (has_stack : is_some given ≡ true)
+    (origin : Process (processor_of (wider (silent_steps quiet)) abi)) (before : List Label) (path : ProcessSteps own first before origin)
+    (to_system : CallsReach (silent_steps quiet) abi
+        (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) word_at
+        (AtStart address_of may_call own.image quiet) origin)
+    (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : table_at macos + table_size macos ≤ parts.limit)
+    (darwin : IsDarwin abi own.kernel own.image address_of may_call) where
+  abbrev host : Host (processor_of (wider (silent_steps quiet)) abi)
+  host = looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)
+
+  abbrev path_there : ProcessSteps host first before origin
+  path_there = runs_there own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet) path
+
+  outside : own.image.bytes quiet.writes_id ≡ none
+  outside = darwin.finds_error.outside tells_id
+
+  writes_apart : WritesApart quiet
+  writes_apart = record {
+    id_isnt = λ silent not_writer is. false≢true (sym not_writer ∙ ap is_writer (sym (darwin.finds_error.among tells_id silent is)));
+    start_isnt = λ silent not_writer is. false≢true (sym not_writer ∙ ap is_writer (sym (darwin.finds_error.among closes_map silent is)));
+    are_two = λ is. cc only (darwin.finds_error.among tells_id closes_map is);
+    id_computes_nothing = computes_nothing tells_id;
+    start_computes_nothing = computes_nothing closes_map;
+  }
+    where
+      computes_nothing : (which : Silent) → quiet.computes (place_of quiet which) ≡ none
+      computes_nothing which = go (quiet.computes (place_of quiet which)) refl
+        where
+          go : (found : Option _) → quiet.computes (place_of quiet which) ≡ found → quiet.computes (place_of quiet which) ≡ none
+          go none is = is
+          go (some _) is = absurd ((darwin.finds_error.are_others _ (ap is_some is)).1 which refl)
+
+  -- The kernel asks for nothing where the ID is written: the system may run that write.
+  unserved : (s : Registers) → host.kernel.service_at (writer quiet s) ≡ none
+  unserved s =
+      darwin.is_not_run (plain (λ _. true) (λ _. true)) (record { registers = writer quiet s; bytes = λ _. 0 })
+        (inr (inr (inl (outside, refl, λ _ _. refl))))
+
+  mod _ (ram : (address : ℕ) → ℕ) (starts_as : StartsAsAsked quiet may_call word_at start parts ram) where
+    -- **It may give each answer that a run takes.**
+    pub starting_fits : AnswersFit (silent_steps quiet) abi host word_at (AtStart address_of may_call own.image quiet) start parts ram
+    starting_fits turns allowed t n can low = (
+        λ is_call asker asks is_there same.
+          let its = followed address_of may_call own.image quiet _ asker (λ is. cc only is) is_there in
+          inr (inl (_, its, may_answer _ _ asker same)),
+        λ is_call asker asks is_there same word may_be.
+          let its = followed address_of may_call own.image quiet _ asker (λ is. cc only is) is_there in
+          inr (inl (_, its, mapping_may_answer _ _ asker same word may_be)),
+        λ is_other asker service asks kind is_there same.
+          let its = followed address_of may_call own.image quiet service asker (never_only address_of may_call own.image quiet service kind) is_there in
+          inr (inl (service, its, others_may_answer service kind _ asker same)),
+        λ is_create asker asks is_there keeps passes. elim is_there [
+          | inl other ↦ absurd (never_starts address_of own.image asker other)
+          | inr (_, at) ↦
+              let s = state (arm64 word_at) start parts t n ((run (code (arm64 word_at) start parts) ram turns).gave t) in
+              record {
+                writer = writer quiet s;
+                forks = λ zero.
+                    let begun = starts_as turns allowed t n can low is_create zero in
+                    let its = TwoSteps.begins quiet s asker keeps passes (start (answer s 71))
+                        begun.begins.at_routine begun.begins.has_argument begun.begins.is_aligned in
+                    inr (at, record { begins = its; has_room = begun.has_room; may_call_there = begun.may_call_there });
+                resumes = λ result is. inr (inr (at, is_created quiet s asker keeps passes result is));
+                writes = writes_id_holds quiet abi host s writes_apart outside (unserved s);
+              }
+        ])
+
+    mod _
+        (as_origin : IsSame (silent_steps quiet) abi host word_at is_image none_outside asks calls start parts is_wide origin source
+          (never_races (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+            calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) to_system start parts is_wide)
+          (sound (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+            calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) to_system start parts is_wide)
+          (apart (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+            calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) to_system start parts is_wide)
+          starts.writable_is_loaded (AtStart address_of may_call own.image quiet) to_system start
+          (unborn (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
+            calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) to_system start parts is_wide)
+          (begins (code (arm64 word_at) start parts) ram) origin)
+        (bound : ℕ) where
+      pub never_race_on_macos_with_starts : (turns : List ℕ) → Allowed (code (arm64 word_at) start parts) ram turns
+          → Starts word_at start parts bound ram turns
+          → (race : Races (code (arm64 word_at) start parts) ram (run (code (arm64 word_at) start parts) ram turns))
+          → (race.one ≡ 0) ⊎ IsStarted word_at start parts bound ram turns race.one
+          → (race.other ≡ 0) ⊎ IsStarted word_at start parts bound ram turns race.other → ⊥
+      never_race_on_macos_with_starts =
+          no_races_in_started_turns (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at is_image
+            none_outside asks calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) to_system start parts is_wide
+            ram as_origin starting_fits bound
+
+      pub keeps_barriers_on_macos_with_starts : (turns : List ℕ) → Allowed (code (arm64 word_at) start parts) ram turns
+          → Starts word_at start parts bound ram turns → (t : ℕ) → (t ≡ 0) ⊎ IsStarted word_at start parts bound ram turns t
+          → (code (arm64 word_at) start parts).can t ((run (code (arm64 word_at) start parts) ram turns).slot t)
+              ((run (code (arm64 word_at) start parts) ram turns).gave t) ≡ true
+          → (code (arm64 word_at) start parts).is_fenced t ((run (code (arm64 word_at) start parts) ram turns).slot t)
+              ((run (code (arm64 word_at) start parts) ram turns).gave t) ≡ true
+      keeps_barriers_on_macos_with_starts =
+          keeps_barriers_in_started_turns (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at
+            is_image none_outside asks calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) to_system start
+            parts is_wide ram as_origin starting_fits bound
