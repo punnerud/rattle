@@ -51,6 +51,8 @@ See "What changes for a program" below. Further:
 
 ## What changes for a program
 
+- A `File::read` or `read_vectored` with no room asks only whether the descriptor is open (`fcntl`), since macOS's
+  `read` throws a waiting datagram away. So it gives no error on a descriptor that isn't open for reading.
 - `std::os::linux` isn't there; `std::os::macos` has the calls of macOS's table.
 - A read or write of one buffer asks for at most 0x7ffff000 bytes, as Linux's kernel does, so a larger one does a part
   on both. A vectored one (`read_vectored`, `write_vectored`) whose buffers hold more than `INT_MAX` bytes together gives

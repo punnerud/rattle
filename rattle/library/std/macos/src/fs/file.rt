@@ -210,6 +210,16 @@ impl Logged for File {
     }
 }
 
+/// What a read with no room gives on Linux: nothing, taken from nowhere. It only asks whether the descriptor is
+/// open, so one that isn't open for reading gives no error here.
+#[partial]
+#[never_panics]
+#[unconfined]
+fn read_nothing(file: u32) -> io::Result<usize> {
+    io::described(io::decode(macos::fcntl_getfd(file, 1)))?;
+    Ok(0)
+}
+
 impl Read for File {
     ghost read_gives = { λ _ old _ result _. specs.streams.AtMost old result };
     ghost read_to_end_gives = { specs.streams.AppendsRest };
@@ -219,6 +229,10 @@ impl Read for File {
     #[never_panics]
     #[unconfined]
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        // Changed from roscopeco's: no call where there is no room, since macOS's throws a waiting datagram away.
+        if buffer.is_empty() {
+            return read_nothing(self.descriptor());
+        }
         io::described(io::read(self.descriptor(), buffer))
     }
 
@@ -249,7 +263,15 @@ impl Read for File {
     #[never_panics]
     #[unconfined]
     fn read_vectored(&mut self, buffers: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
-        io::described(io::read_vectored(self.descriptor(), buffers))
+        // As in `read`.
+        let mut index = 0;
+        while index < buffers.len() && index < 1024 {
+            if !buffers[index].is_empty() {
+                return io::described(io::read_vectored(self.descriptor(), buffers));
+            }
+            index += 1;
+        }
+        read_nothing(self.descriptor())
     }
 }
 
