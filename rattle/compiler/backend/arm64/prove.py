@@ -113,7 +113,7 @@ THEOREMS = {
     "o3_graph": ["its functions meet their contracts"],
     "codegen": ["whole programs have code that does what their MIR says"],
     "macho_image": ["the writer makes a file that is linked"],
-    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "silent_adds_none", "isn't_barrier"],
+    "arm64_darwin": ["does_wait", "does_wake", "runs_unmap", "runs_unmap_nothing", "stays_inside", "leaves_none", "freed_is_inside", "does_unmap", "does_kept_unmap", "follows_if_kept", "does_kept_wait", "does_kept_wake", "parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55", "threaded_program_follows", "threaded_program_runs", "threaded_ends_with_42", "program_follows", "stack_is_given", "table_program_follows", "table_program_runs", "saying_program_follows", "saying_program_runs", "hearing_program_follows", "hearing_program_runs", "panics_is_outside", "a_host", "add_checked_implements", "does_kept_spawn", "has_spawn", "unmaps_no_stack", "runs_apart", "may_give_the_stack", "hold_together", "starts_one", "runs_beside_it", "handed_program_follows", "handed_program_runs", "adapter_runs", "asking_program_follows", "asking_program_runs", "copying_is_not_covered", "still_darwin", "never_race_on_macos", "is_image", "asks", "silent_adds_none", "isn't_barrier", "every_function_is_named", "words_agree", "has_named", "starting", "on_main_step", "no_other_step", "keeps_measures", "keeps_a_page", "moves_nothing", "keeps_darwin", "takes"],
 }
 
 # Crates of the original whose files about x86 or its Linux are left out here, with every file that needs one of
@@ -125,7 +125,7 @@ PARTLY = {"linux": set(), "runtime_theory": {"Lemmas.Bridge"}, "x64_linking": {"
 
 # The logic's libraries: the folders of //bazel's own lists, and then the backend's.
 LOGIC_SETS = ("compiler_logic", "stated_logic", "logic", "linux_logic")
-LOGIC = [("RattleDarwin", "logic/darwin"), ("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
+LOGIC = [("RattleDarwin", "logic/darwin"), ("RattleMacos", "logic/macos/calls"), ("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
          ("RattleFunction", B + "refinement/function"), ("RattleThreads", B + "refinement/threads"),
          ("RattleUsable", B + "abi/layout/usable"), ("RattleTables", B + "abi/tables/model"),
          ("RattleTableRuntime", B + "abi/tables/runtime"), ("RattleTableAssembly", B + "abi/tables/assembly"),
@@ -1064,7 +1064,7 @@ WRONG_ROUTINES = [
     # Every routine that there should be is there, so only `IsMade` can refuse it.
     ("a routine too many, which isn't made of words", "runtime", MACOS, "        crate::inputs::bounds(),\n    ];",
      '        crate::inputs::bounds(),\n        crate::routine(Runtime::Copy, "_copy", crate::breakpoint()),\n    ];', "runtime/proofs/Answers/MacObject.antt"),
-    ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&pushed::tail(), main));",
+    ("a start that ends in something else", "runtime", MACOS, "asm.append(&code_of(&begin::ends(), main));",
      "asm.append(&crate::breakpoint());", "macos_arm64-start_code-returns-goal"),
     # The claim is about how many words the frame has. That they keep C's registers isn't said yet: M7.6.
     ("a frame for C without q14 and q15", "runtime", START, "for pair in 0..4u32 {\n        w.put(runtime_words::stp_q(", "for pair in 0..3u32 {\n        w.put(runtime_words::stp_q(",
@@ -1101,9 +1101,28 @@ def wrong_routines(tree, proof):
 STEPS_ROUTINES = "../runtime/src/macos_arm64/routines.rt"
 STEPS_PUSHED, STEPS_WORDS, RUNTIME = "../runtime/src/macos_arm64/pushed.rt", "../runtime/src/macos_arm64/words.rt", "../runtime/src/lib.rt"
 STEPS_PROOFS = "../runtime/proofs/Answers/Darwin.antt"
+STEPS_BEGIN = "../runtime/src/macos_arm64/begin.rt"
 # One wrong step in each of these functions of `runtime`: another register, number, order or call. Every function promises the exact words that it adds. So all
 # of them are changed at once, and each one's own contract has to be refused.
 WRONG_STEPS = [
+    (STEPS_BEGIN, "macos_arm64-begin-gives_up", "w.put(runtime_words::movz(0, 2, 0));",
+     "w.put(runtime_words::movz(0, 1, 0));"),
+    (STEPS_BEGIN, "macos_arm64-begin-takes", "w.put(runtime_words::sub_imm(19, 1, 8));",
+     "w.put(runtime_words::sub_imm(19, 1, 16));"),
+    (STEPS_BEGIN, "macos_arm64-begin-keeps_measures", "w.put(runtime_words::mov_reg(21, 12));",
+     "w.put(runtime_words::mov_reg(21, 13));"),
+    (STEPS_BEGIN, "macos_arm64-begin-asks_pages", "w.put(runtime_words::movz(3, 0x1002, 0));",
+     "w.put(runtime_words::movz(3, 0x1001, 0));"),
+    (STEPS_BEGIN, "macos_arm64-begin-asks_limits", "w.put(runtime_words::movz(24, 0x8000, 48));",
+     "w.put(runtime_words::movz(24, 0x4000, 48));"),
+    (STEPS_BEGIN, "macos_arm64-begin-picks_sizes", "w.put(runtime_words::mov_reg(25, 24));",
+     "w.put(runtime_words::mov_reg(25, 26));"),
+    (STEPS_BEGIN, "macos_arm64-begin-reads_setting", "w.put(runtime_words::sub_imm(9, 9, 48));",
+     "w.put(runtime_words::sub_imm(9, 9, 47));"),
+    (STEPS_BEGIN, "macos_arm64-begin-maps_stack", "w.put(runtime_words::add_reg(4, 28, 27));",
+     "w.put(runtime_words::add_reg(4, 28, 28));"),
+    (STEPS_BEGIN, "macos_arm64-begin-ends", "w.put(runtime_words::and_low_byte(0, 0));",
+     "w.put(runtime_words::and_low_byte(0, 1));"),
     (STEPS_PUSHED, "macos_arm64-pushed-tail", "w.put(runtime_words::and_low_byte(0, 0));",
      "w.put(runtime_words::and_low_byte(0, 1));"),
     (STEPS_PUSHED, "macos_arm64-pushed-open_frame", "w.put(runtime_words::stp(19, 5, STACK, SAVED + 16));",
@@ -1154,8 +1173,8 @@ WRONG_STEPS = [
      "asked.max(8192).min(pages::ADDRESS_SPACE_BYTES)"),
     (MACOS, "macos_arm64-code_reserve", "    most + 16\n",
      "    most\n"),
-    (MACOS, "macos_arm64-start_code", "pushed::head(stack, tables, reserve, slots)",
-     "pushed::head(tables, stack, reserve, slots)"),
+    (MACOS, "macos_arm64-start_code", "begin::picks_sizes(default_stack)",
+     "begin::picks_sizes(tables)"),
     (MACOS, "macos_arm64-spawn_code", "pushed::spawn_itself(code_reserve(reserve))",
      "pushed::spawn_itself(code_reserve(reserve) / 2)"),
     (MACOS, "macos_arm64-object", "&spawn_code(reserve), entry)",
