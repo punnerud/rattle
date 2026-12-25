@@ -824,10 +824,12 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             return heard.getvalue()
         self.assertEqual(ended([], {}), "the pin's run is green\n")
         self.assertIn("but for arm64-wrong-3, o3-wrong-10", ended([("arm64-wrong (3)", "failure"), ("o3-wrong (10)", "cancelled")], {"arm64-wrong-3": "a", "o3-wrong-10": "b"}))
+        self.assertIn("but for quick-recheck, recheck", ended([("quick-recheck", "failure"), ("recheck", "failure")], {"quick-recheck": "a", "recheck": "b"}))
+        for job in ("quick-recheck", "recheck", "o3-recheck"): self.assertFalse(ci_proofs.may_keep(job))  # which is why they may be red
         for red, said, more, why in (([("arm64-wrong (3)", "failure")], {}, {}, "red in arm64-wrong-3, and pin.json names none"),
                                      ([], {"arm64-wrong-3": "a"}, {}, "red in no job, and pin.json names arm64-wrong-3"),
-                                     ([("arm64-theorems (1)", "failure")], {"arm64-theorems-1": "a"}, {}, "only jobs with wrong variants"),
-                                     ([("hardware", "cancelled")], {"hardware": "a"}, {}, "only jobs with wrong variants"),
+                                     ([("arm64-theorems (1)", "failure")], {"arm64-theorems-1": "a"}, {}, "only jobs with wrong variants and second checks"),
+                                     ([("hardware", "cancelled")], {"hardware": "a"}, {}, "only jobs with wrong variants and second checks"),
                                      ([("hardware", "cancelled")], {}, {}, "red in hardware, and"),
                                      ([("arm64-wrong (3)", "failure")], {"arm64-wrong-3": " "}, {}, "each with a reason"),
                                      ([], {}, {"status": "in_progress"}, "hasn't ended"), ([], {}, {"commit": "d"}, "is of commit d")):

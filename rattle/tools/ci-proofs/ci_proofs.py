@@ -1264,7 +1264,7 @@ def verdict(parts, folder, needs):
           "**So the pinned compiler accepts the new sources. Whether the new one accepts them is said by the next full run.**\n\n"
           + (f"The run from nothing, {its['run']}, didn't note how it ran its steps. By reading its source, the command, the folder and the exit code are the same as "
              "now, but its steps saw the runner's whole environment, and not a fixed list of variables.\n\n" if its.get("seed_step") else "")
-          + (f"**Run {its['run']} ended red, in jobs with wrong variants and in no other.** Nothing was taken from them, and all wrong variants of the parts named here ran now:\n\n"
+          + (f"**Run {its['run']} ended red, in jobs that no run takes from, those with wrong variants and the second checks, and in no other.** Nothing was taken from them, and all of those of the parts named here ran now:\n\n"
              + "".join(f"- `{n}`: {why}\n" for n, why in its["red"].items()) + "\n" if its.get("red") else "") if TOGETHER else
           f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
     said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
