@@ -16,7 +16,7 @@ import lay_std
 
 SYSTEMS = ("os::linux", "os::macos", "os::darwin")
 OWN = ("intrinsics.rt", "sys.rt", "sys.rs", "sys/")  # std's own, which no program can name
-CONTRACT = re.compile(r"\s(requires|ensures|always|decreases)\b")
+CONTRACT = re.compile(r"\s(requires|ensures|always|decreases|panics_only_if|spec)\b")
 TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'|.', re.S)
 
 
@@ -55,7 +55,7 @@ def blocks(text):
                 close += 1
             header = text[start:at]
             # A contract's braces belong to the header: the body is the block that no clause opens.
-            clause = re.search(r"(\b(requires|ensures)(\s+[a-z]+)?|\balways\s+[a-z]+|\bdecreases)\s*$", header)
+            clause = re.search(r"(\b(requires|ensures)(\s+[a-z_]+)?|\balways\s+[a-z]+|\b(decreases|panics_only_if|spec))\s*$", header)
             if clause or depth:
                 at = close + 1
                 continue

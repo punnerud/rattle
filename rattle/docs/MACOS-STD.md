@@ -147,7 +147,7 @@ an intrinsic with macOS's name) where upstream makes Linux's, with contracts tha
 | `env.rt` | `consts` are aarch64 macOS's |
 | `env/strings.rt` | calls |
 | `fs/attributes.rt`, `fs/create.rt`, `fs/logged.rt`, `fs/links.rt`, `fs/metadata.rt`, `fs/ownership.rt`, `fs/options.rt`, `fs/tree.rt` | calls, and macOS's flag numbers |
-| `fs/control.rt` | calls; `sync_all` and `sync_data` use `F_FULLFSYNC`; copying has no `copy_file_range` |
+| `fs/control.rt` | calls; `sync_all` and `sync_data` use `F_FULLFSYNC` and return its error where a file system has none; copying uses `fcopyfile` |
 | `fs/directory.rt` | reads entries with `getattrlistbulk`, not `getdents64` |
 | `fs/extended.rt` | status by `fstatat`; no `statx` to fall back from |
 | `fs/file.rt`, `fs/file/access.rt`, `fs/file/calls.rt`, `fs/file/offsets.rt`, `fs/file/other_calls.rt` | `pread`, `pwrite`, `fcntl`; macOS's numbers for seeking and errors |
