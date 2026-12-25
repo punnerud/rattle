@@ -53,7 +53,9 @@ ADAPTED = {
     "tests/library/io:streams": {"root_text": ("from_raw_os_error(111)", "from_raw_os_error(61)"),
                                  "expected_text": ("111", "61")},
     "tests/library/net:sockets": {"expected_text": [("code: 98,", "code: 48,"), ("code: 11,", "code: 35,"),
-                                                    ("code: 111,", "code: 61,")]},
+                                                    ("code: 111,", "code: 61,"),
+                                                    ("code: 89,", "code: 39,"), ("code: 107,", "code: 57,"),
+                                                    ("Transport endpoint is not connected", "Socket is not connected")]},
     # A Unix socket's path holds 103 bytes on macOS.
     "tests/library/net:unix_names": {"root_text": ("[0, 1, 107, 108]", "[0, 1, 103, 104]"),
                                      "expected_text": [("107", "103"), ("108", "104")]},
