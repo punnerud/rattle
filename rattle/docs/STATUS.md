@@ -323,7 +323,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       weaken what a proof is given, and show only that it is used.
     - [ ] A program with threads that meets all premises of `never_race_in_turns` at once. All are met for one thread, by the Table program
       ([`Turns.antt`](../compiler/backend/arm64/darwin/lemmas/Turns.antt)). **The theorems about threads cover programs that map no memory after the
-      start, and start no thread:** that the program's call reaches libSystem with the same request is shown only where there is no such call.
+      start, and start no thread:** that the program's call reaches libSystem with the same request is shown only where there is no such call. For
+      threads that are started as the run goes, see "Thread starts" below.
     - [ ] **Gap: atomics of different sizes.** Our theorem says nothing of a source where two threads use the same bytes atomically in different
       sizes in one of the two ways that MIR allows: two `SeqCst` updates, or a compare-exchange as the only one that may write. This is a premise
       of the theorem (`never_mixes`) and not one of our assumptions, so M7.4 isn't done while it stands. For all other atomics, and for the
@@ -369,10 +370,20 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       each new thread has no race (`threads_in_turns` in [`Spawned.antt`](../compiler/backend/arm64/order/lemmas/Spawned.antt)). A small
       run meets all that it takes ([`Handed.antt`](../compiler/backend/arm64/order/lemmas/Handed.antt)), and with its store after the call
       there is a race ([`Late.antt`](../compiler/backend/arm64/order/lemmas/Late.antt)). Accepted with stored results only, so far.
-      A program that starts a thread is so covered on the side of the machine code, not yet from the source: the theorem about a process
-      takes that no place stands for a step of `pthread_create` (`no_starts` of `HasPageCalls` in [`InProcess`](../compiler/backend/arm64/theorems/lemmas/InProcess.antt)).
-      Still open: `NoRaces` from a safe source, and the words of the call that starts a thread. The theorem from a safe source still takes
-      one point of the run where all threads exist already. Runs without an end and threads that C code makes aren't covered.
+      **From a safe source, on macOS** (`source_theorem` in [`Sourced.antt`](../compiler/backend/arm64/darwin/lemmas/Sourced.antt)):
+      for a program whose calls start threads as it goes, and a run of its words with an end, there are turns of the words as they lie,
+      without gates, that the process of the source follows and that have no data race. It takes `IsDarwin` and, openly, that a started
+      thread begins as `pthread_create` was asked to begin it (`StartsAsAsked`). Where the turns begin it asks only where the program's first
+      thread stands (`IsBegun`); before that it asked it of every thread, which no program whose new thread takes a step could meet. **No program is yet shown to meet every premise at
+      once.** Those about the run of the words and `StartsAsAsked` are met by the small run
+      ([`HandedStarts.antt`](../compiler/backend/arm64/darwin/lemmas/HandedStarts.antt)); those about the source program and its
+      process aren't. Not proved: a thread's end and a join; runs without an end, and that a part of such a run that was cut off
+      anywhere is still one that the rules allow; threads that C code starts.
+      **It doesn't yet cover a real program's started thread.** It speaks of a run only up to each thread's first call of libSystem
+      other than `mmap`, `munmap`, the futex and yield calls and `pthread_create`. A compiled program calls `sigaction` before `main`, and
+      every thread that our runtime starts calls `pthread_self` before its function. So today it says something useful only of
+      hand-written code that keeps to those calls, as in `order/lemmas/Handed.antt`, and no compiled program's threads are covered. We read
+      this off the code; no theorem states it.
     - [ ] System calls other than these. The theorem follows each thread only up to its next call of libSystem.
     [Indexed loads and stores](../tools/arm64-port/M7-addressing/) cover four addressing modes.
     [Exclusive access](../tools/arm64-port/M7-exclusive/) models one address and width.

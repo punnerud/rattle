@@ -1,0 +1,116 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What a call of `pthread_create` does to the process.** The calling thread goes into the kernel, which starts a thread or refuses, and
+-- comes back. A started thread gets the number `task_count`, which no thread had (`Counting`), so this move changes a second task and isn't
+-- one of the moves that leave every other thread as it was.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌, ◌<◌
+from Rattle.arm64_theorems.specs.Lemmas.Counting use Unborn, born, is_absent
+from Rattle.arm64_theorems.specs.Lemmas.Freed use HasMoved
+from Rattle.arm64_theorems.specs.Lemmas.Landed use IsGone, IsLanded, goes_twice, one_step, still_awake
+from RattleFunction.Processor use Processor
+from RattleIntegers.Integer use negsuc, pos
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use starts_thread
+from RattleThreads.Machine use
+    Host, Process, absent, answered, by_kernel, by_user, entered, enters, grants_thread, in_kernel, ready, refuses_thread, resumes, charged, with_task
+from RattleThreads.Proofs.Endless.Timeline use assigned_other, assigned_same
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} (host : Host processor) where
+  -- The move that starts a thread: the caller goes on as `writer`, and the new thread is ready as `child`.
+  pub record HasForked (now : Process processor) (t : ThreadId) (writer child : processor.Registers) (next : Process processor) : Type 0 where
+    pub goes : Rattle.arm64_theorems.specs.Lemmas.Landed.Goes host now next
+    pub is_landed : IsLanded host next
+    pub here : next.tasks t ≡ ready writer
+    pub born_there : next.tasks now.task_count ≡ ready child
+    pub there : (other : ThreadId) → ¬ (other ≡ t) → ¬ (other ≡ now.task_count) → next.tasks other ≡ now.tasks other
+    pub counted : next.task_count ≡ suc now.task_count
+    pub ram : (a : ℕ) → next.memory.ram a ≡ now.memory.ram a
+    pub gone : (a : ℕ) → IsGone host now a → IsGone host next a
+
+  mod _ (now : Process processor) (landed : IsLanded host now) (t : ThreadId) {asker writer : processor.Registers}
+      (is_at : now.tasks t ≡ ready asker) (asks_it : host.kernel.service_at asker ≡ some starts_thread) where
+    abbrev inside : Process processor
+    inside = with_task now t (in_kernel asker starts_thread entered)
+
+    -- The process after the kernel has started the thread, and after it has refused one.
+    abbrev started : (child : processor.Registers) → Process processor
+    started child = record (with_task inside now.task_count (ready child)) {
+        task_count = suc now.task_count;
+        ledger = charged inside.ledger starts_thread;
+      }
+
+    abbrev refused : Process processor
+    refused = record inside {
+        ledger = record (charged inside.ledger starts_thread) {
+          refused_threads = suc inside.ledger.refused_threads;
+        };
+      }
+
+    goes_in : Rattle.arm64_theorems.specs.Lemmas.Landed.Goes host now inside
+    goes_in = one_step host t landed.goes_on (by_user is_at (enters asks_it))
+
+    pub forks : Unborn {host = host} now → (child : processor.Registers) → host.kernel.Forks asker child → host.kernel.Resumes asker (pos 1) writer
+        → (next : Process processor) × HasForked now t writer child next
+    forks unborn child forked resumed = (_, record {
+        goes =
+            goes_twice host goes_in
+              (goes_twice host
+                (one_step host t landed.goes_on
+                  (by_kernel (assigned_same now.tasks t (in_kernel asker starts_thread entered))
+                    (grants_thread child 0 (landed.nothing_waits t) forked)))
+                (one_step host t landed.goes_on
+                  (by_user (assigned_same (started child).tasks t (in_kernel asker starts_thread (answered (pos 1)))) (resumes resumed))));
+        is_landed = record {
+          goes_on = landed.goes_on; nothing_waits = landed.nothing_waits;
+          is_awake = still_awake (still_awake (still_awake (still_awake landed.is_awake t (λ _. refl)) now.task_count (λ _. refl)) t (λ _. refl)) t
+              (λ _. refl);
+        };
+        here = assigned_same (with_task (started child) t (in_kernel asker starts_thread (answered (pos 1)))).tasks t (ready writer);
+        born_there =
+            assigned_other (with_task (started child) t (in_kernel asker starts_thread (answered (pos 1)))).tasks t (ready writer) now.task_count apart
+            ∙ assigned_other (started child).tasks t (in_kernel asker starts_thread (answered (pos 1))) now.task_count apart
+            ∙ assigned_same inside.tasks now.task_count (ready child);
+        there = λ other not_caller not_child.
+            assigned_other (with_task (started child) t (in_kernel asker starts_thread (answered (pos 1)))).tasks t (ready writer) other not_caller
+            ∙ assigned_other (started child).tasks t (in_kernel asker starts_thread (answered (pos 1))) other not_caller
+            ∙ assigned_other inside.tasks now.task_count (ready child) other not_child
+            ∙ assigned_other now.tasks t (in_kernel asker starts_thread entered) other not_caller;
+        counted = refl;
+        ram = λ _. refl;
+        gone = λ _ it. record {
+          isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_leaving = it.isnt_leaving; isnt_stable = it.isnt_stable;
+        };
+      })
+      where
+        -- The caller has a task, so its number is below `task_count`.
+        apart : ¬ (now.task_count ≡ t)
+        apart same =
+            let below : t < now.task_count = born {host = host} {now = now} unborn t (ap is_absent is_at) in
+            absurd (omega only (below, same))
+
+    pub refuses : host.kernel.Resumes asker (negsuc 0) writer → (next : Process processor) × HasMoved host now t (ready writer) next
+    refuses resumed = (_, record {
+        goes =
+            goes_twice host goes_in
+              (goes_twice host
+                (one_step host t landed.goes_on
+                  (by_kernel (assigned_same now.tasks t (in_kernel asker starts_thread entered)) (refuses_thread 0)))
+                (one_step host t landed.goes_on
+                  (by_user (assigned_same refused.tasks t (in_kernel asker starts_thread (answered (negsuc 0)))) (resumes resumed))));
+        is_landed = record {
+          goes_on = landed.goes_on; nothing_waits = landed.nothing_waits;
+          is_awake = still_awake (still_awake (still_awake landed.is_awake t (λ _. refl)) t (λ _. refl)) t (λ _. refl);
+        };
+        here = assigned_same (with_task refused t (in_kernel asker starts_thread (answered (negsuc 0)))).tasks t (ready writer);
+        there = λ other differs.
+            assigned_other (with_task refused t (in_kernel asker starts_thread (answered (negsuc 0)))).tasks t (ready writer) other differs
+            ∙ assigned_other refused.tasks t (in_kernel asker starts_thread (answered (negsuc 0))) other differs
+            ∙ assigned_other now.tasks t (in_kernel asker starts_thread entered) other differs;
+        ram = λ _. refl;
+        gone = λ _ it. record {
+          isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_leaving = it.isnt_leaving; isnt_stable = it.isnt_stable;
+        };
+      })

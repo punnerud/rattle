@@ -12,7 +12,7 @@ from Rattle.arm64_order.specs.Lemmas.Granting use
     apart, capped, gate_of, gates, granting, its_gate, opened_gate, opens, same_opens, started, where_is
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, does
-from Rattle.arm64_order.specs.Lemmas.Paired use Loose, NoRaces, Races
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces, Races
 from Rattle.arm64_order.specs.Lemmas.Starting use
     Lag, after_wait, at_gate, awaiting, behind, is_gate, is_gate_means, is_gate_self, lag, lag_first, lag_low, lag_same, lag_waits,
     opening, runs, still_runs
@@ -143,6 +143,9 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     run_atomic : gated.is_atomic t j h ≡ with_opens.is_atomic t (j - k) (behind k h)
     run_atomic = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.is_atomic t (j - k) (behind k h) ]) is
 
+    run_fenced : gated.is_fenced t j h ≡ with_opens.is_fenced t (j - k) (behind k h)
+    run_fenced = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.is_fenced t (j - k) (behind k h) ]) is
+
     run_can : gated.can t j h ≡ with_opens.can t (j - k) (behind k h)
     run_can = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.can t (j - k) (behind k h) ]) is
 
@@ -157,6 +160,9 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
 
     wait_writes : (a : ℕ) → gated.writes t j h a ≡ none
     wait_writes a = ap (λ l. elim l [ | at_gate _ ↦ none | runs k ↦ with_opens.writes t (j - k) (behind k h) a ]) is
+
+    wait_fenced : gated.is_fenced t j h ≡ true
+    wait_fenced = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.is_fenced t (j - k) (behind k h) ]) is
 
     wait_atomic : gated.is_atomic t j h ≡ true
     wait_atomic = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.is_atomic t (j - k) (behind k h) ]) is
@@ -334,6 +340,20 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
     can_now =
         run_can t j (mine.gave t) k is ∙ ap (λ m. with_opens.can t m hist) here ∙ past_can t n hist
         ∙ plain.same_can t n _ _ same_before
+
+    -- It has its barrier where the plain code has it: a turn that opens a gate asks none.
+    fenced_now : plain.is_fenced t n (theirs.gave t) ≡ true → gated.is_fenced t j (mine.gave t) ≡ true
+    unfolding run opening
+    fenced_now fenced = go (its_opens t n hist) refl
+      where
+        now : gated.is_fenced t j (mine.gave t) ≡ with_opens.is_fenced t n hist
+        now = run_fenced t j (mine.gave t) k is ∙ ap (λ m. with_opens.is_fenced t m hist) here
+
+        go : (o : Option ℕ) → its_opens t n hist ≡ o → gated.is_fenced t j (mine.gave t) ≡ true
+        go none shut =
+            now ∙ ap (λ o. elim o [ | none ↦ plain.is_fenced t n hist | some _ ↦ true ]) shut
+            ∙ plain.same_fenced t n _ _ same_before ∙ fenced
+        go (some _) opened = now ∙ ap (λ o. elim o [ | none ↦ plain.is_fenced t n hist | some _ ↦ true ]) opened
 
     -- A turn of a thread that is past its gate loads what the plain code's turn does.
     gives_same : (a : ℕ) → giving gated ram t mine a ≡ giving plain ram t theirs a
@@ -830,6 +850,32 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
             → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ it → WithoutGates (t ∷ turns)
         go before (at_gate g) is = waiting_turn turns before t g is
         go before (runs k) is = running_turn turns before t k is can
+
+    -- **The barriers without the gates, in threads that are started, are the barriers with them.**
+    pub keeps_barriers_gated : ((turns : List ℕ) → Allowed plain ram turns → Starts turns → (t : ℕ) → (t ≡ 0) ⊎ IsStarted turns t
+          → plain.can t ((run plain ram turns).slot t) ((run plain ram turns).gave t) ≡ true
+          → plain.is_fenced t ((run plain ram turns).slot t) ((run plain ram turns).gave t) ≡ true)
+        → KeepsBarriers gated ram
+    keeps_barriers_gated plain_fenced turns allowed t can =
+        go (lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t)) refl
+      where
+        w : WithoutGates turns
+        w = without_gates turns allowed
+
+        go : (it : Lag) → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ it
+            → gated.is_fenced t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ true
+        go (at_gate g) is = wait_fenced t ((run gated ram turns).slot t) ((run gated ram turns).gave t) g is
+        go (runs k) is = fenced_now turns w.kept w.alike t k is (plain_fenced w.kept w.may w.in_order t started plain_can)
+          where
+            plain_can : plain.can t ((run plain ram w.kept).slot t) ((run plain ram w.kept).gave t) ≡ true
+            plain_can = sym (can_now turns w.kept w.alike t k is) ∙ can
+
+            started : (t ≡ 0) ⊎ IsStarted w.kept t
+            started = by (its_gates t) refl
+              where
+                by : (it : Option ℕ) → its_gates t ≡ it → (t ≡ 0) ⊎ IsStarted w.kept t
+                by none has = inl (no_gate_is_first t has)
+                by (some g) has = inr (w.alike.seen t g k has is)
 
     -- **No race without the gates, between threads that are started, is none with them.**
     pub no_races_gated : ((turns : List ℕ) → Allowed plain ram turns → Starts turns → (race : Races plain ram (run plain ram turns))
