@@ -27,7 +27,10 @@
 //! encoder writes. None says what a routine does: the
 //! model runs x86-64 code only.
 
-ghost { from Rattle.runtime.specs.Made use HasMacCalls, HasMacReport, HasOnlyWords, IsMacRuntime, IsOfWords, IsStart, foreign_room };
+ghost {
+    from Rattle.runtime.specs.Made use
+        HasMacCalls, HasMacReport, HasNamedCalls, HasOnlyWords, IsMacRuntime, IsOfWords, IsStart, foreign_room
+};
 ghost { use Rattle.runtime.specs.Darwin as parts };
 ghost { use Rattle.runtime.specs.Syscalls as made_calls };
 ghost { from Rattle.runtime.specs.Object use routine_for, wanted_by };
@@ -43,6 +46,7 @@ ghost { from std.List use map };
 ghost { from std.Option use some };
 
 mod begin;
+mod named;
 mod pushed;
 mod routines;
 mod spawn;
@@ -121,6 +125,79 @@ pub fn object(
     definitions.append(&mut report_if_wanted(calls, entry));
     definitions.append(&mut system_calls(crate::calls::CALLS, calls, entry));
     Object::new(definitions, imports(main, fills))
+}
+
+/// The same object for a program of the macOS system: the functions it calls have macOS's meanings, not Linux's, and
+/// each is a routine that calls libSystem by name (`syscalls::by_name`, with the list in `named.rt`). No theorem covers
+/// such an object yet, and only code whose calls push has these routines: with another encoder the link finds none of
+/// them, and fails.
+pub fn named_object(
+    main: Declaration,
+    calls: &Calls,
+    fills: &Fills,
+    defaults: RuntimeConfig,
+    reserve: u32,
+) -> Object
+    requires { AreFew fills.now.ids fills.now.holes }
+{
+    let tables = crate::table_bytes(defaults.table_space());
+    let at = main.symbol();
+    let start = start_code(at, fills, defaults.stack_size(), tables, reserve);
+
+    let mut definitions = vec![
+        crate::routine(Runtime::Start, "_start", start),
+        routine(Runtime::Overflow, "_overflow", &routines::overflow(), at),
+        routine(Runtime::MapPages, "_map_pages", &map_pages(), at),
+        routine(Runtime::UnmapPages, "_unmap_pages", &unmap_pages(), at),
+        routine(Runtime::Spawn, "_spawn", &spawn_code(reserve), at),
+        routine(Runtime::Wait, "_wait", &wait(), at),
+        routine(Runtime::Wake, "_wake", &wake(), at),
+        crate::routine(Runtime::IgnoreAction, "_ignore_action", crate::ignore_action()),
+        routine(Runtime::Panic, "_panic", &routines::panic(), at),
+        routine(Runtime::RemapPages, "_remap_pages", &remap_pages(), at),
+        crate::inputs::bounds(),
+        crate::settings(tables),
+    ];
+    definitions.append(&mut report_if_wanted(calls, at));
+    let mut imports = imports(main, fills);
+    if PUSHES {
+        definitions.append(&mut named_calls(named::CALLS, calls, at));
+        named_imports(&mut imports, calls);
+    }
+    Object::new(definitions, imports)
+}
+
+fn named_calls(
+    calls: &[(&'static str, &'static str, syscalls::Answer)],
+    wanted: &Calls,
+    main: Symbol,
+) -> Vec<Definition>
+    ensures {
+        HasNamedCalls (wanted_by wanted.now) main (map (λ call. (call.0.now, call.1.now, call.2)) calls.now) result
+          × All HasOnlyWords result
+    }
+{
+    let mut definitions = Vec::new();
+    for call in calls {
+        if wanted.has(ItemId::root(call.0)) {
+            let symbol = Runtime::SystemCall(ItemId::root(call.0));
+            definitions.push(routine(symbol, call.0, &syscalls::by_name(call.1, call.2), main));
+        }
+    }
+    definitions
+}
+
+/// The functions of libSystem that those routines call, each once.
+fn named_imports(all: &mut Vec<Declaration>, wanted: &Calls) {
+    all.push(Declaration::foreign(syscalls::ERRNO));
+    all.push(Declaration::foreign(syscalls::ATOMIC_ADD));
+    let mut seen: Vec<&'static str> = Vec::new();
+    for call in named::CALLS {
+        if wanted.has(ItemId::root(call.0)) && !seen.contains(&call.1) {
+            seen.push(call.1);
+            all.push(Declaration::foreign(call.1));
+        }
+    }
 }
 
 fn report_if_wanted(wanted: &Calls, main: Symbol) -> Vec<Definition>
