@@ -7,11 +7,22 @@
 -- to the function that it names, and the pair of words that makes the settings' address points there.
 --
 -- The start here fills no tables, as the start of a program without table ids.
+--
+-- Where each premise is to come from:
+--   the compiler     `is_start` (words and order), with no table ids
+--   the linker       `loaded_start`, `IsLinked`, the settings and the bounds outside the image, and the image's code as
+--                    the process has it (`image_is_there`, with `IsLoaded`)
+--   `IsLoaded`       `loaded`; with `stack_is_apart`, that the image is off the stack
+--   `counting_stack` `counts` and `counts_writable`
+--   macOS            `is_darwin`, `is_started`, `closes_pages`
+--   the start's SP   `may` and the first, second and last of `may_start` follow from `IsLoaded.has_stack`; the two at
+--                    SP - 128 don't, since it promises 2^16 bytes below SP and no more
 
 use Rattle.arm64_darwin.specs.Dyld
 use Rattle.runtime.specs.Begin as begin
 use Rattle.runtime.specs.Darwin as parts
 use Rattle.assembler.specs.Lemmas.Running
+use RattleDarwin.Mprotect
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
@@ -24,8 +35,8 @@ from Rattle.arm64_darwin.specs.MachO use File, Name
 from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
 from Rattle.arm64_darwin.specs.StartCalls use
     IsStarted, count_symbol, ignore_symbol, leave_symbol, limits_symbol
-from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, maps_pages, symbol_of
-from Rattle.arm64_darwin.specs.Threads use HasThreads, close_symbol
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, Returns, argument, maps_pages, symbol_of
+from Rattle.arm64_darwin.specs.Threads use close_symbol
 from Rattle.arm64_darwin.specs.Turning use start_moves, starting_chip
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
@@ -41,9 +52,10 @@ from Rattle.runtime.specs.Made use IsStart
 from RattleBehavior.Behavior use exited
 from RattleDarwin.Exit use code_of
 from RattleFunction.Processor use Cpu, Image, plain
-from RattleLanguage.Bytes use in_range, range
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use is_some
-from RattleThreads.Kernel use Kernel, ends_process
+from RattleThreads.Kernel use Kernel, closes, ends_process
 from RattleThreads.Machine use Host, Process
 from native.Bool use ltb
 from std.Bool use Bool, false, true
@@ -91,6 +103,24 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
     pub leaves : IsNear image ram (ends_at + 4) (address_of leave_symbol)
     pub settings : Points image (stack_at + 276) 9 (linked.address (Symbol.Runtime Runtimes.Settings))
 
+  -- `mprotect`, which only `HasThreads` has a row for (`serves_close` and `returns`). A program without threads is to
+  -- assume no more of threads than this.
+  pub record ClosesPages (darwin_abi : Running.Abi (darwin_chip quiet))
+      (kernel : Kernel (processor_of (darwin_chip quiet) darwin_abi)) (address_of : Name → ℕ)
+      (may_call : Name → (sp : ℕ) → Bool) : Type 0 where
+    pub serves_close : (registers : Registers)
+        → registers.pc ≡ address_of close_symbol
+        → may_call close_symbol registers.sp ≡ true
+        → let x = argument registers in
+          Mprotect.asks (x 0) (x 1) (x 2) ≡ true
+          → kernel.service_at registers ≡ some (closes (range (x 0) (x 1)))
+    pub comes_back : (before after : Registers) (bytes : Range) (result : ℤ)
+        → before.pc ≡ address_of close_symbol
+        → may_call close_symbol before.sp ≡ true
+        → kernel.service_at before ≡ some (closes bytes)
+        → kernel.Resumes before result after
+        → Returns (closes bytes) before result after
+
   mod _ (abi : Running.Abi (starting_chip moves quiet))
       (darwin_abi : Running.Abi (darwin_chip quiet))
       (kernel : Kernel (processor_of (darwin_chip quiet) darwin_abi)) where
@@ -114,7 +144,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         (may_call : Name → (sp : ℕ) → Bool)
         (is_darwin : IsDarwin darwin_abi kernel host.image process.address_of may_call)
         (is_started : IsStarted darwin_abi kernel process.address_of may_call)
-        (has_threads : HasThreads darwin_abi kernel process.address_of may_call)
+        (closes_pages : ClosesPages darwin_abi kernel process.address_of may_call)
         -- What the image has to be to `dyld`'s memory: its bytes are the process's, loaded, and not on the stack.
         (image_is_there : (address n : ℕ) → host.image.bytes address ≡ some n
           → (process.bytes address ≡ n) × (memory address ≡ true)
