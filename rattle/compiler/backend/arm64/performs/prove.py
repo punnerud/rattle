@@ -29,7 +29,7 @@ wide_x64_low {O}x86/low core wide_low wide_run x64 goal_lemmas std
 parts {B}x86/encode/parts core x64 machine x64_support goal_lemmas std_lemmas std
 x64_layout_theory {O}x86/theory/layout core ids wide_low wide_run cells_theory x64_asm wide_x64_low parts x64 machine x64_support x64_theory std
 assembler_theory {B}x86/assembler/theory core object assembler parts x64 machine x64_theory std
-arm64_performs {A}performs core goal_lemmas object assembler arm64_decoding arm64_processor arm64_theory x64 machine x64_theory std
+arm64_performs {A}performs core goal_lemmas object assembler arm64_decoding arm64_processor arm64_theory arm64_order x64 machine x64_theory std
 o3_bytes {O}emission/bytes core image_theory arm64_performs o3_interface wide_run x64_asm object assembler arm64_decoding arm64_processor arm64_theory x64 machine x64_theory std
 o3_emission {O}emission/theory core image_theory arm64_performs x64_refinement o3_interface o3_bytes ids wide_low wide_run x64_asm wide_x64_low x64_layout_theory object assembler assembler_theory arm64_decoding arm64_processor arm64_theory x64 machine x64_theory std
 refusal {O}ir/refusal core goal_lemmas std
@@ -104,6 +104,8 @@ o3_passes {O}passes core o3_graph assumed equation_func ids wide_low mid mid_fun
 o3_pipeline {O}pipeline core o3_graph o3_given o3_emit o3_passes x64_layout x64_select_theory object goal_lemmas std
 fallback {B}fallback core base goal_lemmas std
 o3 {B}codegen/optimizing core layout x64_backend o3_graph o3_interface o3_refinement o3_emit refusal to_mid simplify o3_pipeline fallback object assembler base goal_lemmas limits mir std
+profile {B}profile core base goal_lemmas std
+o3_worker {O}worker core layout x64_backend o3_graph o3_interface o3_emit equation_func ids wide_low mid refusal register_alloc simplify tails o3_passes o3_pipeline x64_double x64_layout wide_x64_low x64_select o3 fallback profile x64 base goal_lemmas mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -111,6 +113,8 @@ GOALS = ("arm64_performs", "o3_bytes", "o3_emission", "o3_emit")
 # What stands on them, up to the whole of O3. A wrong word is refused in the goals, so a variant is tried against TOP only if it
 # changes TOP's own code.
 TOP = "o3"
+# What a build runs O3 through. It has no words of its own, so no variant is tried against it.
+WORKER = "o3_worker"
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what the linked words do, what an assembled function does, that it
 # does what the function of Low does, and that steps which match make a right function. `assembler_theory`, `o3_tracking`,
@@ -137,7 +141,7 @@ FORMS, RETURNS = A + "performs/specs/Forms/Integers.antt", A + "performs/lemmas/
 COMMON, SHOWN = A + "performs/specs/Forms/Common.antt", A + "performs/specs/Shown.antt"
 CODE, INTEGER_CODE = A + "performs/src/lib.rt", A + "performs/src/integers.rt"
 INTEGERS, BEHAVES = A + "performs/lemmas/Integers.antt", O + "emission/bytes/specs/Behaves.antt"
-STEPPING = A + "performs/lemmas/Stepping.antt"
+STEPPING = A + "performs/specs/Flowing.antt"
 BEHAVES, CLOBBERING = O + "emission/bytes/specs/Behaves.antt", O + "emission/theory/lemmas/Calls/Clobbering.antt"
 RELOCATED, PROCESSOR = O + "emission/bytes/specs/Relocated.antt", O + "emission/bytes/specs/Processor.antt"
 LINKING = O + "emission/bytes/lemmas/Linking.antt"
@@ -190,6 +194,7 @@ MEMORY, MEMORY_CODE = A + "performs/specs/Forms/Memory.antt", A + "performs/src/
 MEMORY_LEMMA, INDEX_WORDS = A + "performs/lemmas/Memory.antt", A + "performs/lemmas/IndexWords.antt"
 COMPILE = O + "src/lib.rt"
 WRAPPER = O + "lowering/src/shared/wrapper.rt"
+SYNCING, EXCHANGING = A + "performs/specs/Forms/Syncing.antt", A + "performs/lemmas/Exchanging.antt"
 WRONG = [
     ("a wrapper and a body are joined without being whole words", COMPILE, "% CODE_UNIT != 0 || body.bytes().len() % CODE_UNIT != 0 {", "% CODE_UNIT == CODE_UNIT {", "o3 theorem"),
     ("a wrapper reads the slot that another thread may be filling with a plain load", WRAPPER, [
@@ -563,6 +568,53 @@ WRONG = [
     ("an atomic load is STLR", A + "performs/specs/Forms/Syncing.antt", [(form("Syncing"), "0x08DFFC00", "0x089FFC00"),
         (lemma("Acquiring"), "is_load_acquire", "is_store_release"), (lemma("Acquiring"), "Richer.load_acquire", "Richer.store_release")], None,
         "arm64_performs contracts"),
+    # To one thread each does the same, and the lemmas follow the plain words. What is left to fail is `Orders`: an atomic access has to
+    # be made by an instruction that orders it.
+    ("an atomic load is a plain LDUR", A + "performs/specs/Forms/Syncing.antt", [
+        (form("Syncing"), "acquire_word log t = 0x08DFFC00", "acquire_word log t = 0x38400000"),
+        (A + "performs/src/syncing.rt", "0x08DFFE00", "0x38400200"),
+        (lemma("Acquiring"), "from Arm64.Decode use decode, richer", "from Arm64.Decode use decode, ldr, unscaled"),
+        (lemma("Acquiring"), "from Arm64.Execute use wrap", "use Arm64.Execute\nfrom Arm64.Execute use access_address, byte_count, wrap"),
+        (lemma("Acquiring"), "Lemmas.Memory use byte_size, is_whole", "Lemmas.Memory use byte_size, counts, is_load, is_whole, size_for"),
+        (lemma("Acquiring"), "from Rattle.arm64_performs.specs.Lemmas.Naming",
+         "use Rattle.arm64_performs.specs.Lemmas.Returns as Returns\n"
+         "from Rattle.arm64_processor.specs.Lemmas.Operands use there as names_it\n"
+         "from Rattle.arm64_performs.specs.Lemmas.Naming"),
+        (lemma("Acquiring"), "richer (Richer.load_acquire (width_log w) t 16)", "ldr (size_for w) unscaled t 16 0"),
+        (lemma("Acquiring"), "richer (Richer.load_acquire (width_log w) (number r) 16)", "ldr (size_for w) unscaled (number r) 16 0"),
+        (lemma("Acquiring"), "richer (Richer.load_acquire (width_log w) r.n 16)", "ldr (size_for w) unscaled r.n 16 0"),
+        *((lemma("Acquiring"), f"is_load_acquire Bits{n} r", f"is_load (number r) 16 0 (omega only (number-lt r), omega, omega) Width.W{n}") for n in (8, 16, 32, 64)),
+        (lemma("Acquiring"), "Lemmas.Decoding use is_load_acquire, log_of", "Lemmas.Decoding use number-lt"),
+        (lemma("Acquiring"), "RicherRuns.load_bytes (2 ^ width_log w) (now.x 16 % 2 ^ 64) bytes",
+         "Execute.load (byte_count (size_for w)) (access_address unscaled 16 0 now) bytes"),
+        (lemma("Acquiring"), "reads (range (now.x 16 % 2 ^ 64) (2 ^ width_log w)) ≡ access",
+         "reads (range (access_address unscaled 16 0 now) (byte_count (size_for w))) ≡ access"),
+        (lemma("Acquiring"), "rw (named.names, sym (spans w)) (sym made)",
+         "rw (names_it now named.names, (counts w).0, sym (spans w)) (sym made)"),
+        (lemma("Acquiring"), "rw (named.names, spans w)\n", "rw (names_it now named.names, (counts w).0, spans w)\n"),
+        (lemma("Acquiring"), "(loads_alike bytes are_bytes (byte_size w) target)",
+         "(Returns.loads_alike bytes bytes (λ _. refl) are_bytes (byte_size w) target)"),
+        ], None, "arm64_performs contracts"),
+    ("an atomic store is a plain STUR", A + "performs/specs/Forms/Syncing.antt", [
+        (form("Syncing"), "release_word log t = 0x089FFC00", "release_word log t = 0x38000000"),
+        (A + "performs/src/syncing.rt", "0x089FFE00", "0x38000200"),
+        (lemma("Updating"), "from Arm64.Decode use Instr, decode, ldaddal, richer, swpal", "from Arm64.Decode use Instr, decode, ldaddal, str, swpal, unscaled"),
+        (lemma("Updating"), "from Arm64.Execute use byte_count,", "from Arm64.Execute use access_address, byte_count,"),
+        (lemma("Updating"), "Lemmas.Decoding use is_add_update, is_store_release, is_swap", "Lemmas.Decoding use is_add_update, is_swap, number-lt"),
+        (lemma("Updating"), "Lemmas.Memory use byte_size, counts, is_whole,", "Lemmas.Memory use byte_size, counts, is_store, is_whole,"),
+        (lemma("Updating"), "from Rattle.arm64_processor.specs.Chip use",
+         "from Rattle.arm64_processor.specs.Lemmas.Operands use there as names_it\nfrom Rattle.arm64_processor.specs.Chip use"),
+        (lemma("Updating"), "richer (Richer.store_release (width_log w) t 16)", "str (size_for w) unscaled t 16 0"),
+        (lemma("Updating"), "richer (Richer.store_release (width_log w) (number r) 16)", "str (size_for w) unscaled (number r) 16 0"),
+        (lemma("Updating"), "richer (Richer.store_release (width_log w) r.n 16)", "str (size_for w) unscaled r.n 16 0"),
+        *((lemma("Updating"), f"is_store_release Bits{n} r", f"is_store (number r) 16 0 (omega only (number-lt r), omega, omega) Width.W{n}") for n in (8, 16, 32, 64)),
+        (lemma("Updating"), "stored : (a : ℕ) → RicherRuns.stored (2 ^ width_log w) (now.x 16 % 2 ^ 64) (reg now r.n) bytes a",
+         "stored : (a : ℕ) → Execute.stored (byte_count (size_for w)) (access_address unscaled 16 0 now) (reg now r.n) bytes a"),
+        (lemma("Updating"), "λ a. rw (not_zero, names, spans w, sym (gpr r.n small))\n        (richer_stored (byte_size w) (address core.gpr place) (now.x r.n % 2 ^ 64) bytes a\n          ∙ stores_low",
+         "λ a. rw (not_zero, names_it now names, (counts w).0, spans w, sym (gpr r.n small))\n        (stores_low"),
+        (lemma("Updating"), "(rw (names, is, same_size w) λ low. (tt, (refl, low.0, low.1)),",
+         "(rw (names_it now names, (counts w).0, is, same_size w) λ low. (tt, (refl, low.0, low.1)),"),
+        ], None, "arm64_performs contracts"),
     ("an atomic load forgets its offset", A + "performs/specs/Forms/Syncing.antt", [
         (form("Syncing"), "near_word true 16 way.from way.offset", "near_word true 16 way.from 0"),
         (lemma("Naming"), "near_word true 16 way.from way.offset", "near_word true 16 way.from 0"),
@@ -607,11 +659,122 @@ WRONG = [
     ("the encoder's atomic addition is SWPAL", A + "performs/src/syncing.rt", "0x38E00200", "0x38E08200", "arm64_performs theorem"),
     ("a compare-exchange compares with X16", A + "performs/specs/Forms/Syncing.antt", "cond wide 3 2 * 2 ^ 30 + 17 * 2 ^ 16", "cond wide 3 2 * 2 ^ 30 + 16 * 2 ^ 16", "arm64_performs contracts"),
     ("a compare-exchange of 32 bits has 64", A + "performs/specs/Forms/Syncing.antt", "cond wide 3 2 * 2 ^ 30", "3 * 2 ^ 30", "arm64_performs contracts"),
-    ("a compare-exchange that fails skips its barrier", A + "performs/specs/Forms/Syncing.antt", [(form("Syncing"), "0x54000060", "0x54000061"),
-        (lemma("Exchanging"), "0x54000060", "0x54000061"), (lemma("Exchanging"), "branch_if 0 3", "branch_if 1 3")], None,
-        "arm64_performs contracts"),
-    ("a compare-exchange always writes X0", A + "performs/specs/Forms/Syncing.antt", [(form("Syncing"), "0x54000060", "0x54000040"),
-        (lemma("Exchanging"), "0x54000060", "0x54000040"), (lemma("Exchanging"), "branch_if 0 3", "branch_if 0 2")], None,
+    # To one thread both do the same as the right words. The proof follows them, but the chip asks for the barrier.
+    ("the barrier only where the CASAL fails", EXCHANGING, [
+        (SYNCING, """  0xD50339BF,
+  three_registers (at_width wide 0xEB000000) 31 0 17,
+  0x54000040,
+""",
+         """  three_registers (at_width wide 0xEB000000) 31 0 17,
+  0x54000060,
+  0xD50339BF,
+"""),
+        (EXCHANGING, "judging wide = [ 0xD50339BF, three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000040, 0xAA1103E0 ]",
+         "judging wide = [ three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000060, 0xD50339BF, 0xAA1103E0 ]"),
+        (EXCHANGING, "branches : decode 0x54000040 ≡ some (branch_if 0 2)",
+         "branches : decode 0x54000060 ≡ some (branch_if 0 3)"),
+        (EXCHANGING, """  -- After the access: the barrier, and then two steps where the numbers were equal and three where they weren't.
+  settles_either_way :
+      (same ≡ true → Then (with_pc (now.pc + 16) (judged wide now)))
+      → (same ≡ false → Then (with_pc (now.pc + 16) (moved 0 17 (judged wide now))))
+      → Quietly arm64_chip image Then now
+  settles_either_way made failed = elim words [
+    | then bar (then compare (then branch (then move _))) ↦
+      let plain = loud_is_plain 31 0 17 wide true in
+      waits_once image Then now held (richer Richer.barrier) bar sizes.0 bars refl refl
+        (λ bytes. ap (λ pc. record { registers = with_pc pc now; bytes = bytes }) (omega only sizes))
+        (waits_once image Then held s (loud wide true 31 0 17) (here compare (omega only [])) (omega only sizes)
+          (is_loud 31 0 17 wide true omega) plain.0
+          (plain.1 held) (λ bytes. loud_runs 31 0 17 wide true (record { registers = held; bytes = bytes }))
+          (by_test same
+            (λ equal.
+              waits_once image Then s (with_pc (now.pc + 16) s) (branch_if 0 2) (here branch (omega only s_at)) (omega only (s_at, sizes))
+                branches refl refl
+                (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_here, equal, s_at, sizes)))
+                (settles (subst⁻¹ Then as_before (made equal))))
+            λ differs.
+              waits_once image Then s (with_pc (now.pc + 12) s) (branch_if 0 2) (here branch (omega only s_at)) (omega only (s_at, sizes))
+                branches refl refl
+                (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_here, differs, s_at, sizes)))
+                (waits_once image Then (with_pc (now.pc + 12) s) (with_pc (now.pc + 16) (moved 0 17 s)) (logic orr 0 31 17)
+                  (here move (omega only [])) (omega only sizes) moves_out refl refl
+                  (λ bytes. ap (λ pc. record { registers = with_pc pc (moved 0 17 s); bytes = bytes }) (omega only sizes))
+                  (settles (subst⁻¹ (λ s. Then (with_pc (now.pc + 16) (moved 0 17 s))) as_before (failed differs))))))
+  ]
+    where
+      held : Registers
+      held = with_pc (now.pc + 4) now
+
+      s : Registers
+      s = judged wide held
+
+      as_before : with_pc (now.pc + 16) s ≡ with_pc (now.pc + 16) (judged wide now)
+      as_before = judged_anywhere wide now (now.pc + 4) (now.pc + 16)
+
+      is_here : s.z ≡ same
+      is_here = ap (λ (s : Registers). s.z) as_before ∙ is_same
+
+      s_at : s.pc ≡ now.pc + 8
+      s_at = omega only sizes
+
+      here : {word a b : ℕ} → HasWord image a word → b ≡ a → HasWord image b word
+      here {word} has is = subst⁻¹ (λ at. HasWord image at word) is has
+""",
+         """  -- After the access: two steps where the numbers were equal, and four where they weren't.
+  settles_either_way :
+      (same ≡ true → Then (with_pc (now.pc + 16) (judged wide now)))
+      → (same ≡ false → Then (with_pc (now.pc + 16) (moved 0 17 (judged wide now))))
+      → Quietly arm64_chip image Then now
+  settles_either_way made failed = elim words [
+    | then compare (then branch (then bar (then move _))) ↦
+      let plain = loud_is_plain 31 0 17 wide true in
+      waits_once image Then now s (loud wide true 31 0 17) compare sizes.0 (is_loud 31 0 17 wide true omega) plain.0
+        (plain.1 now) (λ bytes. loud_runs 31 0 17 wide true (record { registers = now; bytes = bytes }))
+        (by_test same
+          (λ equal.
+            waits_once image Then s (with_pc (now.pc + 16) s) (branch_if 0 3) (here branch (omega only s_at)) (omega only (s_at, sizes))
+              branches refl refl
+              (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_same, equal, s_at, sizes)))
+              (settles (made equal)))
+          λ differs.
+            waits_once image Then s (with_pc (now.pc + 8) s) (branch_if 0 3) (here branch (omega only s_at)) (omega only (s_at, sizes))
+              branches refl refl
+              (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (grind_qf only (is_same, differs, s_at, sizes)))
+              (waits_once image Then (with_pc (now.pc + 8) s) (with_pc (now.pc + 12) s) (richer Richer.barrier)
+                (here bar (omega only [])) (omega only sizes) bars refl refl
+                (λ bytes. ap (λ pc. record { registers = with_pc pc s; bytes = bytes }) (omega only sizes))
+                (waits_once image Then (with_pc (now.pc + 12) s) (with_pc (now.pc + 16) (moved 0 17 s)) (logic orr 0 31 17)
+                  (here move (omega only [])) (omega only sizes) moves_out refl refl
+                  (λ bytes. ap (λ pc. record { registers = with_pc pc (moved 0 17 s); bytes = bytes }) (omega only sizes))
+                  (settles (failed differs)))))
+  ]
+    where
+      s : Registers
+      s = judged wide now
+
+      s_at : s.pc ≡ now.pc + 4
+      s_at = omega only sizes
+
+      here : {word a b : ℕ} → HasWord image a word → b ≡ a → HasWord image b word
+      here {word} has is = subst⁻¹ (λ at. HasWord image at word) is has
+"""),
+    ], None, "arm64_performs contracts", "follows_it"),
+    ("a NOP for the barrier after a CASAL", EXCHANGING, [
+        (SYNCING, """  0xD50339BF,
+""",
+         """  0xD503201F,
+"""),
+        (EXCHANGING, "judging wide = [ 0xD50339BF, three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000040, 0xAA1103E0 ]",
+         "judging wide = [ 0xD503201F, three_registers (at_width wide 0xEB000000) 31 0 17, 0x54000040, 0xAA1103E0 ]"),
+        (EXCHANGING, "bars : decode 0xD50339BF ≡ some (richer Richer.barrier)",
+         "bars : decode 0xD503201F ≡ some hint"),
+        (EXCHANGING, "held (richer Richer.barrier) bar",
+         "held hint bar"),
+        (EXCHANGING, "use Instr, branch_if, casal, decode, decode_more, logic",
+         "use Instr, branch_if, casal, decode, decode_more, hint, logic"),
+    ], None, "arm64_performs contracts", "follows_it"),
+    ("a compare-exchange always writes X0", A + "performs/specs/Forms/Syncing.antt", [(form("Syncing"), "0x54000040", "0x54000020"),
+        (lemma("Exchanging"), "0x54000040", "0x54000020"), (lemma("Exchanging"), "branch_if 0 2", "branch_if 0 1")], None,
         "arm64_performs contracts"),
     ("a compare-exchange never writes X0", A + "performs/specs/Forms/Syncing.antt", [(form("Syncing"), "  0xAA1103E0,", "  0xAA1103F1,"),
         (lemma("Exchanging"), "0xAA1103E0 ]", "0xAA1103F1 ]"),
@@ -1504,15 +1667,9 @@ WRONG = [
     ("the encoder shifts long lanes right by V17", LANE_CODE, "registers(0x6EE04400, d, 17, 16)", "registers(0x6EE04400, d, 17, 17)", "arm64_performs theorem"),
 ]
 
-# Mistakes that these theorems don't catch, since they are about one thread and say nothing of the order between threads.
-# Each has to be accepted. If one is refused, the theorems have come to say more, or the proof no longer fits the variant.
-# The order between threads needs a proof of its own (M7.4), and that one has to refuse them.
-UNORDERED = [
-    ("a compare-exchange has no barrier", A + "performs/specs/Forms/Syncing.antt", [
-        (form("Syncing"), "0xD50339BF", "0xD503201F"), (A + "performs/src/syncing.rt", "0xD50339BF", "0xD503201F"),
-        (lemma("Exchanging"), "0xD50339BF", "0xD503201F"), (lemma("Exchanging"), "(richer Richer.barrier)", "hint"),
-        (lemma("Exchanging"), "from Arm64.Decode use ", "from Arm64.Decode use hint, ")], None, None),
-]
+# Mistakes that these theorems don't catch, since they are about one thread. None is known now: a compare-exchange without its barrier
+# is refused above, since the processor's model asks for the barrier.
+UNORDERED = []
 WRONG += UNORDERED
 
 
@@ -1613,8 +1770,8 @@ def asked(may_choose=False):
 
 
 def crates_needed():
-    """The goals, TOP and the crates below them, in the order that they are proved."""
-    return list(dict.fromkeys(c for g in (*GOALS, TOP) for c in below(g) + [g]))
+    """The goals, TOP, WORKER and the crates below them, in the order that they are proved."""
+    return list(dict.fromkeys(c for g in (*GOALS, TOP, WORKER) for c in below(g) + [g]))
 
 
 def theorems_needed():

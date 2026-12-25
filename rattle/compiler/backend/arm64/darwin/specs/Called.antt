@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The C functions that a program calls, and where their addresses are.
+--
+-- `dyld` puts each address in the page after the image, and the code that calls the function loads it from there.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Chip use
+    Computes, Quiet, Silent, add_symbol, error_symbol, quiet_of, silent_symbol
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Carrying use with_calls
+from Rattle.assembler.specs.Follows use HasImage
+from Rattle.assembler.specs.Machine use load
+from Rattle.object.types use LocalsEnd, Marker
+from Rattle.x64_linking.specs.Foreign use Suiting
+from RattleFunction.Processor use Image
+from RattleLanguage.Options use is_some
+from RattleTables.Table use IsIn
+from native.Bool use eqb
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub record Called : Type 0 where
+  pub name : Name
+  pub slot : ℕ  -- how far into the page its address is
+  pub does : Computes
+
+-- What the function at an address computes. If two names share one, it's what the first says.
+abbrev pub computes_at :
+    (address_of : Name → ℕ) (called : List Called) (address : ℕ) → Option Computes
+computes_at _ [] = λ _. none
+computes_at address_of (it ∷ rest) = λ address.
+    cond (eqb address (address_of it.name)) (some it.does) (computes_at address_of rest address)
+
+-- There is room below SP for each of them too, as for the two that find a failure's number.
+abbrev pub room_for : (may_call : Name → (sp : ℕ) → Bool) (called : List Called) (sp : ℕ) → Bool
+room_for may_call [] = λ sp. may_call error_symbol sp && may_call add_symbol sp
+room_for may_call (it ∷ rest) = λ sp. may_call it.name sp && room_for may_call rest sp
+
+abbrev pub calling :
+    (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called) → Quiet
+calling address_of may_call called = record (quiet_of address_of may_call) {
+  computes = computes_at address_of called;
+  has_room = room_for may_call called;
+}
+
+-- An address at this place, which never changes.
+pub record HasAddress (image : Image) (at address : ℕ) : Type 0 where
+  pub is_low : at + 8 < 2 ^ 47
+  pub is_seen : (i : ℕ) → i < 8 → is_some (image.bytes (at + i)) ≡ true
+  pub is_held : (ram : ℕ → ℕ) → HasImage image ram → load 8 at ram ≡ address
+
+-- What the names stand for at the addresses that `dyld` gave them. Two of them may share one if they do the same. None
+-- shares one with a place where libSystem has a step that shows nothing.
+pub record AreApart (address_of : Name → ℕ) (called : List Called) : Type 0 where
+  pub does : (it : Called)
+      → IsIn it called
+      → computes_at address_of called (address_of it.name) ≡ some it.does
+  pub differs : (it : Called)
+      → IsIn it called
+      → (which : Silent)
+      → ¬ (address_of it.name ≡ address_of (silent_symbol which))
+
+-- One function for its caller: its address in the page, and where that leads.
+pub record IsReady (address_of : Name → ℕ) (called : List Called) (image : Image) (table : ℕ)
+    (it : Called) : Type 0 where
+  pub slot_is_small : it.slot < 256
+  pub has_address : HasAddress image (table + it.slot) (address_of it.name)
+  pub is_outside : image.bytes (address_of it.name) ≡ none
+  pub does : computes_at address_of called (address_of it.name) ≡ some it.does
+  pub differs : (which : Silent) → ¬ (address_of it.name ≡ address_of (silent_symbol which))
+
+-- What the code that calls them may count on: the calls that show nothing, wherever SP is, and the addresses.
+abbrev pub suiting :
+    (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called) → Suiting
+suiting address_of may_call called = record {
+  extended = with_calls (calling address_of may_call called);
+  NeedsImage = λ linked image.
+      (it : Called)
+      → IsIn it called
+      → IsReady address_of called image (linked.address (Marker LocalsEnd)) it;
+}

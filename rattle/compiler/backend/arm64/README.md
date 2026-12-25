@@ -41,6 +41,7 @@ Anthropic's originals, and keep their header.
 | `theory/` | `arm64_follows`: that processor follows the small machine |
 | `loading/` | A linked file, once loaded, is laid out as the original's `runtime/theory` and `codegen/common/linking` ask, of which [a part](#what-is-left-out) is checked here. `can_be_started` |
 | `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
+| `order/` | The order in which threads see each other's stores, and that they see the fixed words of a table: see [its README](order/README.md) |
 | `witness/` | The parts of a small program, which `darwin/` makes a file and a process of |
 | `performs/` | Ours: words for the instructions of the O3 passes, with their own [README](performs/README.md) |
 | `theorems/` | `arm64_implements` and `linked_implements`: all of the above, with `arm64_follows`. `darwin/` has `add_checked_implements`, which shows that the first isn't empty |
@@ -62,6 +63,7 @@ Our changes:
 - `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
   register is SP. It is decoded only where nothing was before. `darwin/tests/run.py` compares it with this Mac.
 - `over/` also has our files for O3's emission and what it needs of `x86/assembler/theory`.
+- `order/` is ours too, and `arm64_implements` doesn't use it yet.
 
 ## Checking it
 
@@ -87,11 +89,15 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
   model has no instruction for the word,
 - 3 more refusals say only that a premise is used, not that anything is wrong: that the image is at most 2 GiB, that the program is closed, and
   that a register holds a word,
-- changes to the order of memory accesses alone are **accepted**, since these theorems say nothing of order,
+- a plain load or store in the place of an atomic one, and a missing or misplaced barrier after a `CASAL`, are refused, since the processor's model
+  asks for the right word there. What the order means to other threads is `order/`'s part,
 - a stub for an ARM64 reference is refused, and so is a reference whose field may get one,
+- the variants that came after that run are in `variants.py` and [`darwin/tests/wrong.py`](darwin/tests/wrong.py), and have no count here before
+  they have run and their texts are read: among them those about a branch that is too far,
 - a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
 - a word of no form, and routines that aren't made of words, are refused in the function that makes them,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
+- each of 183 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
 
@@ -105,7 +111,7 @@ routines and threads on macOS, aren't among the 40.
 Quick has a check of its own, which `check.sh` doesn't run: `quick/prove.py OUT`, with the same settings. It takes about two hours on an
 Apple M1, for the contracts of 96 crates, and theorem and typing of 41. With `--wrong` it also tries wrong variants. In the
 [run on GitHub](../../../docs/STATUS.md) 35 were refused, but 13 of those refusals show nothing. The 13 have been rewritten since, and a later
-run refused all 42 on the list at that time, and all count. The list has 43 now, which haven't been run together.
+run refused all 42 on the list at that time, and all count. The list has 43 now, and [GitHub refused them all](https://github.com/punnerud/rattle-mpe/actions/runs/51739668030) in one run.
 
 ### What is left out
 
@@ -264,23 +270,18 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - `add_checked_implements`: a program meets every premise of `arm64_implements`, so that theorem isn't empty. It
   is a file that `macho_image` writes, in a process, and has no foreign function.
 
-### Definitions to read under `lemmas/`
+### Definitions to read under `lemmas/`: none
 
-In the original, whoever reads what a crate of the compiler promises can skip its `lemmas/`. A test, `compiler/lemmas_test.sh`, checks that no spec
-or contract uses a definition from there. It passes in the original (`3237c1496`) and **fails here**, for ARM64 and for x86-64. No proof is wrong because of
-that. But these definitions are part of what our theorems and contracts say, so read them along with the specs, and the definitions that they use:
+As in the original, whoever reads what a crate of the compiler promises can skip its `lemmas/`. The original's test, `compiler/lemmas_test.sh`, checks that
+no spec or contract uses a definition from there. It passes here for ARM64 and x86-64, also with all our crates. Before this version it failed here.
 
-| What uses them | Definitions under `lemmas/` |
-| --- | --- |
-| Whole programs: `theorems/specs/Runs`, `loading/specs/Started` and `Image` | `arm64_loading`: `mapped`, `space_in`, `is_space` in `Mapping`. `arm64_theorems`: `arm64_host` in `Linking`, of which only `linking` is used. `x64_linking`: `setting_at` in `Tables`. `runtime_theory`: `Entry`, `filled_in` in `Start`, and in `Memory/` `is_fixed` (`Items`), `IsIn` (`Lists`), `entries_of` (`Pointers`), `ram_of` (`Loaded`), `HoldsAll` (`Mapped`) |
-| O3: `performs/specs/Branches`, `Checked` of `o3_emit`, `Relocated` of `o3_bytes`, and contracts of `performs` and `o3_emit` | `arm64_performs`: `AreRead`, `Flows`, `consults` in `Stepping`, `AllIn`, `Eithers`, `IsAfter`, `IsButs`, `IsIn`, `IsOperationAfter`, `IsSetIf`, `Passing`, `has` in `Passes`, `Placed` in `Storing` |
-| Quick: `Internal/Writing/Formed`, `Target` of its machine, and a contract in `encode/vectors.rt` | `flat_emission`: `IsForm` in `Encoding/Covered`, `to_all` in `Encoding/Spread`. `o3_bytes`: `hushed`, `unflagged` in `Single` |
-| The assembler, for ARM64 and x86-64: `Targets` of `assembler` and of the baseline | `assembler`: `weaken` and its operator `▸` in `Appends` |
-| O3 and Quick for x86-64: `Processor` of `o3_bytes`, `Target` of Quick's machine | `x86_processor`: `permission_allows` in `Attempt`, and `Execute`, which only `Processor` uses |
+77 definitions were moved to `specs/` for this, word for word. The statement about whole programs, `HasCodeOf` in
+[`Runs.antt`](theorems/specs/Runs.antt), also named proofs, and had to be written anew. How the tables may grow depends on the recipe of every
+item, also of one that has none in the file. So the new statement fixes all of them: they are the compiler's own recipes. It then holds for any proofs
+of the three facts that it needs (`IsSound`), where the old one held for the proofs that it named.
 
-A script that looks for whole paths to `lemmas/` found these, so there may be more. The test itself prints fewer: it skips nine of our
-crates, whose `BUILD.bazel` has no name (`arm64_darwin`, `arm64_decoding`, `arm64_loading`, `arm64_performs`, `arm64_processor`,
-`arm64_runtime_words`, `arm64_theorems`, `arm64_theory` and `arm64_witness`). Both are to be fixed before the next release.
+`says_no_less` in [`Loading.antt`](theorems/lemmas/Loading.antt) shows one direction: whatever has the new statement has the old one. The other direction isn't
+shown, so we don't say that the two are equal.
 
 ## What is assumed
 
@@ -292,14 +293,35 @@ crates, whose `BUILD.bazel` has no name (`arm64_darwin`, `arm64_decoding`, `arm6
   stores is assumed. Of two accesses of one thread, to any addresses, the first is ordered before the second if
   - the first is an acquire: LDAR, or the load of LDADDAL, SWPAL or CASAL, whether or not CASAL stores,
   - the second is a release: STLR, or the store of LDADDAL, SWPAL or CASAL, or
-  - the first is a STLR and the second a LDAR.
+  - the first is a STLR and the second a LDAR,
+  - the first is the store of LDADDAL, SWPAL or CASAL, or
+  - a `dmb ish` is between them.
+
+  The last two are only used in [`order/`](order/README.md). They are Arm's rules
+  `[range([Exp & R & A]; amo; [Exp & W & L])]; po; [Exp & M | ...]` and `[Exp & M | ...]; po; [dmb.full]; po; [Exp & M | ...]`,
+  from `bob` in [aarch64hwreqs.cat](https://github.com/herd/herdtools7/blob/8676ae7090f2faa6bf01e6900ad71d2fc31c65a4/herd/libdir/aarch64hwreqs.cat).
+  `order/` has more of Arm's rules, which only its theorem about [threads that take turns](order/README.md#threads-that-take-turns)
+  uses. Its README has a table of them, with the lines and the litmus tests.
+  `order/` also uses that model's rules for one thread's accesses to one word, and that no other store lands inside a swap.
+  `order/tests/litmus.c` looks for a run on this Mac that breaks them, and finds none, which can't prove them.
 
   An acquire that reads what a release stored comes after it, and so after all that is ordered before it. An
   LDADDAL, SWPAL or CASAL loads and stores with no other thread's store to that address in between. Nothing is
-  assumed about two plain accesses. `Suits` in `Follows.antt` lets only these instructions stand for an access that
-  the proofs count as atomic, and `arm64_follows` covers the words of each.
-  The final theorem doesn't say so itself: `MayRun` in the processor's model would also let a plain LDR or STR make
-  such an access.
+  assumed about two plain accesses. The proofs let only the assembler's locked instructions, `LoadAcquire` and
+  `StoreRelease` stand for an atomic access (`Suits` in `Follows.antt`), and lemmas show that their words are SWPAL, LDADDAL,
+  CASAL, LDAR and STLR. The processor's model lets no other word make an atomic access, nor an update whose result goes to XZR,
+  which wouldn't acquire (`Orders` in [`Chip.antt`](processor/specs/Chip.antt)). It also takes no step at a CASAL whose next word isn't `DMB ISHLD`
+  (`IsFollowed`), since one that stores nothing doesn't order as x86's does. LLVM's O3, the older encoder in `assembler/` and the C code
+  aren't covered.
+- **The kernel's table of pages**, which only [`order/`](order/README.md) uses. All mappings and unmappings in a process happen one at a time, each
+  sees the table the one before left, and a page is given out only if it's free there. In xnu-12377.1.9 `vm_map_enter` and
+  `vm_map_remove_guard` take `vm_map_lock(map)`. An unmapping is done with the page before the table shows it as free (`vm_map_delete` calls `pmap_remove`
+  under the lock). A page given to a process reads as zero, whatever was there before: the kernel stores the zeros at the first access, in
+  `vm_fault_internal`, which takes the same lock first. The rule (`in_the_call` in [`Graph.antt`](order/specs/Graph.antt)) orders only the kernel's own two steps in one call, and nothing of the
+  program's. We didn't follow `vm_fault_page`, `vm_fault_zero_page`, maps marked `no_zero_fill` or pages zeroed beforehand, and Apple promises none of it.
+- **Runs that go on for ever.** The theorem about threads assumes that only finitely many accesses come before any one, so that a
+  store is seen after some time. That is our own assumption: we haven't found Arm's words for it. For a run that ends,
+  nothing of the kind is assumed.
 - **The loader** is the original's model of Linux on x86, with an ELF file.
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
@@ -375,18 +397,17 @@ compiler's:
 
 ## What isn't shown
 
-- **That a thread sees a table's fixed words in order (M7.4, open).** A word of a table that is filled before the table
-  is shared never changes again, and the runtime's routines read it with a plain load. The proofs take for granted
-  that such a load gives the filled word. That is a claim about our code, not about the CPU, and nothing here
-  proves it. Our compiler relies on the acquire that found the table and on the `dmb ish` after each load off the
-  stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers have to stay. A proof would need
-  - in [M7-arm-ob](../../../tools/arm64-port/M7-arm-ob/)'s `Ob`, which has LDAR and STLR but no barrier, an event for
-    `dmb ish`, with all accesses before it ordered before all those after it,
-  - for each routine, the events of its words in program order, as
-    [M7-arm-events](../../../tools/arm64-port/M7-arm-events/) reads them from a linked program for one path,
-  - for each plain load of a fixed word, that the store that filled it is ordered before the store that shared the
-    table, and that the load comes after an acquire, or a load and a `dmb ish`, that read the latter. `fresh` in
-    M7-arm-ob then says that the load can't give an older word.
+- **That the threads of a program fit together (M7.4, partly open).** A word of a table that is filled before the table is
+  shared never changes again, and is read with a plain load. [`order/`](order/README.md) proves that such a load gives
+  the filled word, by ARM64's rules for memory, if each exchange on a table keeps to upstream's protocol. That each does is
+  proved for one thread at a time, whatever others do by the same rules. Joining the two needs a machine of several
+  threads. [`Safe.antt`](theorems/lemmas/Safe.antt) uses the one in `refinement/threads`, with premises that no program is shown to meet
+  [so far](order/README.md#threads-that-take-turns), and it isn't joined with the tables' proof. Our compiler relies on the acquire that found the
+  table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
+  have to stay.
+- **Open point "loads after an access that orders" (M7.4).** The proof in `order/` takes as given that compiled code loads
+  a table's fixed word only after an access that orders it. No theorem says so of the words that the compiler writes: see
+  [its README](order/README.md#what-is-still-open).
 - **What a compiler with the older encoder writes.** The generator is the same, but it ends at a list of instructions of the small
   machine. From there on the proofs are about the encoder in `over/`, which is roscopeco's with our changes. No proof here covers
   `assembler/` and `encode/`, which the experimental options still use.
@@ -396,9 +417,9 @@ compiler's:
   doesn't read their proofs. For those in `library/`, `check.sh` then runs `targets.py`, which proves them. The others' theorems
   are the ones that the x86 build runs, on the same files. Those of `core`, `alloc` and `std` leave out the modules that their
   `BUILD.bazel` lists as `unproved`.
-- **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps. The next section
-  lists the differences. `targets.tsv` lists every crate whose theorem depends on the target, and for which targets
-  `check.sh` proves it. The library is proved for both.
+- **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps.
+  [The next section](#what-the-shipped-compiler-has-and-this-proof-doesnt) says what that leaves out. `targets.tsv` lists every
+  crate whose theorem depends on the target, and for which targets `check.sh` proves it.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
   `codegen/common/linking` that name x86's crates, and those that need them: [30 of 72 and 2 of 29](#what-is-left-out). A
@@ -435,26 +456,31 @@ compiler's:
 
 ## What the shipped compiler has and this proof doesn't
 
-The compiler for Macs is built for `aarch64-macos` and with the encoder in `assembler/` and `encode/`. In the crates that
-`prove.py` reads, these lines differ from what it proves.
+The theorems about the compiler are about its sources as for `x86_64-linux`: that is the target that `prove.py` gives in all
+steps. The compiler for Macs is built for `aarch64-macos`, with the files of `over/` on its sources, as `prove.py` has them
+([`M7-proved/enable.py`](../../../tools/arm64-port/M7-proved/enable.py)). So what differs is what a `cfg` chooses. A `cfg` for
+macOS takes its code out of a proof for `x86_64-linux` altogether. No `cfg` in the compiler or the library chooses by the
+processor.
 
-By `cfg`:
+**These sources ship, and no proof for any target reads them:**
 
-| File | On macOS |
-| --- | --- |
-| `library/std/src/sys.rs` | libSystem (`darwin`, `macos`) in place of Linux's system calls, unless std has the feature `linux-calls` |
-| `library/std/src/os.rs` | also `os::darwin`, on the same condition |
-| `library/heap/src/host.rs` | large blocks aren't mapped 4 KiB longer than whole units |
-| `library/std/src/env/consts.rs` | other values of `ARCH`, `OS`, `DLL_EXTENSION` and `DLL_SUFFIX` |
-| `compiler/backend/macho/image/src/sign/digest.rs` | Apple's `CC_SHA256` in place of our SHA-256 |
+- `library/std/src/sys/macos.rt` and `sys/macos/`, `sys/darwin.rt`, `sys/interpreted.rt`, `os/darwin.rt` and `os/darwin/`, about
+  3,260 lines: std's system calls through libSystem, which `sys.rs` and `os.rs` choose on macOS unless std has the feature
+  `linux-calls`. The functions of libSystem have no contracts.
+- `compiler/cli/src/imports/host.rt`, which `imports.rs` chooses on macOS. `cli` has no theorem on ARM64 at all.
 
-The functions of libSystem have no contracts, so nothing that calls them can be proved yet.
+**The compiler's own binary links that layer of std**, and so does a program that is built without `--prove`. The theorems about
+the compiler assume the contracts of std as for Linux. A build with `--prove` has std with `linux-calls` instead, and its system
+calls go through `runtime/darwin/shim.c`, which is C and isn't proved.
 
-By `Instruction::WRITES_A64`, a constant of the encoder that is true only in `assembler/`:
+For `aarch64-macos` only the library is proved, and no crate of the compiler. The last run that we know of for `std` and what it
+uses (`core`, `access`, `alloc`, `global`, `heap` and `os`) is the step that compares direct and proved programs in
+[run 51514347451](https://github.com/punnerud/rattle-mpe/actions/runs/51514347451), of commit 10ccd2378. It reads what a `cfg`
+chooses for macOS in `heap/src/host.rs` (large blocks aren't mapped 4 KiB longer than whole units) and in `std/src/env/consts.rs`.
+`arena` and `bump` aren't among them: see [ci-proofs](../../../tools/ci-proofs/README.md#the-librarys-proofs-for-macos).
 
-| File | With it |
-| --- | --- |
-| `codegen/baseline/src/statics/main_thunk.rt` | the start keeps the return address in a frame |
-| `codegen/baseline/src/memory/routines.rt` | copying and comparing leave out x86's string instructions and alignment |
-| `abi/tables/src/line.rt` | the tables' routines save and restore the return address |
-| `runtime/src/lib.rt` | the macOS start and thread routines in place of Linux's |
+One more file differs by `cfg`, `macho/image/src/sign/digest.rs`. The compiler that we ship has our own SHA-256 there, which is the
+one that the proof reads. Only a build with an experimental option uses Apple's `CC_SHA256`. Such a build also has the older
+encoder, `assembler/`, which no proof covers, and with its `Instruction::WRITES_A64` other code in
+`codegen/baseline/src/statics/main_thunk.rt`, `codegen/baseline/src/memory/routines.rt`, `abi/tables/src/line.rt` and
+`runtime/src/lib.rt`.

@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Data that any instruction may write, handed from one thread to another by an ordered store and an ordered load.
+-- What `Order.antt` says of a word that only swaps write isn't true of such data in general, but this much is.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use
+    Acquires, Apart, Before, Graph, IsAllowed, IsFormed, Loads, Misses, Ob, Overwrites, ReadsFrom,
+    Releases, Stores, after_acquire, before_release, missed, seen, starts, then_ob
+from native.Decide use dec_lt
+from std.Logic use inl, inr
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+mod _ (g : Graph) (formed : IsFormed g) (allowed : IsAllowed g) where
+  -- A load gives nothing older than a store that comes before it in the common order.
+  pub not_older : (w q : ℕ) → Ob g w q → Apart g q w
+      → Stores g w → Loads g q → g.location w ≡ g.location q
+      → g.version w ≤ g.version (g.source q)
+  not_older w q after apart stores loads same = elim (dec_lt (g.version (g.source q)) (g.version w)) [
+    | no fine ↦ omega only fine
+    | yes older ↦
+        let from = formed.has_source q loads in
+        let miss : Misses g q w = (from, (from.0, stores, from.3 ∙ sym same, older)) in
+        absurd (allowed.external w (then_ob after (missed miss apart)))
+  ]
+
+  -- One thread stores the data and then, with a release, a sign. Another finds that sign with an acquire.
+  pub is_handed_over : (w sign finds q : ℕ)
+      → Stores g w → Before g w sign → Releases g sign
+      → ReadsFrom g sign finds → Apart g sign finds
+      → Acquires g finds → Before g finds q → Loads g q → Apart g q w
+      → g.location w ≡ g.location q
+      → g.version w ≤ g.version (g.source q)
+  is_handed_over w sign finds q stores first releases from apart acquires then loads other same =
+      not_older w q
+        (then_ob (before_release (inr stores) first releases)
+          (then_ob (seen from apart) (after_acquire acquires then (inl loads))))
+        other stores loads same
+
+  -- What a thread stored before it started another is there for the other, if starting it orders them.
+  pub is_there_at_start : (w q : ℕ)
+      → Stores g w → g.thread w ≡ g.started_by (g.thread q) → g.slot w < g.started_at (g.thread q)
+      → Loads g q → Apart g q w → g.location w ≡ g.location q
+      → g.version w ≤ g.version (g.source q)
+  is_there_at_start w q stores by before loads apart same =
+      not_older w q (starts (inr stores) by before (inl loads)) apart stores loads same
+
+  -- So it is that store, if the word had no later one.
+  pub is_the_last : (w q : ℕ)
+      → Stores g w → Loads g q → g.location w ≡ g.location q
+      → g.version w ≤ g.version (g.source q)
+      → ((later : ℕ) → Overwrites g w later → ⊥)
+      → g.source q ≡ w
+  is_the_last w q stores loads same newest none =
+      let from = formed.has_source q loads in
+      let one_word : g.location w ≡ g.location (g.source q) = same ∙ sym from.3 in
+      elim (dec_lt (g.version w) (g.version (g.source q))) [
+        | yes later ↦ absurd (none (g.source q) (stores, from.0, one_word, later))
+        | no no_later ↦
+            formed.are_distinct (g.source q) w from.0 stores (sym one_word) (omega only (newest, no_later))
+      ]

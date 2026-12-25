@@ -1,0 +1,716 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Copying the arguments and the environment to memory of their own: `copy_strings`' two passes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Assembler use Binds, Fragment, Is, Label, When, label_address, ◌▹◌
+from Rattle.assembler.specs.Follows use AllPass
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load-stored, load_cong, stored_writes
+from Rattle.assembler.specs.Machine use Core, byte_count, effective, load, stored
+from Rattle.assembler.types use
+    R10, R11, R12, R13, R8, R9, Rax, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp, Store,
+    instruction-Address as Address, instruction-Register as Register, instruction-Width as Width
+from Rattle.runtime.specs.Inputs use
+    CopiesLists, MeasuresStrings, PassesByte, PassesEntry, PassesList, PassesString
+from Rattle.runtime_theory.specs.Lemmas.Environment use HasText
+from Rattle.runtime_theory.specs.Lemmas.Runs use
+    Performs, RunsFrom, Task, adds, branches_to, does_nothing, finds, here, jumps, labeled_first,
+    later, loads, loads_part, looking_ahead, marks, plainly, regroups, selects, stores_part, within,
+    ◌◁◌
+from RattleLanguage.Bytes use range
+from X86.Std.List use length
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- ## What memory is afterwards
+
+-- A string and its zero.
+abbrev pub put_text : (copies : Bool) (text : List ℕ) (row : ℕ) (bytes : ℕ → ℕ) → ℕ → ℕ
+put_text copies [] row bytes = cond copies (stored 1 row 0 bytes) bytes
+put_text copies (code ∷ rest) row bytes =
+    put_text copies rest (row + 1) (cond copies (stored 1 row code bytes) bytes)
+
+-- The pointers go to a list from `slot`, and the strings to a row from `row`.
+abbrev pub put_list : (copies : Bool) (texts : List (List ℕ)) (slot row : ℕ) (bytes : ℕ → ℕ) → ℕ → ℕ
+put_list _ [] _ _ bytes = bytes
+put_list copies (text ∷ rest) slot row bytes =
+    put_list copies rest (slot + 8) (row + length text + 1)
+      (put_text copies text row (cond copies (stored 8 slot row bytes) bytes))
+
+abbrev pub text_bytes : List (List ℕ) → ℕ
+text_bytes [] = 0
+text_bytes (text ∷ rest) = length text + 1 + text_bytes rest
+
+pub nothing_put : (text : List ℕ) (row : ℕ) (bytes : ℕ → ℕ) → put_text false text row bytes ≡ bytes
+nothing_put [] _ _ = refl
+nothing_put (_ ∷ rest) row bytes = nothing_put rest (row + 1) bytes
+
+pub no_list_put : (texts : List (List ℕ)) (slot row : ℕ) (bytes : ℕ → ℕ)
+    → put_list false texts slot row bytes ≡ bytes
+no_list_put [] _ _ _ = refl
+no_list_put (text ∷ rest) slot row bytes =
+    no_list_put rest (slot + 8) (row + length text + 1) (put_text false text row bytes)
+    ∙ nothing_put text row bytes
+
+same_list : {copies : Bool} {texts : List (List ℕ)} {slot slot₂ row row₂ : ℕ} {bytes bytes₂ : ℕ → ℕ}
+    → slot ≡ slot₂
+    → row ≡ row₂
+    → bytes ≡ bytes₂
+    → put_list copies texts slot row bytes ≡ put_list copies texts slot₂ row₂ bytes₂
+same_list a b c = cc only (a, b, c)
+
+-- ## What is there to copy
+
+mod _ (source : ℕ → Bool) (old : ℕ → ℕ) where
+  -- A list of pointers to strings, and a null pointer.
+  abbrev pub HasList : (texts : List (List ℕ)) (list : ℕ) → Type 0
+  HasList [] list = AllPass source (range list 8) × (load 8 list old ≡ 0)
+  HasList (text ∷ rest) list =
+      AllPass source (range list 8)
+      × ¬ (load 8 list old ≡ 0)
+      × HasText source old (load 8 list old) text
+      × HasList rest (list + 8)
+
+  abbrev pub Agrees : (bytes : ℕ → ℕ) → Type 0
+  Agrees bytes = (address : ℕ) → source address ≡ true → bytes address ≡ old address
+
+  agreed_load : (count address : ℕ) (bytes : ℕ → ℕ)
+      → Agrees bytes
+      → AllPass source (range address count)
+      → load count address bytes ≡ load count address old
+  agreed_load count address bytes agrees may = load_cong count address address old bytes λ i inside.
+      ap (◌% 256) (agrees (address + i) (may.each (address + i) omega (omega only inside)))
+
+  -- All that is written is from `low` to `high`, and none of it is copied from.
+  abbrev pub Apart : (low high : ℕ) → Type 0
+  Apart low high = (address : ℕ) → source address ≡ true → (address < low) ⊎ (high ≤ address)
+
+  mod _ (copies : Bool) (low high : ℕ) (apart : copies ≡ true → Apart low high) where
+    keeps_source : (count at word : ℕ) (bytes : ℕ → ℕ)
+        → (low ≤ at) × (at + count ≤ high)
+        → Agrees bytes
+        → Agrees (cond copies (stored count at word bytes) bytes)
+    keeps_source count at word bytes inside agrees address is_source =
+        let either : (own : Bool)
+            → (own ≡ true → Apart low high)
+            → cond own (stored count at word bytes) bytes address ≡ old address =
+          elim [
+            | true ↦ λ is_apart.
+                (stored_writes count at word bytes).keeps address
+                  (omega only (inside, is_apart refl address is_source))
+                ∙ agrees address is_source
+            | false ↦ λ _. agrees address is_source
+          ] in
+        either copies apart
+
+    pub text_keeps_source : (text : List ℕ) (row : ℕ) (bytes : ℕ → ℕ)
+        → (low ≤ row) × (row + length text + 1 ≤ high)
+        → Agrees bytes
+        → Agrees (put_text copies text row bytes)
+    text_keeps_source [] row bytes inside agrees =
+        keeps_source 1 row 0 bytes (omega only inside) agrees
+    text_keeps_source (code ∷ rest) row bytes inside agrees =
+        text_keeps_source rest (row + 1) (cond copies (stored 1 row code bytes) bytes)
+          (omega only inside) (keeps_source 1 row code bytes (omega only inside) agrees)
+
+    pub list_keeps_source : (texts : List (List ℕ)) (slot row : ℕ) (bytes : ℕ → ℕ)
+        → (low ≤ slot) × (slot + 8 * length texts ≤ high)
+        → (low ≤ row) × (row + text_bytes texts ≤ high)
+        → Agrees bytes
+        → Agrees (put_list copies texts slot row bytes)
+    list_keeps_source [] _ _ _ _ _ agrees = agrees
+    list_keeps_source (text ∷ rest) slot row bytes in_list in_row agrees =
+        let with_slot = cond copies (stored 8 slot row bytes) bytes in
+        list_keeps_source rest (slot + 8) (row + length text + 1)
+          (put_text copies text row with_slot) (omega only in_list) (omega only in_row)
+          (text_keeps_source text row with_slot (omega only in_row)
+            (keeps_source 8 slot row bytes (omega only in_list) agrees))
+
+-- ## The copy
+
+-- The codes of a string are bytes, and none is zero.
+abbrev pub IsText : List ℕ → Type 0
+IsText [] = Unit
+IsText (code ∷ rest) = (0 < code) × (code < 256) × IsText rest
+
+abbrev pub AreTexts : List (List ℕ) → Type 0
+AreTexts [] = Unit
+AreTexts (text ∷ rest) = IsText text × AreTexts rest
+
+-- The strings lie one after the other from `row`, and a list of their addresses is at `slot`, with a null.
+mod _ (readable : ℕ → Bool) (ram : ℕ → ℕ) where
+  abbrev pub HasRow : (texts : List (List ℕ)) (slot row : ℕ) → Type 0
+  HasRow [] slot _ = AllPass readable (range slot 8) × (load 8 slot ram ≡ 0)
+  HasRow (text ∷ rest) slot row =
+      AllPass readable (range slot 8)
+      × (load 8 slot ram ≡ row)
+      × HasText readable ram row text
+      × HasRow rest (slot + 8) (row + length text + 1)
+
+zeros : (count address : ℕ) → load count address (λ _. 0) ≡ 0
+unfolding load
+zeros zero _ = refl
+zeros (suc count) address = omega only (zeros count (address + 1))
+
+null_moved : {at to : ℕ} (bytes : ℕ → ℕ) → at ≡ to → load 8 at bytes ≡ 0 → load 8 to bytes ≡ 0
+null_moved bytes = subst λ at. load 8 at bytes ≡ 0
+
+text_is : {source : ℕ → Bool} {old : ℕ → ℕ} (text : List ℕ) (address : ℕ)
+    → HasText source old address text
+    → IsText text
+text_is [] _ _ = tt
+text_is {old} (_ ∷ rest) address (_, is, not_zero, more) =
+    (omega only not_zero, omega only (is, load-lt 1 address old), text_is rest (address + 1) more)
+
+pub texts_are : {source : ℕ → Bool} {old : ℕ → ℕ} (texts : List (List ℕ)) (list : ℕ)
+    → HasList source old texts list
+    → AreTexts texts
+texts_are [] _ _ = tt
+texts_are {old} (text ∷ rest) list (_, _, has_text, more) =
+    (text_is text (load 8 list old) has_text, texts_are rest (list + 8) more)
+
+pub text_beside : (text : List ℕ) (row : ℕ) (bytes : ℕ → ℕ) (address : ℕ)
+    → (address < row) ⊎ (row + length text + 1 ≤ address)
+    → put_text true text row bytes address ≡ bytes address
+text_beside [] row bytes address outside =
+    (stored_writes 1 row 0 bytes).keeps address (omega only outside)
+text_beside (code ∷ rest) row bytes address outside =
+    text_beside rest (row + 1) (stored 1 row code bytes) address (omega only outside)
+    ∙ (stored_writes 1 row code bytes).keeps address (omega only outside)
+
+pub list_beside : (texts : List (List ℕ)) (slot row : ℕ) (bytes : ℕ → ℕ) (address : ℕ)
+    → (address < slot) ⊎ (slot + 8 * length texts ≤ address)
+    → (address < row) ⊎ (row + text_bytes texts ≤ address)
+    → put_list true texts slot row bytes address ≡ bytes address
+list_beside [] _ _ _ _ _ _ = refl
+list_beside (text ∷ rest) slot row bytes address no_slot no_text =
+    let with_slot = stored 8 slot row bytes in
+    list_beside rest (slot + 8) (row + length text + 1) (put_text true text row with_slot) address
+      (omega only no_slot) (omega only no_text)
+    ∙ text_beside text row with_slot address (omega only no_text)
+    ∙ (stored_writes 8 slot row bytes).keeps address (omega only no_slot)
+
+mod _ (readable : ℕ → Bool) (low high : ℕ) (is_low : high < 2 ^ 47)
+    (may_read : (address : ℕ) → low ≤ address → address < high → readable address ≡ true) where
+  part_passes : (address count : ℕ)
+      → (low ≤ address) × (address + count ≤ high)
+      → AllPass readable (range address count)
+  part_passes address count inside = record {
+    each = λ at above below. may_read at (omega only (above, inside)) (omega only (below, inside));
+    is_low = omega only (inside, is_low);
+  }
+
+  text_reads : (text : List ℕ) (row : ℕ) (bytes ram : ℕ → ℕ)
+      → IsText text
+      → (low ≤ row) × (row + length text + 1 ≤ high)
+      → ((address : ℕ)
+          → row ≤ address
+          → address < row + length text + 1
+          → ram address ≡ put_text true text row bytes address)
+      → HasText readable ram row text
+  text_reads [] row bytes ram _ inside same = (part_passes row 1 (omega only inside),
+      load_cong 1 row row (stored 1 row 0 bytes) ram
+          (λ i is_first. ap (◌% 256) (same (row + i) omega (omega only is_first)))
+        ∙ load-stored 1 row 0 bytes)
+  text_reads (code ∷ rest) row bytes ram (above, below, more) inside same =
+      let with_code = stored 1 row code bytes in
+      let first : load 1 row ram ≡ load 1 row with_code =
+        load_cong 1 row row with_code ram λ i is_first. ap (◌% 256) (
+          same (row + i) omega (omega only is_first)
+          ∙ text_beside rest (row + 1) with_code (row + i) (omega only is_first)) in
+      (part_passes row 1 (omega only inside),
+        omega only (first, load-stored 1 row code bytes, below),
+        λ is_zero. omega only (is_zero, above),
+        text_reads rest (row + 1) with_code ram more (omega only inside)
+          λ address after before. same address (omega only after) (omega only before))
+
+  pub list_reads : (texts : List (List ℕ)) (slot row : ℕ) (bytes ram : ℕ → ℕ)
+      → AreTexts texts
+      → (low ≤ slot) × (slot + 8 * length texts + 8 ≤ row) × (row + text_bytes texts ≤ high)
+      → load 8 (slot + 8 * length texts) bytes ≡ 0
+      → ((address : ℕ)
+          → ((slot ≤ address) × (address < slot + 8 * length texts + 8))
+            ⊎ ((row ≤ address) × (address < row + text_bytes texts))
+          → ram address ≡ put_list true texts slot row bytes address)
+      → HasRow readable ram texts slot row
+  list_reads [] slot row bytes ram _ inside is_null same = (part_passes slot 8 (omega only inside),
+      load_cong 8 slot slot bytes ram (λ i below. ap (◌% 256) (same (slot + i) (omega only below)))
+        ∙ null_moved bytes omega is_null)
+  list_reads (text ∷ rest) slot row bytes ram (is_text, more) inside is_null same =
+      let with_slot = stored 8 slot row bytes in
+      let with_first = put_text true text row with_slot in
+      let next = row + length text + 1 in
+      let null_at = slot + 8 * length rest + 8 in
+      let pointer : load 8 slot ram ≡ load 8 slot with_slot =
+        load_cong 8 slot slot with_slot ram λ i below. ap (◌% 256) (
+          same (slot + i) (omega only below)
+          ∙ list_beside rest (slot + 8) next with_first (slot + i) (omega only below)
+              (omega only (below, inside))
+          ∙ text_beside text row with_slot (slot + i) (omega only (below, inside))) in
+      let still_null : load 8 null_at with_first ≡ load 8 null_at bytes =
+        load_cong 8 null_at null_at bytes with_first λ i below. ap (◌% 256) (
+          text_beside text row with_slot (null_at + i) (omega only (below, inside))
+          ∙ (stored_writes 8 slot row bytes).keeps (null_at + i) (omega only below)) in
+      let next_null : load 8 null_at with_first ≡ 0 = still_null ∙ null_moved bytes omega is_null in
+      (part_passes slot 8 (omega only inside),
+        omega only (pointer, load-stored 8 slot row bytes, inside, is_low),
+        text_reads text row with_slot ram is_text (omega only inside) λ address after before.
+          same address (omega only (after, before))
+          ∙ list_beside rest (slot + 8) next with_first address (omega only (after, inside))
+              (omega only before),
+        list_reads rest (slot + 8) next with_first ram more (omega only inside)
+          (null_moved with_first omega next_null)
+          λ address where_is. same address (omega only where_is))
+
+-- ## The code
+
+stores_if :
+    {task : Task} {Rest : Fragment} {s : Core} (copies : Bool) {r : Register} {w : Width}
+    {a : Address} (address : ℕ)
+    → effective a s ≡ address
+    → (copies ≡ true → AllPass task.writable (range address (byte_count w)))
+    → Performs task Rest (record s {
+      bytes = cond copies (stored (byte_count w) address (s.register r) s.bytes) s.bytes;
+    })
+    → Performs task (When copies (Is (Store w a r)) ▹ Rest) s
+stores_if true address is_at may next = stores_part address is_at (may refl) next
+stores_if false _ _ _ next = does_nothing next
+
+mod _ (task : Task) (source : ℕ → Bool) (old : ℕ → ℕ)
+    (may_read : (address : ℕ) → source address ≡ true → task.readable address ≡ true)
+    (copies : Bool) (low high : ℕ) (is_low : high < 2 ^ 47)
+    (apart : copies ≡ true → Apart source old low high)
+    (may_write : copies ≡ true
+      → (address : ℕ) → low ≤ address
+      → address < high
+      → task.writable address ≡ true)
+    (first : Core) (Rest : Fragment) where
+  abbrev pub Keeps : Core → Type 0
+  Keeps s =
+      (s.register Rsp ≡ first.register Rsp)
+      × (s.register Rbx ≡ first.register Rbx)
+      × (s.register Rcx ≡ first.register Rcx)
+      × (s.register Rdx ≡ first.register Rdx)
+      × (s.register R9 ≡ first.register R9)
+      × (s.register R10 ≡ first.register R10)
+      × (s.register R12 ≡ first.register R12)
+      × (s.register R13 ≡ first.register R13)
+
+  reads : {address count : ℕ}
+      → AllPass source (range address count)
+      → AllPass task.readable (range address count)
+  reads may = record {
+    each = λ address above below. may_read address (may.each address above below);
+    is_low = may.is_low;
+  }
+
+  writes : (address count : ℕ)
+      → (low ≤ address) × (address + count ≤ high)
+      → copies ≡ true
+      → AllPass task.writable (range address count)
+  writes address count inside does = record {
+    each = λ at above below.
+        may_write does at (omega only (above, inside)) (omega only (below, inside));
+    is_low = omega only (inside, is_low);
+  }
+
+  mod _ (Next : Fragment) (next : Label)
+      (again : (s : Core)
+        → Performs task (PassesByte copies next ▹ Next) s
+        → RunsFrom task (label_address task.site.at next) s) where
+    passes_bytes : (text : List ℕ) (address : ℕ) (s : Core)
+        → HasText source old address text
+        → s.register R8 ≡ address
+        → (low ≤ s.register Rsi) × (s.register Rsi + length text + 1 ≤ high)
+        → Agrees source old s.bytes
+        → Keeps s
+        → ((last : Core)
+            → last.register Rsi ≡ s.register Rsi + length text + 1
+            → last.bytes ≡ put_text copies text (s.register Rsi) s.bytes
+            → (last.register Rdi ≡ s.register Rdi) × (last.register R11 ≡ s.register R11)
+            → Keeps last
+            → Performs task Next last)
+        → Performs task (PassesByte copies next ▹ Next) s
+    passes_bytes [] address s (may, holds) has inside agrees keeps afterwards =
+        let row = s.register Rsi in
+        regroups
+        ◁ loads_part address (omega only (has, may.is_low)) (reads may)
+            (agreed_load source old 1 address s.bytes agrees may ∙ holds)
+        ◁ regroups
+        ◁ stores_if copies row (omega only (inside, is_low)) (writes row 1 (omega only inside))
+        ◁ regroups
+        ◁ adds (address + 1) refl (omega only (has, may.is_low)) λ _.
+          regroups
+          ◁ adds (row + 1) refl (omega only (inside, is_low)) λ _.
+            regroups
+            ◁ plainly
+            ◁ branches_to next refl (λ never. cc only never)
+                λ _. afterwards _ omega refl (refl, refl) keeps
+    passes_bytes (code ∷ rest) address s (may, holds, is_code, more) has inside agrees keeps
+          afterwards =
+        let row = s.register Rsi in
+        regroups
+        ◁ loads_part address (omega only (has, may.is_low)) (reads may)
+            (agreed_load source old 1 address s.bytes agrees may ∙ holds)
+        ◁ regroups
+        ◁ stores_if copies row (omega only (inside, is_low)) (writes row 1 (omega only inside))
+        ◁ regroups
+        ◁ adds (address + 1) refl (omega only (has, may.is_low)) λ _.
+          regroups
+          ◁ adds (row + 1) refl (omega only (inside, is_low)) λ _.
+            regroups
+            ◁ plainly
+            ◁ branches_to next refl
+                (λ _.
+                  again _
+                  ◁ passes_bytes rest (address + 1) _ more refl (omega only inside)
+                      (keeps_source source old copies low high apart 1 row code s.bytes
+                        (omega only inside) agrees)
+                      keeps λ last ends. afterwards last (omega only ends))
+                λ never. absurd (grind_qf only (never, is_code))
+
+  passes_string : {Next : Fragment} (text : List ℕ) (address : ℕ) (s : Core)
+      → HasText source old address text
+      → s.register R8 ≡ address
+      → (low ≤ s.register Rsi) × (s.register Rsi + length text + 1 ≤ high)
+      → Agrees source old s.bytes
+      → Keeps s
+      → ((last : Core)
+          → last.register Rsi ≡ s.register Rsi + length text + 1
+          → last.bytes ≡ put_text copies text (s.register Rsi) s.bytes
+          → (last.register Rdi ≡ s.register Rdi) × (last.register R11 ≡ s.register R11)
+          → Keeps last
+          → Performs task Next last)
+      → Performs task (PassesString copies ▹ Next) s
+  passes_string {Next} text address s has_text has inside agrees keeps afterwards =
+      labeled_first λ next.
+        regroups
+        ◁ marks next λ again.
+          passes_bytes Next next again text address s has_text has inside agrees keeps afterwards
+
+  mod _ (done next : Label)
+      (there : (s : Core)
+        → Performs task Rest s
+        → RunsFrom task (label_address task.site.at done) s)
+      (again : (s : Core)
+        → Performs task ((PassesEntry copies done next ▹ Binds done) ▹ Rest) s
+        → RunsFrom task (label_address task.site.at next) s) where
+    passes_entries : (texts : List (List ℕ)) (list : ℕ) (s : Core)
+        → HasList source old texts list
+        → s.register Rdi + 8 ≡ list
+        → (low ≤ s.register R11) × (s.register R11 + 8 * length texts + 8 ≤ high)
+        → (low ≤ s.register Rsi) × (s.register Rsi + text_bytes texts ≤ high)
+        → Agrees source old s.bytes
+        → Keeps s
+        → ((last : Core)
+            → (last.register Rdi ≡ list + 8 * length texts)
+              × (last.register R11 ≡ s.register R11 + 8 * length texts + 8)
+              × (last.register Rsi ≡ s.register Rsi + text_bytes texts)
+            → last.bytes ≡ put_list copies texts (s.register R11) (s.register Rsi) s.bytes
+            → Keeps last
+            → Performs task Rest last)
+        → Performs task ((PassesEntry copies done next ▹ Binds done) ▹ Rest) s
+    passes_entries [] list s (may, is_null) has in_list _ agrees keeps afterwards =
+        regroups
+        ◁ regroups
+        ◁ adds list refl (omega only (has, may.is_low)) λ _.
+          regroups
+          ◁ adds (s.register R11 + 8) refl (omega only (in_list, is_low)) λ _.
+            regroups
+            ◁ loads list (omega only may.is_low) (reads may)
+                (agreed_load source old 8 list s.bytes agrees may ∙ is_null)
+            ◁ regroups
+            ◁ plainly
+            ◁ regroups
+            ◁ branches_to done refl (λ _. there _ (afterwards _ (omega, omega, omega) refl keeps))
+                λ never. absurd (cc only never)
+    passes_entries (text ∷ rest) list s (may, not_null, has_text, more) has in_list in_row agrees
+          keeps afterwards =
+        let slot = s.register R11 in
+        let row = s.register Rsi in
+        let found = load 8 list old in
+        let with_slot = cond copies (stored 8 slot row s.bytes) s.bytes in
+        let slot_agrees : Agrees source old with_slot =
+          keeps_source source old copies low high apart 8 slot row s.bytes (omega only in_list)
+            agrees in
+        regroups
+        ◁ regroups
+        ◁ adds list refl (omega only (has, may.is_low)) λ _.
+          regroups
+          ◁ adds (slot + 8) refl (omega only (in_list, is_low)) λ _.
+            regroups
+            ◁ loads list (omega only may.is_low) (reads may)
+                (agreed_load source old 8 list s.bytes agrees may)
+            ◁ regroups
+            ◁ plainly
+            ◁ regroups
+            ◁ branches_to done refl (λ never. absurd (grind_qf only (never, not_null)))
+                λ _.
+                  regroups
+                  ◁ stores_if copies slot (omega only (in_list, is_low))
+                      (writes slot 8 (omega only in_list))
+                  ◁ regroups
+                  ◁ passes_string text found _ has_text refl (omega only in_row) slot_agrees keeps
+                      λ now row_is bytes_are others kept.
+                        let now_agrees : Agrees source old now.bytes = rw bytes_are (
+                          text_keeps_source source old copies low high apart text row with_slot
+                            (omega only in_row) slot_agrees) in
+                        jumps next
+                        ◁ again now
+                        ◁ passes_entries rest (list + 8) now more (omega only others.0)
+                            (omega only (in_list, others.1)) (omega only (in_row, row_is))
+                            now_agrees kept
+                            λ last ends are. afterwards last (omega only (ends, others.1, row_is)) (
+                              are
+                              ∙ same_list {copies = copies} {texts = rest} others.1 row_is
+                                  bytes_are)
+
+  pub passes_list : (texts : List (List ℕ)) (list : ℕ) (s : Core)
+      → HasList source old texts list
+      → s.register Rdi + 8 ≡ list
+      → (low ≤ s.register R11) × (s.register R11 + 8 * length texts + 8 ≤ high)
+      → (low ≤ s.register Rsi) × (s.register Rsi + text_bytes texts ≤ high)
+      → Agrees source old s.bytes
+      → Keeps s
+      → ((last : Core)
+          → (last.register Rdi ≡ list + 8 * length texts)
+            × (last.register R11 ≡ s.register R11 + 8 * length texts + 8)
+            × (last.register Rsi ≡ s.register Rsi + text_bytes texts)
+          → last.bytes ≡ put_list copies texts (s.register R11) (s.register Rsi) s.bytes
+          → Keeps last
+          → Performs task Rest last)
+      → Performs task (PassesList copies ▹ Rest) s
+  passes_list texts list s has_list has in_list in_row agrees keeps afterwards =
+      labeled_first λ next. labeled_first λ done.
+        looking_ahead (within (later (within (later here)))) λ there.
+          regroups
+          ◁ marks next λ again.
+            passes_entries done next there again texts list s has_list has in_list in_row agrees
+              keeps afterwards
+
+passes_from :
+    (task : Task) (source : ℕ → Bool) (old : ℕ → ℕ)
+    (may_read : (address : ℕ) → source address ≡ true → task.readable address ≡ true)
+    (copies : Bool) (low high : ℕ) (is_low : high < 2 ^ 47)
+    (apart : copies ≡ true → Apart source old low high)
+    (may_write : copies ≡ true
+      → (address : ℕ) → low ≤ address
+      → address < high
+      → task.writable address ≡ true)
+    {Rest : Fragment} (texts : List (List ℕ)) (list : ℕ) {s : Core}
+    → HasList source old texts list
+    → s.register Rdi + 8 ≡ list
+    → (low ≤ s.register R11) × (s.register R11 + 8 * length texts + 8 ≤ high)
+    → (low ≤ s.register Rsi) × (s.register Rsi + text_bytes texts ≤ high)
+    → Agrees source old s.bytes
+    → ((last : Core)
+        → (last.register Rdi ≡ list + 8 * length texts)
+          × (last.register R11 ≡ s.register R11 + 8 * length texts + 8)
+          × (last.register Rsi ≡ s.register Rsi + text_bytes texts)
+        → last.bytes ≡ put_list copies texts (s.register R11) (s.register Rsi) s.bytes
+        → Keeps task source old may_read copies low high is_low apart may_write s Rest last
+        → Performs task Rest last)
+    → Performs task (PassesList copies ▹ Rest) s
+passes_from task source old may_read copies low high is_low apart may_write {Rest} texts list {s}
+      has_list has in_list in_row agrees =
+    passes_list task source old may_read copies low high is_low apart may_write s Rest texts list s
+      has_list has in_list in_row agrees (refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- ## Both lists
+
+-- `main` may have been given no list of variables. Then it's the null after the arguments.
+abbrev pub variables_at : (rsp count envp : ℕ) → ℕ
+variables_at rsp count envp = cond (eqb envp 0) (rsp + 8 + 8 * count) envp
+
+abbrev pub list_bytes : (arguments variables : List (List ℕ)) → ℕ
+list_bytes arguments variables = 8 * length arguments + 8 + (8 * length variables + 8)
+
+abbrev pub copy_bytes : (arguments variables : List (List ℕ)) → ℕ
+copy_bytes arguments variables =
+    text_bytes arguments + text_bytes variables + list_bytes arguments variables
+
+abbrev pub with_copy : (arguments variables : List (List ℕ)) (new : ℕ) (bytes : ℕ → ℕ) → ℕ → ℕ
+with_copy arguments variables new bytes =
+    let row = new + list_bytes arguments variables in
+    put_list true variables (new + 8 * length arguments + 8) (row + text_bytes arguments)
+      (put_list true arguments new row bytes)
+
+chosen : {rdi r13 envp end : ℕ}
+    → r13 ≡ envp
+    → rdi ≡ end
+    → cond (eqb r13 0) rdi r13 ≡ cond (eqb envp 0) end envp
+chosen a b = cc only (a, b)
+
+mod _ (task : Task) (source : ℕ → Bool) (old : ℕ → ℕ)
+    (may_read : (address : ℕ) → source address ≡ true → task.readable address ≡ true)
+    (arguments variables : List (List ℕ)) (rsp envp : ℕ)
+    (has_arguments : HasList source old arguments (rsp + 8))
+    (has_variables : HasList source old variables (variables_at rsp (length arguments) envp))
+    (are_low : (rsp + 8 + 8 * length arguments < 2 ^ 47)
+      × (8 ≤ variables_at rsp (length arguments) envp)
+      × (variables_at rsp (length arguments) envp < 2 ^ 47)) where
+  pub measures : {Rest : Fragment} (s : Core)
+      → copy_bytes arguments variables < 2 ^ 47
+      → (s.register Rbx ≡ rsp) × (s.register R13 ≡ envp)
+      → Agrees source old s.bytes
+      → ((last : Core)
+          → (last.register Rsi ≡ copy_bytes arguments variables)
+            × (last.register R12 ≡ list_bytes arguments variables)
+            × (last.register R13 ≡ variables_at rsp (length arguments) envp)
+            × (last.register Rbx ≡ rsp)
+            × (last.register Rsp ≡ s.register Rsp)
+          → last.bytes ≡ s.bytes
+          → Performs task Rest last)
+      → Performs task (MeasuresStrings ▹ Rest) s
+  measures {Rest} s is_small has agrees afterwards =
+      let high = 2 ^ 47 - 1 in
+      let list = variables_at rsp (length arguments) envp in
+      regroups
+      ◁ plainly
+      ◁ regroups
+      ◁ plainly
+      ◁ regroups
+      ◁ plainly
+      ◁ regroups
+      ◁ passes_from task source old may_read false 0 high omega (λ no. absurd (cc only no))
+          (λ no. absurd (cc only no)) arguments (rsp + 8) has_arguments (omega only has.0)
+          (omega only is_small) (omega only is_small) agrees
+          λ now ends are kept.
+            let same : now.bytes ≡ s.bytes = are ∙ no_list_put arguments 0 0 s.bytes in
+            regroups
+            ◁ plainly
+            ◁ regroups
+            ◁ selects list refl (chosen (kept.7 ∙ has.1) ends.0)
+            ◁ regroups
+            ◁ finds (list - 8) (omega only are_low)
+            ◁ regroups
+            ◁ passes_from task source old may_read false 0 high omega (λ no. absurd (cc only no))
+                (λ no. absurd (cc only no)) variables list has_variables (omega only are_low)
+                (omega only (is_small, ends.1)) (omega only (is_small, ends.2)) (rw same agrees)
+                λ last its its_bytes still.
+                  regroups
+                  ◁ plainly
+                  ◁ adds (copy_bytes arguments variables) refl
+                      (omega only (its, ends.1, ends.2, is_small))
+                      λ _.
+                        afterwards _ (refl, omega only (its.1, ends.1), still.7,
+                            still.1 ∙ kept.1 ∙ has.0, still.0 ∙ kept.0)
+                          (its_bytes
+                            ∙ no_list_put variables (now.register R11) (now.register Rsi) now.bytes
+                            ∙ same)
+
+  pub copies : {Rest : Fragment} (new : ℕ) (s : Core)
+      → let high = new + copy_bytes arguments variables in
+        high < 2 ^ 47
+        → Apart source old new high
+        → ((address : ℕ) → new ≤ address → address < high → task.writable address ≡ true)
+        → (s.register Rax ≡ new)
+          × (s.register R12 ≡ list_bytes arguments variables)
+          × (s.register R13 ≡ variables_at rsp (length arguments) envp)
+          × (s.register Rbx ≡ rsp)
+        → Agrees source old s.bytes
+        → ((last : Core)
+            → let start = new + list_bytes arguments variables in
+              (last.register Rdx ≡ start)
+                × (last.register Rcx ≡ start + text_bytes arguments)
+                × (last.register R8 ≡ start + text_bytes arguments + text_bytes variables)
+                × (last.register R9 ≡ new)
+                × (last.register R10 ≡ new + 8 * length arguments + 8)
+                × (last.register Rdi ≡ start)
+                × (last.register Rsp ≡ s.register Rsp)
+              → last.bytes ≡ with_copy arguments variables new s.bytes
+              → Performs task Rest last)
+        → Performs task (CopiesLists ▹ Rest) s
+  copies {Rest} new s is_low apart may_write has agrees afterwards =
+      let high = new + copy_bytes arguments variables in
+      let list = variables_at rsp (length arguments) envp in
+      let start = new + list_bytes arguments variables in
+      regroups
+      ◁ plainly
+      ◁ regroups
+      ◁ plainly
+      ◁ regroups
+      ◁ adds start refl (omega only (has, is_low)) λ _.
+        regroups
+        ◁ plainly
+        ◁ regroups
+        ◁ plainly
+        ◁ regroups
+        ◁ plainly
+        ◁ regroups
+        ◁ passes_from task source old may_read true new high is_low (λ _. apart) (λ _. may_write)
+            arguments (rsp + 8) has_arguments (omega only has) (omega only has) omega agrees
+            λ now ends are kept.
+              let now_is : now.bytes ≡ put_list true arguments new start s.bytes =
+                are ∙ same_list {copies = true} {texts = arguments} has.0 refl refl in
+              regroups
+              ◁ plainly
+              ◁ regroups
+              ◁ plainly
+              ◁ regroups
+              ◁ finds (list - 8) (omega only (are_low, kept.7, has.2))
+              ◁ regroups
+              ◁ passes_from task source old may_read true new high is_low (λ _. apart)
+                  (λ _. may_write) variables list has_variables (omega only are_low)
+                  (omega only (has, ends.1)) (omega only ends.2)
+                  (rw now_is (
+                    list_keeps_source source old true new high (λ _. apart) arguments new start
+                      s.bytes omega omega agrees))
+                  λ last its its_bytes still.
+                    regroups
+                    ◁ plainly
+                    ◁ plainly
+                    ◁ afterwards _ (still.3 ∙ kept.3, still.2 ∙ ends.2, omega only (its.2, ends.2),
+                          still.4 ∙ kept.4 ∙ has.0, omega only (still.5, ends.1, has.0),
+                          omega only (its.1, ends.1, has.0), still.0 ∙ kept.0)
+                        (its_bytes
+                          ∙ same_list {copies = true} {texts = variables}
+                              (omega only (ends.1, has.0)) ends.2 now_is)
+
+-- What the program gets: both lists and all strings, in memory that nothing else is in.
+pub is_copied :
+    (readable : ℕ → Bool) (arguments variables : List (List ℕ)) (new : ℕ) (bytes : ℕ → ℕ)
+    → AreTexts arguments × AreTexts variables
+    → let high = new + copy_bytes arguments variables in
+      let start = new + list_bytes arguments variables in
+      let ram = with_copy arguments variables new bytes in
+      high < 2 ^ 47
+      → ((address : ℕ) → new ≤ address → address < high → readable address ≡ true)
+      → ((address : ℕ) → new ≤ address → address < start → bytes address ≡ 0)
+      → HasRow readable ram arguments new start
+        × HasRow readable ram variables
+            (new + 8 * length arguments + 8)
+            (start + text_bytes arguments)
+        × ((address : ℕ) → (address < new) ⊎ (high ≤ address) → ram address ≡ bytes address)
+is_copied readable arguments variables new bytes (are_texts, too) is_low may_read is_zero =
+    let high = new + copy_bytes arguments variables in
+    let start = new + list_bytes arguments variables in
+    let row = start + text_bytes arguments in
+    let slot = new + 8 * length arguments + 8 in
+    let with_arguments = put_list true arguments new start bytes in
+    let null_in : (at : ℕ) → (new ≤ at) × (at + 8 ≤ start) → load 8 at bytes ≡ 0 = λ at inside.
+      load_cong 8 at at (λ _. 0) bytes
+        (λ i below. ap (◌% 256) (is_zero (at + i) (omega only inside) (omega only (below, inside))))
+      ∙ zeros 8 at in
+    let last_null = slot + 8 * length variables in
+    let still_null : load 8 last_null with_arguments ≡ load 8 last_null bytes =
+      load_cong 8 last_null last_null bytes with_arguments λ i below.
+        ap (◌% 256)
+          (list_beside arguments new start bytes (last_null + i) omega (omega only below)) in
+    (list_reads readable new high is_low may_read arguments new start bytes
+        (with_copy arguments variables new bytes) are_texts omega
+        (null_in (new + 8 * length arguments) omega)
+        λ address where_is.
+          list_beside variables slot row with_arguments address (omega only where_is)
+            (omega only where_is),
+      list_reads readable new high is_low may_read variables slot row with_arguments
+        (with_copy arguments variables new bytes) too omega (still_null ∙ null_in last_null omega)
+        λ _ _. refl,
+      λ address outside.
+        list_beside variables slot row with_arguments address (omega only outside)
+          (omega only outside)
+        ∙ list_beside arguments new start bytes address (omega only outside) (omega only outside))

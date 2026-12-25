@@ -2,31 +2,41 @@
 
 -- An image is what the original's linking lemmas ask for, and memory that has been started holds it.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.arm64_loading.specs.Image use Image, IsNearBranch, IsWholeBranch, address_in
+from Rattle.arm64_loading.specs.Mapping use AllLand, PointersFit, mapped_with
+pub from Rattle.arm64_loading.specs.Mapping use space_in
 from Rattle.arm64_loading.specs.Started use CanStart, Started
 from Rattle.assembler.specs.Lemmas.Bytes use stored-load, stored_writes
 from Rattle.assembler.specs.Loaded use Lands
 from Rattle.assembler.specs.Machine use load, stored
 from Rattle.link.specs.Lemmas.Jumps use jumps_are_whole
-from Rattle.link.specs.Link use definitions_of, is_from_linux, is_jump
-from Rattle.object.specs.Contents use relocations_of
+from Rattle.link.specs.Link use definitions_of, is_jump
+from Rattle.link.specs.Memory use bytes_at
+from Rattle.link.specs.Placement use IsInRange
+from Rattle.object.specs.Code use is_near, width
+from Rattle.object.specs.Contents use relocations_of, size_of
 from Rattle.object.specs.Object use Object, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    Branch26, LocalsEnd, Marker, Settings, relocation-Field as Field, symbol-Symbol as Symbol,
+    Branch26, LocalsEnd, Marker, Settings, contents-Contents as Kinds, relocation-Field as Field,
+    relocation-Relocation as Relocation, symbol-Symbol as Symbol,
     symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Lemmas.Bytes use stored_byte
 from Rattle.runtime_theory.specs.Lemmas.Memory.Items use
     Mapped, final_ram, image_of, in_an_item, is_fixed, settings_bytes, settings_range, which_item
+from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use
+    near_field_is_inside, targets_are_linked
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use index_is_in
 from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use stored_is_pointwise
 from Rattle.runtime_theory.specs.Lemmas.Memory.Space use IsSpace
-from Rattle.runtime_theory.specs.Lemmas.Start use Space, told_bytes
+from Rattle.runtime_theory.specs.Lemmas.Start use told_bytes
 from RattleFunction.Processor use Routine
 from RattleFunction.Proofs.Blocks use by_test
 from RattleInstances.Program use Instances
-from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Bytes use in_range
 from RattleThreads.Buffers use Holds
-from native.List use get_or
+from native.List use get_or, length
 from std.Bool use false, true
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
@@ -48,76 +58,74 @@ pub is_whole_branch : (field : Field) (place target : ℕ)
 is_whole_branch Branch26 _ _ whole = whole refl
 is_whole_branch _ _ _ _ = tt
 
+pub lands_anyway : (field : Field) {place target : ℕ} → is_near field ≡ false → Lands field place target
+lands_anyway Branch26 never = absurd (cc only never)
+lands_anyway _ _ = tt
+
+-- What the link fills in is a part of the item.
+pub field_is_inside : (address : Symbol → ℕ) (start : ℕ) (contents : Contents)
+    → size_of contents ≡ length (bytes_at address start contents)
+    → (j : ℕ) (other : Relocation Symbol)
+    → j < length (relocations_of contents)
+    → let r = get_or (relocations_of contents) j other in
+      is_near r.field ≡ true
+      → r.offset + width r.field ≤ size_of contents
+field_is_inside address start (Kinds.Code code) same j other inside =
+    near_field_is_inside address start code.relocations code.bytes (omega only same) j other inside
+field_is_inside _ _ (Kinds.Constant _) _ _ _ never = absurd (omega only never)
+field_is_inside _ _ (Kinds.Variable _) _ _ _ never = absurd (omega only never)
+field_is_inside _ _ (Kinds.Zeroed _ _) _ _ _ never = absurd (omega only never)
+field_is_inside _ _ (Kinds.ThreadLocal _ _) _ _ _ never = absurd (omega only never)
+field_is_inside _ _ (Kinds.Cache _ _) _ _ _ never = absurd (omega only never)
+
 mod _ {objects : List Object} (can : CanStart objects) (image : Image objects) where
-  abbrev end : ℕ
-  end = address_in image (Marker LocalsEnd)
+  -- An item ends in the image.
+  pub ends_inside : {start : ℕ} (contents : Contents)
+      → IsInRange image.program.offset start (start + size_of contents) contents
+      → start + size_of contents ≤ image.program.offset (Marker LocalsEnd)
+  ends_inside (Kinds.ThreadLocal _ _) inside = omega only inside
+  ends_inside (Kinds.Code _) inside =
+      omega only (inside, image.program.has_text.is_in_range, image.program.has_bounds.has_locals)
+  ends_inside (Kinds.Constant _) inside = omega only (inside, image.program.has_bounds.has_locals)
+  ends_inside (Kinds.Variable _) inside = omega only (inside, image.program.has_bounds.has_locals)
+  ends_inside (Kinds.Zeroed _ _) inside = omega only (inside, image.program.has_bounds.has_locals)
+  ends_inside (Kinds.Cache _ _) inside = omega only (inside, image.program.has_bounds.has_locals)
 
-  -- The linker's own symbols are in the image, and the two of Linux's stack are said to be.
-  pub is_inside : (symbol : Symbol)
-      → image.program.offset symbol ≤ image.program.offset (Marker LocalsEnd)
-  is_inside symbol =
-      by_test (is_from_linux symbol) (image.places_system symbol) (image.program.has_bounds.last symbol)
+  pub all_fit : PointersFit objects
+  all_fit k d inside i pointer is_pointer =
+      omega only ((can.can_link.can_lay_out.are_placeable k d inside).0.1 i pointer is_pointer)
 
-  -- It has no inputs, and the system's own part of memory is the one byte that `Mapped` asks for.
+  pub all_land : AllLand image
+  all_land k default inside j other listed _ =
+      let it = get_or (definitions_of objects) k default in
+      let r = get_or (relocations_of it.contents) j other in
+      let start = image.program.offset (symbol_of it) in
+      let held = image.program.has_items k default inside in
+      let is_linked =
+        ((targets_are_linked can.can_link (index_is_in (definitions_of objects) k default inside)).0
+          j other listed).1 in
+      by_test (is_near r.field)
+        (λ is_branch.
+          let ends =
+            field_is_inside image.program.offset start it.contents (omega only held.has_size)
+              j other listed is_branch in
+          let in_image = ends_inside it.contents held.is_in_range in
+          moves_along r.field {base = image.program.base} {start = start}
+            (image.are_near k default inside j other listed (omega only (ends, in_image))
+              (image.program.has_bounds.last r.target is_linked))
+            (is_whole_branch r.field (start + r.offset) (image.program.offset r.target)
+              (jumps_are_whole can.can_link image.program.offset
+                (λ n one within. (image.program.has_items n one within).starts_a_slot)
+                k default inside j other listed))
+            refl)
+        (lands_anyway r.field)
+
+  -- `mapped_with`, with the two proofs of above.
   abbrev pub mapped : Instances → Mapped
-  mapped instances =
-      let bounds = image.program.has_bounds in
-      record {
-        objects = objects;
-        ram = image.ram;
-        are_bytes = image.are_bytes;
-        program = image.program;
-        can_link = can.can_link;
-        pointers_fit = λ k d inside i pointer is_pointer.
-            omega only
-              ((can.can_link.can_lay_out.are_placeable k d inside).0.1 i pointer is_pointer);
-        tables = can.tables;
-        settings = can.settings;
-        has_settings = can.has_settings;
-        input_bounds = can.input_bounds;
-        instances = instances;
-        first_stack = range end 1;
-        stack_is_above = omega only image.has_room_above;
-        stack_limit = 0;
-        bounds = record { start = 0; middle = 0; end = 0; argv = 0; envp = 0; after_envp = 0 };
-        is_beside = λ _. false;
-        beside_is_low = λ _ never. absurd (cc only never);
-        constants = range end 0;
-        constants_are_beside = λ _ never. absurd (grind_qf only never);
-        constants_are_apart = omega only image.has_room_above;
-        top = end;
-        top_is_above = omega only bounds.in_user_space;
-        places_system = λ symbol is. omega only (image.places_system symbol is);
-        targets_land = λ k default inside j other listed before_end.
-            let it = get_or (definitions_of objects) k default in
-            let r = get_or (relocations_of it.contents) j other in
-            let start = image.program.offset (symbol_of it) in
-            let near =
-              image.are_near k default inside j other listed (omega only before_end)
-                (is_inside r.target) in
-            moves_along r.field {base = image.program.base} {start = start} near
-              (is_whole_branch r.field (start + r.offset) (image.program.offset r.target)
-                (jumps_are_whole can.can_link image.program.offset
-                  (λ n one within. (image.program.has_items n one within).starts_a_slot)
-                  k default inside j other listed))
-              refl;
-      }
-
-  -- `main` has its stack in the image, so the process claimed none beside it.
-  abbrev pub space_in : (ram : (address : ℕ) → ℕ) → Space
-  space_in ram =
-      let start = address_in image (Symbols.Runtime Settings) in
-      record {
-        start = start + 128;
-        table_size = can.tables;
-        stack_size = load 8 (start + 16) ram;
-        stack = range 4096 0;
-        on_stack = λ _. 0;
-        told = ram;
-      }
+  mapped = mapped_with can image all_fit all_land
 
   mod _ (ram : (address : ℕ) → ℕ) (started : Started can image ram) (instances : Instances) where
-    pub is_space : IsSpace (mapped instances) (space_in ram)
+    pub is_space : IsSpace (mapped instances) (space_in can image ram)
     is_space = record {
       has_tables = (omega only, refl, can.has_room);
       has_size = started.told.2;
@@ -149,10 +157,10 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects) w
         ]
 
     pub settings_are_there :
-        (address : ℕ) → settings_bytes (mapped instances) (space_in ram) address ≡ ram address
+        (address : ℕ) → settings_bytes (mapped instances) (space_in can image ram) address ≡ ram address
     settings_are_there address =
         let start = address_in image (Symbols.Runtime Settings) in
-        let bytes = told_bytes (space_in ram) in
+        let bytes = told_bytes (space_in can image ram) in
         let one = stored 8 start (start + 128) bytes in
         let two = stored 8 (start + 8) can.tables one in
         writes_the_same (start + 16) (load 8 (start + 16) ram) two address refl (
@@ -172,7 +180,7 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Image objects) w
 
     -- What MIR reads of the program's constants and settings is what memory has.
     pub holds_image : (symbol_for : Routine → Option Symbol)
-        → Holds ram (image_of (mapped instances) (space_in ram) symbol_for).bytes
+        → Holds ram (image_of (mapped instances) (space_in can image ram) symbol_for).bytes
     holds_image symbol_for address n is =
         let no_constant : in_range (mapped instances).constants address ≡ false = grind_qf in
         by_test (in_an_item (mapped instances) is_fixed address)

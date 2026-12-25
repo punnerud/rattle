@@ -1,0 +1,71 @@
+# Miri over the unsafe code of AnTT's proved kernel, by the kernel's own script. antt/devloop.sh compares its record, antt/kernels/proved/miri-checked,
+# with the files, so a change to them needs a new run. Start it by hand, take `miri-checked` from the artifact of the job `record`, and commit it as it is.
+#
+# Miri doesn't call the system: raw/miri.rs stands for mmap, munmap and madvise, and doesn't look at the numbers that they are given. So this
+# says nothing about those numbers, neither Linux's nor macOS's. The job `darwin` runs the same tests as a program for macOS on arm64, which takes
+# raw.rs's lines for macOS, and makes no record.
+name: antt-miri
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [m7-antt-miri]  # a workflow that main doesn't have yet can't be started by hand
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The toolchain that rust-toolchain.toml names, with Miri
+        working-directory: antt
+        run: rustup toolchain install && rustup component add miri rust-src && cargo miri --version && rustc --version --verbose
+      - name: What the record is for
+        working-directory: antt
+        run: |
+          echo "commit $(git rev-parse HEAD)"
+          echo "raw.rs $(sha256sum kernels/proved/store/src/raw.rs)"
+          echo "recorded $(head -n 1 kernels/proved/miri-checked)"
+          echo "now      $(bash kernels/proved/miri.sh key)"
+      - name: Miri, by the kernel's own script
+        working-directory: antt
+        run: bash kernels/proved/miri.sh
+      - name: The record is for these files, and nothing else has changed
+        run: |
+          set -euo pipefail
+          [ "$(head -n 1 antt/kernels/proved/miri-checked)" = "$(cd antt && bash kernels/proved/miri.sh key)" ]
+          [ -z "$(git status --porcelain | grep -v ' antt/kernels/proved/miri-checked$')" ] || { git status --porcelain; exit 1; }
+          cat antt/kernels/proved/miri-checked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: miri-checked
+          path: antt/kernels/proved/miri-checked
+          retention-days: 90
+          if-no-files-found: error
+
+  darwin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The toolchain that rust-toolchain.toml names, with Miri
+        working-directory: antt
+        run: rustup toolchain install && rustup component add miri rust-src && cargo miri --version && rustc --version --verbose
+      - name: The same tests for macOS on arm64, by a copy of the script that names the target and makes no record
+        working-directory: antt
+        run: |
+          set -euo pipefail
+          copy=kernels/proved/miri-darwin.sh
+          sed -e 's/cargo miri test -q /cargo miri test -q --target aarch64-apple-darwin /' -e 's,^RECORD=.*,RECORD=$(mktemp),' kernels/proved/miri.sh > "$copy"
+          diff kernels/proved/miri.sh "$copy" || true
+          [ "$(grep -c 'cargo miri test -q --target aarch64-apple-darwin ' "$copy")" = 2 ]
+          grep -q '^RECORD=\$(mktemp)$' "$copy"
+          bash "$copy"
+          git diff --exit-code -- kernels/proved/miri-checked

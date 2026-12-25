@@ -1,0 +1,233 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The code that a call to C goes through, once it is linked: `_call_c`, and the stub that finds the function's address
+-- in the page after the image.
+
+from Arm64.Decode use bits64, decode, ldr, unscaled
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Called use HasAddress
+from Rattle.arm64_darwin.specs.Lemmas.CallingBack use back_words
+from Rattle.arm64_darwin.specs.Lemmas.CallingOut use out_words
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsStub, near_words
+from Rattle.arm64_darwin.specs.Lemmas.Routed use
+    all_fit, both_fit, fits, fits_a_word, near_fits, read_word
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use HasCode, HasImage
+from Rattle.assembler.specs.Lemmas.Appends use get_or-back, get_or-front
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Reaches, through
+from Rattle.object.specs.Code use
+    Code, distance, little_endian, long_distance, overwrite, relocate, set_bits, word_at
+from Rattle.object.specs.Stubs use is_branch, suits_stub
+from Rattle.object.types use
+    Branch26, LocalsEnd, Marker, NearWord, Panic, Runtime, relocation-Field as Field,
+    symbol-Symbol as Symbol
+from RattleFunction.Processor use Image
+from RattleLanguage.Options use is_some
+from native.List use get_or
+from std.Bool use false, false≢true, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Nothing here goes by way of a stub of the linker's own, which would be x86 code.
+pub no_detour : (linked : Linked) (gap : Option ℕ) (field : Field) (place target : ℕ)
+    → (suits_stub field && not (is_branch field)) ≡ false
+    → Reaches linked gap field place target
+    → gap ≡ none
+no_detour _ none _ _ _ _ _ = refl
+no_detour _ (some _) _ _ _ isnt is = absurd (false≢true (sym isnt ∙ is))
+
+-- ## The stub
+
+abbrev pub stub_code : (load_word : ℕ) → Code
+stub_code load_word = record {
+  bytes = code_bytes (near_words 0 load_word);
+  relocations = [ record { offset = 16; field = NearWord; target = Marker LocalsEnd } ];
+}
+
+stub_filled_in : (address : Symbol → ℕ) (load_word at : ℕ)
+    → relocate address at (stub_code load_word).relocations (stub_code load_word).bytes
+      ≡ code_bytes (near_words (distance (at + 20) (address (Marker LocalsEnd))) load_word)
+unfolding code_bytes little_endian overwrite
+stub_filled_in address load_word at =
+    let place : at + 16 + 4 ≡ at + 20 = omega only in
+    λ i. code_bytes (near_words (distance (place i) (address (Marker LocalsEnd))) load_word)
+
+pub has_stub : {image : Image} {linked : Linked} {base load_word slot destination : ℕ} (ram : ℕ → ℕ)
+    → HasCode image linked
+    → IsLoaded linked base (stub_code load_word)
+    → load_word < 2 ^ 32
+    → decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
+    → slot < 256
+    → HasAddress image (linked.address (Marker LocalsEnd) + slot) destination
+    → HasImage image ram
+    → IsStub image ram base destination
+unfolding code_bytes little_endian
+has_stub {image} {linked} {base} {load_word} {slot} {destination} ram code loaded is_word means
+      is_small imported holds =
+    let table = linked.address (Marker LocalsEnd) in
+    let gap = distance (base + 20) table in
+    let words = near_words gap load_word in
+    let reaches =
+      (loaded.reaches 0 (record { offset = 16; field = NearWord; target = Marker LocalsEnd })
+          (omega only tt)).1
+        refl in
+    let direct : loaded.detours (base + 16) ≡ none = no_detour linked _ NearWord _ _ refl reaches in
+    let same : relocate linked.address base
+          [
+            record {
+              offset = 16;
+              field = through (loaded.detours (base + 16)) NearWord;
+              target = Marker LocalsEnd;
+            },
+          ]
+          (stub_code load_word).bytes
+        ≡ code_bytes words =
+      ap
+        (λ (detour : Option ℕ).
+          relocate linked.address base
+            [ record { offset = 16; field = through detour NearWord; target = Marker LocalsEnd } ]
+            (stub_code load_word).bytes)
+        direct
+      ∙ stub_filled_in linked.address load_word base in
+    let text : HasText linked.text base (code_bytes words) =
+      subst (HasText linked.text base) same loaded.has_text in
+    let there : HasWords image base words =
+      has_words image linked words base code text
+        (near_fits gap load_word (fits_a_word (base + 20) table) is_word) in
+    let gap_there = Entering.word_of there 4 (omega only tt) in
+    let is_low : base + 28 < 2 ^ 47 = text.in_user_space in
+    let close =
+      subst (λ (detour : Option ℕ). Reaches linked detour NearWord (base + 16) table) direct reaches
+        (omega only loaded.is_inside.1) in
+    record {
+      stub_is_aligned = loaded.is_aligned;
+      stub_is_low = is_low;
+      table = table;
+      is_close = (omega only close, omega only close);
+      load_word = load_word;
+      slot = slot;
+      load_means = means;
+      slot_is_small = is_small;
+      has_words = there;
+      has_distance = read_word ram gap_there holds;
+      slot_is_low = imported.is_low;
+      slot_is_fixed = imported.is_seen;
+      distance_is_fixed = λ i few. ap is_some (gap_there.byte i few);
+      holds = imported.is_held ram holds;
+      destination_is_low =
+          subst (λ word. word < 2 ^ 64) (imported.is_held ram holds) (load-lt 8 (table + slot) ram);
+    }
+
+-- ## `_call_c`
+
+abbrev pub call_words : (to_panic : ℕ) → List ℕ
+call_words to_panic = out_words ++ back_words to_panic
+
+abbrev pub call_code : Code
+call_code = record {
+  bytes = code_bytes (call_words 0x14000000);
+  relocations = [ record { offset = 124; field = Branch26; target = Runtime Panic } ];
+}
+
+-- Where word 31 goes doesn't matter here, as no call gets to it.
+abbrev jump_word : (address : Symbol → ℕ) (at : ℕ) → ℕ
+jump_word address at =
+    let far = long_distance (at + 124) (address (Runtime Panic)) in
+    bit_or (bit_and (word_at 124 call_code.bytes) 0xFC000000)
+      (bit_and (far / 4 % 2 ^ 26) (2 ^ 32 - 1 - 0xFC000000))
+
+pub only_low : (word : ℕ) → little_endian 4 word ≡ little_endian 4 (word % 2 ^ 32)
+unfolding little_endian
+only_low word =
+    let first : word % 256 ≡ word % 2 ^ 32 % 256 = omega only in
+    let second : word / 256 % 256 ≡ word % 2 ^ 32 / 256 % 256 = omega only in
+    let third : word / 256 / 256 % 256 ≡ word % 2 ^ 32 / 256 / 256 % 256 = omega only in
+    let fourth : word / 256 / 256 / 256 % 256 ≡ word % 2 ^ 32 / 256 / 256 / 256 % 256 =
+      omega only in
+    λ i. [ first i, second i, third i, fourth i ]
+
+abbrev after_jump : List ℕ → List ℕ
+after_jump (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ rest) = rest
+after_jump _ = []
+
+call_filled_in : (address : Symbol → ℕ) (at : ℕ)
+    → relocate address at call_code.relocations call_code.bytes
+      ≡ code_bytes (call_words (jump_word address at % 2 ^ 32))
+unfolding code_bytes overwrite set_bits little_endian
+call_filled_in address at = λ i.
+    code_bytes out_words
+    ++ (code_bytes [ 0xF9400289, 0xF900029F, 0xB4000089, 0xCB1D0129, 0xB4000049 ]
+        ++ (only_low (jump_word address at) i ++ code_bytes (after_jump (back_words 0))))
+
+pub all_but :
+    (first : List ℕ) {rest : List ℕ} → AreWords rest → fits first ≡ true → AreWords (first ++ rest)
+all_but first others are = both_fit first _ (all_fit first are) others
+
+call_fits : (to_panic : ℕ) → to_panic < 2 ^ 32 → AreWords (call_words to_panic)
+call_fits to_panic is_word =
+    all_but out_words
+      (all_but [ 0xF9400289, 0xF900029F, 0xB4000089, 0xCB1D0129, 0xB4000049 ]
+        (and_word is_word (all_fit _ refl)) refl)
+      refl
+
+pub record HasCall (image : Image) (base : ℕ) : Type 0 where
+  pub to_panic : ℕ
+  pub is_aligned : base % 4 ≡ 0
+  pub is_low : base < 2 ^ 47
+  pub has_out : (k : ℕ) → k < 26 → HasWord image (base + 4 * k) (get_or out_words k 0)
+  pub has_back :
+      (k : ℕ) → k < 19 → HasWord image (base + 4 * (k + 26)) (get_or (back_words to_panic) k 0)
+
+pub has_call : {image : Image} {linked : Linked} {base : ℕ}
+    → HasCode image linked
+    → IsLoaded linked base call_code
+    → HasCall image base
+unfolding code_bytes little_endian
+has_call {image} {linked} {base} code loaded =
+    let panic = linked.address (Runtime Panic) in
+    let reaches =
+      (loaded.reaches 0 (record { offset = 124; field = Branch26; target = Runtime Panic })
+          (omega only tt)).1
+        refl in
+    let direct : loaded.detours (base + 124) ≡ none = no_detour linked _ Branch26 _ _ refl reaches in
+    let to_panic = jump_word linked.address base % 2 ^ 32 in
+    let words = call_words to_panic in
+    let same : relocate linked.address base
+          [
+            record {
+              offset = 124;
+              field = through (loaded.detours (base + 124)) Branch26;
+              target = Runtime Panic;
+            },
+          ]
+          call_code.bytes
+        ≡ code_bytes words =
+      ap
+        (λ (detour : Option ℕ).
+          relocate linked.address base
+            [ record { offset = 124; field = through detour Branch26; target = Runtime Panic } ]
+            call_code.bytes)
+        direct
+      ∙ call_filled_in linked.address base in
+    let text : HasText linked.text base (code_bytes words) =
+      subst (HasText linked.text base) same loaded.has_text in
+    let there : HasWords image base words =
+      has_words image linked words base code text (call_fits to_panic (omega only)) in
+    record {
+      to_panic = to_panic;
+      is_aligned = loaded.is_aligned;
+      is_low = omega only text.in_user_space;
+      has_out = λ k few.
+          subst (HasWord image (base + 4 * k)) (get_or-front out_words (back_words to_panic) k few)
+            (Entering.word_of there k (omega only few));
+      has_back = λ k few.
+          let order : k + 26 ≡ 26 + k = omega in
+          subst (HasWord image (base + 4 * (k + 26)))
+            (ap (λ n. get_or words n 0) order ∙ get_or-back out_words (back_words to_panic) k)
+            (Entering.word_of there (k + 26) (omega only few));
+    }

@@ -13,9 +13,11 @@ DECODING, THEORY = "decoding/lemmas/Decoding.antt", "theory/lemmas/"
 TO_THEORY = ["assembler contracts", "arm64_decoding contracts", "arm64_processor contracts", "arm64_theory contracts"]
 TO_PROGRAMS = ["arm64_theorems contracts", "codegen contracts"]
 TO_THEOREMS = ["arm64_theorems contracts"]
+TO_LOADING = ["arm64_loading contracts"]
 ASSEMBLER = ["assembler contracts", "assembler theorem"]
 TABLES = ["tables contracts", "tables theorem"]
 RUNTIME = ["runtime contracts", "runtime theorem"]
+LINK = ["link contracts", "link theorem"]
 ADAPTERS = ["adapters contracts", "adapters theorem"]
 
 # (name, the lemma or function that has to refuse it, the steps, what to change)
@@ -79,6 +81,104 @@ pub is_linked :
          """(subst (Every UsesNone) (sym these.0) use_none) refl
               (closes limits (map code_of sides.crates.now) empty) } in"""),
     ]),
+    # What `HasCodeOf` says of the program as it was linked. The statement takes any proof of three facts, so each of them has to be there.
+    ("the pointers of the image needn't fit", "mapped_with", TO_LOADING, [
+        ("loading/specs/Mapping.antt",
+         "All (λ it. All (PointerFits (size_of it.contents)) (pointers_of it.contents)) (definitions_of objects)",
+         "All (λ it. All (λ pointer. pointer.offset ≡ pointer.offset) (pointers_of it.contents)) (definitions_of objects)"),
+        ("loading/specs/Mapping.antt",
+         "from std.List use List\n",
+         "from std.List use List\nfrom std.Path use ◌≡◌\n"),
+        ("loading/specs/Mapping.antt",
+         "pointers_fit = all_fit;",
+         "pointers_fit = λ k default inside i pointer is_pointer. omega only (all_fit k default inside i pointer is_pointer);")]),
+    ("the branches needn't reach what they name", "mapped_with", TO_LOADING, [
+        ("loading/specs/Mapping.antt",
+         """        TargetsLand (address_in image) image.top (address_in image (symbol_of it))
+          (relocations_of it.contents))""",
+         "        All (λ r. r.offset ≡ r.offset) (relocations_of it.contents))"),
+        ("loading/specs/Mapping.antt",
+         "from std.List use List\n",
+         "from std.List use List\nfrom std.Path use ◌≡◌\n"),
+        ("loading/lemmas/Mapping.antt",
+         "  pub all_land : AllLand image\n",
+         """  pub all_land : AllLand image
+  all_land _ _ _ _ _ _ = refl
+
+  they_land :
+      All
+        (λ it.
+          TargetsLand (address_in image) image.top (address_in image (symbol_of it))
+            (relocations_of it.contents))
+        (definitions_of objects)
+"""),
+        ("loading/lemmas/Mapping.antt",
+         "  all_land k default inside j other listed _ =",
+         "  they_land k default inside j other listed _ ="),
+        ("loading/lemmas/Mapping.antt",
+         "from RattleLanguage.Bytes use in_range\n",
+         "from Rattle.runtime_theory.specs.Landing use TargetsLand\nfrom RattleLanguage.Bytes use in_range\nfrom RattleLemmas.Quantifiers use All\n")]),
+    ("the statement doesn't promise that the tables are linked", "says_of_something", TO_THEOREMS, [
+        ("theorems/specs/Runs.antt",
+         "→ IsSound image ram\n        × (",
+         "→ (PointersFit objects × AllLand image)\n        × ("),
+        ("theorems/lemmas/Loading.antt",
+         "      (is_sound source choices holds fits can region image ram started,\n        λ sound.",
+         "      ((all_fit can image, all_land can image),\n        λ sound.")]),
+    ("the statement speaks of facts that needn't be there", "says_of_something", TO_THEOREMS, [
+        ("theorems/specs/Runs.antt",
+         "→ IsSound image ram\n        × (",
+         "→ (ram ≡ ram)\n        × ("),
+        ("theorems/lemmas/Loading.antt",
+         "      (is_sound source choices holds fits can region image ram started,\n        λ sound.",
+         "      (refl,\n        λ sound.")]),
+    ("an item may have any recipe, so growth isn't fixed", "same_updates", TO_THEOREMS, [
+        ("theorems/specs/Runs.antt", "≡ recipes item", "≡ is_linked.recipe_of item"),
+        ("theorems/lemmas/Loading.antt", "are_recipes = recipes_are_chosen source choices there space is_there fits holds refl;", "are_recipes = λ _. refl;"),
+        ("theorems/lemmas/Loading.antt", "use recipes_are_chosen, tables_are_linked", "use tables_are_linked")]),
+    ("another recipe for an item without one in the file", "same_recipe", TO_THEOREMS, [
+        ("theorems/specs/Runs.antt", "use Choices, FitsBackend, HoldsCode\n", """use Choices, FitsBackend, HoldsCode
+from Rattle.object.specs.Object use Definition
+from Rattle.table_linking.specs.Objects use Choices as TableChoices, HoldsTables
+from RattleDenotation.Program use Program
+from RattleTables.Recipe use of_code
+from std.Bool use Bool, false, true
+from std.Option use none
+"""),
+        ("theorems/specs/Runs.antt", """
+mod _ (source""", """
+mod _ {program : Program} (choices : TableChoices) {definitions : List Definition}
+    (holds : HoldsTables program choices definitions) where
+  abbrev pub other_if : (item : Item) (test : Bool) → (test ≡ true → choices.has_recipe item ≡ true) → Recipe
+  other_if item true exists = (holds.recipe item (exists refl)).recipe
+  other_if _ false _ = record { argument_count = 0; word_count = 1; contents = of_code 0 none none }
+
+  abbrev pub other_for : Item → Recipe
+  other_for item = other_if item (choices.has_recipe item) λ exists. exists
+
+mod _ (source"""),
+        ("theorems/specs/Runs.antt", "from std.Path use ◌≡◌", "from std.Path use refl, ◌≡◌"),
+        ("theorems/specs/Runs.antt", "from Rattle.table_linking.specs.Chosen use recipe_for\n", ""),
+        ("theorems/specs/Runs.antt", "(recipe_for choices.tables holds.tables)", "(other_for choices.tables holds.tables)"),
+        ("theorems/lemmas/Loading.antt", "use AllImplement, IsSound, WheneverLoaded", "use AllImplement, IsSound, WheneverLoaded, other_if"),
+        ("theorems/lemmas/Loading.antt", "from std.Path use refl", """from Rattle.object.specs.Object use Definition
+from Rattle.table_linking.specs.Chosen use recipe_if
+from Rattle.table_linking.specs.Objects use Choices as TableChoices, HoldsTables
+from RattleDenotation.Program use Program
+from RattleTables.Table use Item
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- The recipes that were written are the same. The one for an item without any isn't.
+pub same_recipe : {program : Program} (choices : TableChoices) {definitions : List Definition}
+    (holds : HoldsTables program choices definitions)
+    (item : Item) (test : Bool) (exists : test ≡ true → choices.has_recipe item ≡ true)
+    → recipe_if choices holds item test exists ≡ other_if choices holds item test exists
+same_recipe _ _ _ true _ = refl
+same_recipe _ _ _ false _ = refl"""),
+        ("theorems/lemmas/Loading.antt", "are_recipes = recipes_are_chosen source choices there space is_there fits holds refl;",
+         """are_recipes = λ item. recipes_are_chosen source choices there space is_there fits holds refl item
+              ∙ same_recipe choices.tables holds.tables item (choices.tables.has_recipe item) (λ exists. exists);""")]),
     ("a processor whose registers hold more than a word", "other_are_words", TO_THEOREMS, [
         ("theorems/lemmas/Linking.antt",
          """
@@ -213,25 +313,355 @@ carries_in : (registers"""),
          "decode (0x38400000 + size_code width",
          "decode (0x38800000 + size_code width"),
     ]),
-    ("a barrier for stores after a CASAL that fails", "is_barrier_if_not", TO_THEORY, [
+    # These four too do the same to one thread. `IsFollowed` asks for DMB ISHLD as the word after a CASAL.
+    ("the barrier only where the CASAL fails", "exchanges", TO_THEORY, [
         (ENCODING,
-         "0x54000040, 0xD50339BF",
-         "0x54000040, 0xD5033ABF"),
+         """(number r), 0xD50339BF,
+      three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), three_registers 0xEB000000 31 0 17, 0x54000040, 0xD50339BF ]"),
         (LENGTHS,
-         "0x54000040, 0xD50339BF",
-         "0x54000040, 0xD5033ABF"),
+         """(number r), 0xD50339BF,
+        three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), three_registers 0xEB000000 31 0 17, 0x54000040, 0xD50339BF ]"),
         (THEORY + "Atomic.antt",
-         "pc [ 0x54000040, 0xD50339BF ]",
-         "pc [ 0x54000040, 0xD5033ABF ]"),
+         "(number r), 0xD50339BF, three_registers 0xEB000000 31 0 17 ]",
+         "(number r), three_registers 0xEB000000 31 0 17, 0x54000040, 0xD50339BF ]"),
         (THEORY + "Atomic.antt",
-         "31 0 17, 0x54000040, 0xD50339BF ]",
-         "31 0 17, 0x54000040, 0xD5033ABF ]"),
+         """(number r), 0xD50339BF,
+        three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), three_registers 0xEB000000 31 0 17, 0x54000040, 0xD50339BF ]"),
         (THEORY + "Atomic.antt",
-         "        0x54000040, 0xD50339BF ]) in",
-         "        0x54000040, 0xD5033ABF ]) in"),
+         "4 * length (address_words a) + 16 =",
+         "4 * length (address_words a) + 20 ="),
+        (THEORY + "Atomic.antt",
+         "(to ≡ pc + 12)",
+         "(to ≡ pc + 16)"),
+        (THEORY + "Atomic.antt",
+         "(Steps.then first (Steps.then barrier (Steps.then compare _)))",
+         "(Steps.then first (Steps.then compare over))"),
+        (THEORY + "Atomic.antt",
+         "(word_at after_it barrier)",
+         "(word_at after_it compare)"),
+        (THEORY + "Atomic.antt",
+         """              (quiet_barrier (omega only sizes) (Steps.then barrier (Steps.then compare ends)) taken
+                λ _ held.
+                let here = with_pc (wrap (moved.pc + 4)) moved in
+                quiet {next = with_flags (reg here 0) (invert (reg here 17)) 1
+                    (with_pc (wrap (here.pc + 4))
+                      (with_reg 31 (wrap (total (reg here 0) (invert (reg here 17)) 1)) here))}
+                (word_at held.is_at compare) (omega only (held.is_at, sizes)) (is_subs 31 0 17 (omega only)) (refl, refl)
+                (λ _. refl)
+                (settles (shown_with (Small.execute i to word found).bytes
+                  (at_end (omega only sizes)
+                    (has_flags _ _ _ _ (exchanged (eqb word (s.register Rax % 256 ^ Small.byte_count w)))
+                      (λ condition is_known.
+                        rw (small_again result_is facts.1, result_is, expected)
+                          (equal_only next word (s.register Rax % 256 ^ Small.byte_count w) condition facts.1
+                            (expected_fits w (s.register Rax) (register-lt Rax old)) is_known))
+                      (moves_on 31 (wrap (total (reg here 0) (invert (reg here 17)) 1))
+                        (scratch_isn't_ours (omega only)) (omega only sizes) held))))))))""",
+         """              (quiet {next = with_flags (reg moved 0) (invert (reg moved 17)) 1
+                    (with_pc (wrap (moved.pc + 4))
+                      (with_reg 31 (wrap (total (reg moved 0) (invert (reg moved 17)) 1)) moved))}
+                (word_at taken.is_at compare) (omega only (taken.is_at, sizes)) (is_subs 31 0 17 (omega only)) (refl, refl)
+                (λ _. refl)
+                (over_barrier (omega only sizes) over
+                  (has_flags _ _ _ _ (exchanged (eqb word (s.register Rax % 256 ^ Small.byte_count w)))
+                    (λ condition is_known.
+                      rw (small_again result_is facts.1, result_is, expected)
+                        (equal_only next word (s.register Rax % 256 ^ Small.byte_count w) condition facts.1
+                          (expected_fits w (s.register Rax) (register-lt Rax old)) is_known))
+                    (moves_on 31 (wrap (total (reg moved 0) (invert (reg moved 17)) 1))
+                      (scratch_isn't_ours (omega only)) (omega only sizes) taken))
+                  λ last there. settles (shown_with (Small.execute i to word found).bytes
+                    (at_end (omega only sizes) there))))))"""),
+        (THEORY + "Atomic.antt",
+         """  -- Puts a constant in X16.
+""",
+         """  is_over : decode 0x54000040 ≡ some (branch_if 0 2)
+  unfolding decode
+  is_over = refl
+
+  over_barrier : {Then : Registers → Type 0} {s : Core} {now : Registers} {pc : ℕ}
+      → (pc % 4 ≡ 0) × (pc + 8 < 2 ^ 47)
+      → HasWords image pc [ 0x54000040, 0xD50339BF ]
+      → Stands no_hole s pc (record { registers = now; bytes = s.bytes })
+      → ((last : Registers)
+          → Stands no_hole s (pc + 8) (record { registers = last; bytes = s.bytes })
+          → Quietly arm64_chip image Then last)
+      → Quietly arm64_chip image Then now
+  over_barrier {Then} {s} {now} {pc} sizes (Steps.then first (Steps.then second _)) old rest =
+      by_flags (holds 0 now) refl
+    where
+      goes_to : ℕ → Registers
+      goes_to address = with_pc address now
+
+      stays : {to address : ℕ}
+          → address ≡ to
+          → Stands no_hole s to (record { registers = goes_to address; bytes = s.bytes })
+      stays there = record {
+        is_at = there;
+        register = old.register;
+        xmm = old.xmm;
+        wide = old.wide;
+        flags = old.flags;
+        bytes = refl;
+      }
+
+      by_flags : (equal : Bool) → holds 0 now ≡ equal → Quietly arm64_chip image Then now
+      by_flags true is_so =
+          quiet {next = goes_to (wrap (now.pc + 8))} (word_at old.is_at first) (omega only (old.is_at, sizes))
+            is_over (refl, refl) (λ _. rw is_so refl)
+            (rest _ (stays (omega only (old.is_at, sizes))))
+      by_flags false is_so =
+          let here : wrap (now.pc + 4) ≡ pc + 4 = omega only (old.is_at, sizes) in
+          quiet {next = goes_to (wrap (now.pc + 4))} (word_at old.is_at first) (omega only (old.is_at, sizes))
+            is_over (refl, refl) (λ _. rw is_so refl)
+            (quiet {next = goes_to (wrap (wrap (now.pc + 4) + 4))} (word_at here second) (omega only (here, sizes))
+              is_load_barrier (refl, refl) (λ _. refl)
+              (rest _ (stays (omega only (here, sizes)))))
+
+  -- Puts a constant in X16.
+"""),
+        (THEORY + "Atomic.antt",
+         "use Instr, casal,",
+         "use Instr, branch_if, casal,"),
+        (THEORY + "Follows.antt",
+         """and_word (omega only) (and_word (omega only) no_words))))
+are_words (SpreadWide""",
+         """and_word (omega only) (and_word (omega only) (and_word (omega only) no_words)))))
+are_words (SpreadWide"""),
+    ]),
+    ("no barrier after a CASAL", "exchanges", TO_THEORY, [
+        (ENCODING,
+         """(number r), 0xD50339BF,
+      three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), three_registers 0xEB000000 31 0 17 ]"),
+        (LENGTHS,
+         """(number r), 0xD50339BF,
+        three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), three_registers 0xEB000000 31 0 17 ]"),
+        (THEORY + "Atomic.antt",
+         "(number r), 0xD50339BF, three_registers 0xEB000000 31 0 17 ]",
+         "(number r), three_registers 0xEB000000 31 0 17 ]"),
+        (THEORY + "Atomic.antt",
+         """(number r), 0xD50339BF,
+        three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), three_registers 0xEB000000 31 0 17 ]"),
+        (THEORY + "Atomic.antt",
+         "4 * length (address_words a) + 16 =",
+         "4 * length (address_words a) + 12 ="),
+        (THEORY + "Atomic.antt",
+         "(to ≡ pc + 12)",
+         "(to ≡ pc + 8)"),
+        (THEORY + "Atomic.antt",
+         "(Steps.then first (Steps.then barrier (Steps.then compare _)))",
+         "(Steps.then first (Steps.then compare _))"),
+        (THEORY + "Atomic.antt",
+         "(word_at after_it barrier)",
+         "(word_at after_it compare)"),
+        (THEORY + "Atomic.antt",
+         """              (quiet_barrier (omega only sizes) (Steps.then barrier (Steps.then compare ends)) taken
+                λ _ held.
+                let here = with_pc (wrap (moved.pc + 4)) moved in
+                quiet {next = with_flags (reg here 0) (invert (reg here 17)) 1
+                    (with_pc (wrap (here.pc + 4))
+                      (with_reg 31 (wrap (total (reg here 0) (invert (reg here 17)) 1)) here))}
+                (word_at held.is_at compare) (omega only (held.is_at, sizes)) (is_subs 31 0 17 (omega only)) (refl, refl)
+                (λ _. refl)
+                (settles (shown_with (Small.execute i to word found).bytes
+                  (at_end (omega only sizes)
+                    (has_flags _ _ _ _ (exchanged (eqb word (s.register Rax % 256 ^ Small.byte_count w)))
+                      (λ condition is_known.
+                        rw (small_again result_is facts.1, result_is, expected)
+                          (equal_only next word (s.register Rax % 256 ^ Small.byte_count w) condition facts.1
+                            (expected_fits w (s.register Rax) (register-lt Rax old)) is_known))
+                      (moves_on 31 (wrap (total (reg here 0) (invert (reg here 17)) 1))
+                        (scratch_isn't_ours (omega only)) (omega only sizes) held))))))))""",
+         """              (quiet {next = with_flags (reg moved 0) (invert (reg moved 17)) 1
+                    (with_pc (wrap (moved.pc + 4))
+                      (with_reg 31 (wrap (total (reg moved 0) (invert (reg moved 17)) 1)) moved))}
+                (word_at taken.is_at compare) (omega only (taken.is_at, sizes)) (is_subs 31 0 17 (omega only)) (refl, refl)
+                (λ _. refl)
+                (settles (shown_with (Small.execute i to word found).bytes (at_end (omega only sizes)
+                  (has_flags _ _ _ _ (exchanged (eqb word (s.register Rax % 256 ^ Small.byte_count w)))
+                    (λ condition is_known.
+                      rw (small_again result_is facts.1, result_is, expected)
+                        (equal_only next word (s.register Rax % 256 ^ Small.byte_count w) condition facts.1
+                          (expected_fits w (s.register Rax) (register-lt Rax old)) is_known))
+                    (moves_on 31 (wrap (total (reg moved 0) (invert (reg moved 17)) 1))
+                      (scratch_isn't_ours (omega only)) (omega only sizes) taken))))))))"""),
+        (THEORY + "Follows.antt",
+         """and_word (omega only) (and_word (omega only) no_words))))
+are_words (SpreadWide""",
+         """and_word (omega only) no_words)))
+are_words (SpreadWide"""),
+    ]),
+    ("a NOP for the barrier", "exchanges", TO_THEORY, [
+        (ENCODING,
+         """(number r), 0xD50339BF,
+      three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), 0xD503201F, three_registers 0xEB000000 31 0 17 ]"),
+        (LENGTHS,
+         """(number r), 0xD50339BF,
+        three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), 0xD503201F, three_registers 0xEB000000 31 0 17 ]"),
+        (THEORY + "Atomic.antt",
+         "(number r), 0xD50339BF, three_registers 0xEB000000 31 0 17 ]",
+         "(number r), 0xD503201F, three_registers 0xEB000000 31 0 17 ]"),
+        (THEORY + "Atomic.antt",
+         """(number r), 0xD50339BF,
+        three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), 0xD503201F, three_registers 0xEB000000 31 0 17 ]"),
+        (THEORY + "Atomic.antt",
+         "(0xD50339BF ∷ rest)",
+         "(0xD503201F ∷ rest)"),
+        (THEORY + "Atomic.antt",
+         "(omega only (old.is_at, sizes)) is_load_barrier (refl, refl)",
+         "(omega only (old.is_at, sizes)) is_nop.0 (refl, refl)"),
+        (THEORY + "Atomic.antt",
+         "is_load_barrier, is_movk",
+         "is_load_barrier, is_nop, is_movk"),
+    ]),
+    ("the barrier after the comparison", "exchanges", TO_THEORY, [
+        (ENCODING,
+         """(number r), 0xD50339BF,
+      three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), three_registers 0xEB000000 31 0 17, 0xD50339BF ]"),
+        (LENGTHS,
+         """(number r), 0xD50339BF,
+        three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), three_registers 0xEB000000 31 0 17, 0xD50339BF ]"),
+        (THEORY + "Atomic.antt",
+         "(number r), 0xD50339BF, three_registers 0xEB000000 31 0 17 ]",
+         "(number r), three_registers 0xEB000000 31 0 17, 0xD50339BF ]"),
+        (THEORY + "Atomic.antt",
+         """(number r), 0xD50339BF,
+        three_registers 0xEB000000 31 0 17 ]""",
+         "(number r), three_registers 0xEB000000 31 0 17, 0xD50339BF ]"),
+        (THEORY + "Atomic.antt",
+         "(Steps.then first (Steps.then barrier (Steps.then compare _)))",
+         "(Steps.then first (Steps.then compare after))"),
+        (THEORY + "Atomic.antt",
+         "(word_at after_it barrier)",
+         "(word_at after_it compare)"),
+        (THEORY + "Atomic.antt",
+         """              (quiet_barrier (omega only sizes) (Steps.then barrier (Steps.then compare ends)) taken
+                λ _ held.
+                let here = with_pc (wrap (moved.pc + 4)) moved in
+                quiet {next = with_flags (reg here 0) (invert (reg here 17)) 1
+                    (with_pc (wrap (here.pc + 4))
+                      (with_reg 31 (wrap (total (reg here 0) (invert (reg here 17)) 1)) here))}
+                (word_at held.is_at compare) (omega only (held.is_at, sizes)) (is_subs 31 0 17 (omega only)) (refl, refl)
+                (λ _. refl)
+                (settles (shown_with (Small.execute i to word found).bytes
+                  (at_end (omega only sizes)
+                    (has_flags _ _ _ _ (exchanged (eqb word (s.register Rax % 256 ^ Small.byte_count w)))
+                      (λ condition is_known.
+                        rw (small_again result_is facts.1, result_is, expected)
+                          (equal_only next word (s.register Rax % 256 ^ Small.byte_count w) condition facts.1
+                            (expected_fits w (s.register Rax) (register-lt Rax old)) is_known))
+                      (moves_on 31 (wrap (total (reg here 0) (invert (reg here 17)) 1))
+                        (scratch_isn't_ours (omega only)) (omega only sizes) held))))))))""",
+         """              (quiet {next = with_flags (reg moved 0) (invert (reg moved 17)) 1
+                    (with_pc (wrap (moved.pc + 4))
+                      (with_reg 31 (wrap (total (reg moved 0) (invert (reg moved 17)) 1)) moved))}
+                (word_at taken.is_at compare) (omega only (taken.is_at, sizes)) (is_subs 31 0 17 (omega only)) (refl, refl)
+                (λ _. refl)
+                (quiet_barrier (omega only sizes) after
+                  (has_flags _ _ _ _ (exchanged (eqb word (s.register Rax % 256 ^ Small.byte_count w)))
+                    (λ condition is_known.
+                      rw (small_again result_is facts.1, result_is, expected)
+                        (equal_only next word (s.register Rax % 256 ^ Small.byte_count w) condition facts.1
+                          (expected_fits w (s.register Rax) (register-lt Rax old)) is_known))
+                    (moves_on 31 (wrap (total (reg moved 0) (invert (reg moved 17)) 1))
+                      (scratch_isn't_ours (omega only)) (omega only sizes) taken))
+                  λ _ there. settles (shown_with (Small.execute i to word found).bytes
+                    (at_end (omega only sizes) there))))))"""),
+    ]),
+    # To one thread each does the same. `Orders` says which instructions an atomic access may be made by.
+    ("LDUR for LDAR", "does_ordered", TO_THEORY, [
+        (ENCODING,
+         "words_of (LoadAcquire r w a) = ordered_words 0x08DFFC00",
+         "words_of (LoadAcquire r w a) = ordered_words 0x38400000"),
+        (LENGTHS,
+         "place_word 0x08DFFC00",
+         "place_word 0x38400000"),
         (DECODING,
-         "(decode 0xD50339BF ≡ some (richer barrier))",
-         "(decode 0xD5033ABF ≡ some (richer barrier))"),
+         "decode (place_word 0x08DFFC00 w (number r)) ≡ some (richer (load_acquire (log_of w) (number r) 16))",
+         "decode (place_word 0x38400000 w (number r)) ≡ some (ldr (size_for w) unscaled (number r) 16 0)"),
+        (THEORY + "Follows.antt",
+         "(opcode ≤ 0x08DFFC00)",
+         "(opcode ≤ 0x38400000)"),
+        (THEORY + "Follows.antt",
+         "ordered_accesses 0x08DFFC00 w",
+         "ordered_accesses 0x38400000 w"),
+        (THEORY + "Ordered.antt",
+         "ordered_code (LoadAcquire r w _) = place_word 0x08DFFC00",
+         "ordered_code (LoadAcquire r w _) = place_word 0x38400000"),
+        (THEORY + "Ordered.antt",
+         """use Arm64.RicherRuns
+""",
+         """use Arm64.Execute
+from Arm64.Decode use unscaled
+use Arm64.RicherRuns
+use Rattle.arm64_processor.specs.Lemmas.Operands
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use size_for
+from Rattle.arm64_theory.specs.Lemmas.Memory use same_count
+"""),
+        (THEORY + "Ordered.antt",
+         """(is_load_acquire w r) refl
+      (may_access rights tt (rw (same_bytes w, address) allowed))""",
+         """(is_load_acquire w r) refl
+      (may_access rights tt (rw (same_count w, Operands.there now.registers address) allowed))"""),
+        (THEORY + "Ordered.antt",
+         "loaded : RicherRuns.load_bytes (2 ^ log_of w) (now.registers.x 16 % 2 ^ 64) now.bytes ≡ value",
+         "loaded : Execute.load (Execute.byte_count (size_for w)) (Execute.access_address unscaled 16 0 now.registers) now.bytes ≡ value"),
+        (THEORY + "Ordered.antt",
+         """        rw (same_bytes w, address) (
+          same_load""",
+         """        rw (same_count w, Operands.there now.registers address) (
+          Operands.same_load"""),
+    ]),
+    ("STUR for STLR", "does_ordered", TO_THEORY, [
+        (ENCODING,
+         "words_of (StoreRelease w a r) = ordered_words 0x089FFC00",
+         "words_of (StoreRelease w a r) = ordered_words 0x38000000"),
+        (LENGTHS,
+         "place_word 0x089FFC00",
+         "place_word 0x38000000"),
+        (DECODING,
+         "decode (place_word 0x089FFC00 w (number r)) ≡ some (richer (store_release (log_of w) (number r) 16))",
+         "decode (place_word 0x38000000 w (number r)) ≡ some (str (size_for w) unscaled (number r) 16 0)"),
+        (THEORY + "Follows.antt",
+         "(opcode ≤ 0x08DFFC00)",
+         "(opcode ≤ 0x38000000)"),
+        (THEORY + "Follows.antt",
+         "ordered_accesses 0x089FFC00 w",
+         "ordered_accesses 0x38000000 w"),
+        (THEORY + "Ordered.antt",
+         "ordered_code (StoreRelease w _ r) = place_word 0x089FFC00",
+         "ordered_code (StoreRelease w _ r) = place_word 0x38000000"),
+        (THEORY + "Ordered.antt",
+         """use Arm64.RicherRuns
+""",
+         """use Arm64.Execute
+from Arm64.Decode use unscaled
+use Arm64.RicherRuns
+use Rattle.arm64_processor.specs.Lemmas.Operands
+from Rattle.arm64_decoding.specs.Lemmas.Decoding use size_for
+from Rattle.arm64_theory.specs.Lemmas.Memory use same_count
+"""),
+        (THEORY + "Ordered.antt",
+         """(is_store_release w r) refl
+      (may_access rights tt (rw (same_bytes w, address) allowed))""",
+         """(is_store_release w r) refl
+      (may_access rights tt (rw (same_count w, Operands.there now.registers address) allowed))"""),
+        (THEORY + "Ordered.antt",
+         """rw (same_bytes w, address, reads_register r (is_no_hole r) stands, stands.bytes)
+              (same_store""",
+         """rw (same_count w, Operands.there now.registers address, reads_register r (is_no_hole r) stands, stands.bytes)
+              (Operands.same_store"""),
     ]),
     ("a routine with a number that is no Word", "macos_arm64-code_of-loop-index-preserved", RUNTIME, [
         ("../runtime/src/macos_arm64.rt",
@@ -242,11 +672,20 @@ carries_in : (registers"""),
 """,
          """from Rattle.runtime_words.specs.Words use AreWords, is_udf, no_words, one_more
 """),
+        ("../runtime/proofs/Answers/Darwin.antt", "let bits = known.bits.result in", "let bits : ℕ = 1 in"),
         ("../runtime/proofs/Answers/Darwin.antt",
-         """(
-      one_more are_words known.bits.ensures.is_word))""",
-         """(
-      one_more {w = 1} are_words (is_udf (omega only))))"""),
+         """    let found = known.word.ensures.value (omega only (known.loop-index-test.is, known.count-2.ensures.value.0)) in
+    let one_more_word =
+      take_more (take words.count words.words) known.loop-index.index bits (found ∙ ap some (sym known.bits.ensures.value)) in
+""", ""),
+        ("../runtime/proofs/Answers/Darwin.antt",
+         "(one_more are_words known.bits.ensures.is_word)",
+         "(one_more {w = 1} are_words (is_udf (omega only)))"),
+        ("../runtime/proofs/Answers/Darwin.antt",
+         """      ∙ sym (one_more_byte (take known.loop-index.index (take words.count words.words)) bits)
+      ∙ sym (ap bytes_of one_more_word)
+""", """      ∙ grind_qf only are_bytes
+"""),
     ]),
     ("a stub with a number that is no Word", "pushed-ending_in_jump-returns", ADAPTERS, [
         ("../abi/ffi/adapters/src/pushed.rt",
@@ -409,170 +848,28 @@ pub arrives_at : {image"""),
   ]
 ]"""),
     ]),
+    ("the linker takes a branch that is too far", "reach-check_batch_in-returns-then-not-lands_in", LINK, [
+        ("../link/src/reach.rt",
+         """        if !lands_in(definition, layout) {
+            return Err(Error::TooFar(definition.declaration().name().clone()));""",
+         """        if !lands_in(definition, layout) {
+            return Ok(());""")]),
+    ("the linker asks whether a branch reaches across half the image", "reach-lands_in-returns-then-all_reach", LINK, [
+        ("../link/proofs/Answers/Reach.antt",
+         """        rw (← known.sizes.ensures.value, ← known.padded_total-size.ensures.value,
+            ← known.contents.ensures.value, ← known.relocations-relocations.ensures.value,
+            ← known.all_reach.ensures.value)
+          known.if-all_reach.is))""",
+         """        grind_qf only
+          (known.sizes.ensures.value, known.padded_total-size.ensures.value,
+           known.contents.ensures.value, known.relocations-relocations.ensures.value,
+           known.all_reach.ensures.value, known.if-all_reach.is)))"""),
+        ("../link/src/reach.rt", "if all_reach(relocations, size) {", "if all_reach(relocations, size / 2) {")]),
 ]
 
-# With one thread these give the same as the right words, and `Follows` is about one thread. It says nothing of order between
-# threads, so it takes them. A proof about threads has to refuse them, and until then nobody may say that they are refused.
+# Those that do the same to one thread, and that no theorem refuses. There are none now.
 # (name, the steps, what to change)
-ORDER_ONLY = [
-    ("no barrier after a CASAL that fails", TO_THEORY, [
-        (ENCODING,
-         ", 0x54000040, 0xD50339BF ]",
-         " ]"),
-        (LENGTHS,
-         ", 0x54000040, 0xD50339BF ]",
-         " ]"),
-        (THEORY + "Atomic.antt",
-         """31 0 17, 0x54000040, 0xD50339BF ]
-""",
-         """31 0 17 ]
-"""),
-        (THEORY + "Atomic.antt",
-         """three_registers 0xEB000000 31 0 17,
-        0x54000040, 0xD50339BF ]) in""",
-         "three_registers 0xEB000000 31 0 17 ]) in"),
-        (THEORY + "Atomic.antt",
-         "(to ≡ pc + 16)",
-         "(to ≡ pc + 8)"),
-        (THEORY + "Atomic.antt",
-         "4 * length (address_words a) + 20 =",
-         "4 * length (address_words a) + 12 ="),
-        (THEORY + "Atomic.antt",
-         "(Steps.then second barrier)) old address",
-         "(Steps.then second _)) old address"),
-        (THEORY + "Atomic.antt",
-         """                (quiet_barrier (omega only sizes) barrier
-                  (has_flags""",
-         """                (settles (shown_with (Small.execute i to word found).bytes (at_end (omega only sizes)
-                  (has_flags"""),
-        (THEORY + "Atomic.antt",
-         """(omega only sizes) taken))
-                  λ last there. settles (shown_with (Small.execute i to word found).bytes
-                    (at_end (omega only sizes) there))))))""",
-         "(omega only sizes) taken))))))))"),
-        (THEORY + "Follows.antt",
-         """        and_word (omega only) (and_word (omega only) (and_word (omega only) no_words)))))
-are_words (SpreadWide""",
-         """        and_word (omega only) no_words)))
-are_words (SpreadWide"""),
-    ]),
-    ("a barrier after a CASAL that stores", TO_THEORY, [
-        (ENCODING,
-         "0x54000040, 0xD50339BF",
-         "0x54000041, 0xD50339BF"),
-        (LENGTHS,
-         "0x54000040, 0xD50339BF",
-         "0x54000041, 0xD50339BF"),
-        (THEORY + "Atomic.antt",
-         "pc [ 0x54000040, 0xD50339BF ]",
-         "pc [ 0x54000041, 0xD50339BF ]"),
-        (THEORY + "Atomic.antt",
-         "31 0 17, 0x54000040, 0xD50339BF ]",
-         "31 0 17, 0x54000041, 0xD50339BF ]"),
-        (THEORY + "Atomic.antt",
-         "        0x54000040, 0xD50339BF ]) in",
-         "        0x54000041, 0xD50339BF ]) in"),
-        (DECODING,
-         "(decode 0x54000040 ≡ some (branch_if 0 2))",
-         "(decode 0x54000041 ≡ some (branch_if 1 2))"),
-        (THEORY + "Atomic.antt",
-         "by_flags (holds 0 now) refl",
-         "by_flags (holds 1 now) refl"),
-        (THEORY + "Atomic.antt",
-         "→ holds 0 now ≡ equal →",
-         "→ holds 1 now ≡ equal →"),
-    ]),
-    ("LDUR for LDAR", TO_THEORY, [
-        (ENCODING,
-         "ordered_words 0x08DFFC00",
-         "ordered_words 0x38400000"),
-        (LENGTHS,
-         "place_word 0x08DFFC00",
-         "place_word 0x38400000"),
-        (THEORY + "Ordered.antt",
-         "place_word 0x08DFFC00",
-         "place_word 0x38400000"),
-        (THEORY + "Follows.antt",
-         "ordered_accesses 0x08DFFC00",
-         "ordered_accesses 0x38400000"),
-        (THEORY + "Follows.antt",
-         "(opcode ≤ 0x08DFFC00)",
-         "(opcode ≤ 0x38400000)"),
-        (THEORY + "Memory.antt",
-         "  loads_there : (i",
-         "  pub loads_there : (i"),
-        (THEORY + "Ordered.antt",
-         "use is_load_acquire, is_store_release, log_of",
-         "use is_load_there, is_store_release, log_of, number-lt"),
-        (THEORY + "Ordered.antt",
-         "use DoesAtOnce, at_once, finished, fitting",
-         "use DoesAtOnce, at_once, finished, loads_there"),
-        (THEORY + "Ordered.antt",
-         "Operands use run_address",
-         "Operands use run_address, there"),
-        (THEORY + "Ordered.antt",
-         """    at_once {i = LoadAcquire r w a} {to = to} {s = s} (word_at stands.is_at word) (omega only (stands.is_at, sizes))
-      (is_load_acquire w r) refl
-      (rw (same_bytes w, address) allowed)
-      (finished (LoadAcquire r w a) to s _ tt refl
-        (sets {now = now} r value _ sizes.0 sizes.2 (ap (◌% 2 ^ 64) loaded ∙ fitting w (effective a s) s.bytes) stands))
-  where
-    value : ℕ
-    value = Small.load (Small.byte_count w) (effective a s) s.bytes
-
-    loaded : RicherRuns.load_bytes (2 ^ log_of w) (now.registers.x 16 % 2 ^ 64) now.bytes ≡ value
-    loaded =
-        rw (same_bytes w, address) (
-          same_load (Small.byte_count w) (effective a s) now.bytes
-          ∙ ap (Small.load (Small.byte_count w) (effective a s)) stands.bytes)
-""",
-         """    loads_there (LoadAcquire r w a) r w a 16 0 _ (is_load_there (number r) (omega only (number-lt r)) w) refl tt (refl, refl)
-      (record { word = word; sizes = sizes; is_general = omega; address = there now.registers address; allowed = allowed; stands = stands })
-"""),
-    ]),
-    ("STUR for STLR", TO_THEORY, [
-        (ENCODING,
-         "ordered_words 0x089FFC00",
-         "ordered_words 0x38000000"),
-        (LENGTHS,
-         "place_word 0x089FFC00",
-         "place_word 0x38000000"),
-        (THEORY + "Ordered.antt",
-         "place_word 0x089FFC00",
-         "place_word 0x38000000"),
-        (THEORY + "Follows.antt",
-         "ordered_accesses 0x089FFC00",
-         "ordered_accesses 0x38000000"),
-        (THEORY + "Follows.antt",
-         "(opcode ≤ 0x08DFFC00)",
-         "(opcode ≤ 0x38000000)"),
-        (THEORY + "Ordered.antt",
-         "is_no_hole, no_hole, on, reads_register",
-         "is_no_hole, no_hole, no_stack, on, reads_register"),
-        (THEORY + "Ordered.antt",
-         "is_store_release, log_of",
-         "is_store_there, log_of, number-lt"),
-        (THEORY + "Ordered.antt",
-         "use DoesAtOnce, at_once, finished, fitting",
-         "use DoesAtOnce, at_once, finished, fitting, same_count"),
-        (THEORY + "Ordered.antt",
-         """Operands use run_address
-""",
-         """Operands use run_address, there
-use Rattle.arm64_processor.specs.Lemmas.Operands as Plain
-"""),
-        (THEORY + "Ordered.antt",
-         """(is_store_release w r) refl
-      (rw (same_bytes w, address) allowed)""",
-         """(is_store_there (number r) (omega only (number-lt r)) w) (no_stack 16 omega)
-      (rw (same_count w, there now.registers address) allowed)"""),
-        (THEORY + "Ordered.antt",
-         """            rw (same_bytes w, address, reads_register r (is_no_hole r) stands, stands.bytes)
-              (same_store """,
-         """            rw (same_count w, there now.registers address, reads_register r (is_no_hole r) stands, stands.bytes)
-              (Plain.same_store """),
-    ]),
-]
+ORDER_ONLY = []
 
 # The same as one that is refused, but right.
 CONTROLS = [
@@ -611,4 +908,14 @@ mod _ (source"""),
   ]
 ]"""),
     ]),
+    ("control, the same proof with the linker's right question", LINK, [
+        ("../link/proofs/Answers/Reach.antt",
+         """        rw (← known.sizes.ensures.value, ← known.padded_total-size.ensures.value,
+            ← known.contents.ensures.value, ← known.relocations-relocations.ensures.value,
+            ← known.all_reach.ensures.value)
+          known.if-all_reach.is))""",
+         """        grind_qf only
+          (known.sizes.ensures.value, known.padded_total-size.ensures.value,
+           known.contents.ensures.value, known.relocations-relocations.ensures.value,
+           known.all_reach.ensures.value, known.if-all_reach.is)))""")]),
 ]

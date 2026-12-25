@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Two threads' atomics on the same bytes but of different sizes.
+--
+-- MIR counts them as a race if one of them writes and the later hasn't seen the earlier, so a safe source has almost none. This says what is
+-- left.
+
+from Prim.Native.Nat use ℕ
+from RattleBehavior.Behavior use next_operation
+from RattleDenotation.Operations use AtomicOp, atomic, atomic_load, compare_exchange, on_world, update_if
+from RattleInstances.Behavior use Source, StartsIn
+from RattleInstances.Machine use Steps
+from RattleLanguage.Bytes use overlap, range
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Ordering, acquire_release, seq_cst
+from RattleLanguage.Value use BlockId, Pointer
+from RattleMachine.Machine use State, running
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World, may_write, reads
+from RattleMemory.Memory use ThreadId, block_id
+from native.List use get_elem?
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub is_seq_cst : Ordering → Bool
+is_seq_cst seq_cst = true
+is_seq_cst acquire_release = false
+
+-- It writes whatever it finds. A compare-exchange may fail.
+abbrev pub always_writes : AtomicOp → Bool
+always_writes atomic_load = false
+always_writes (compare_exchange _ _) = false
+always_writes (update_if _ _) = false
+always_writes _ = true
+
+abbrev pub updates_in_order : Ordering → AtomicOp → Bool
+updates_in_order order o = is_seq_cst order && (reads o && may_write o)
+
+-- What MIR lets two such atomics be:
+-- - both are `SeqCst` updates, so that the later has seen the earlier; or
+-- - neither is sure to write, so one is a compare-exchange, and the other is a load or a compare-exchange too.
+abbrev pub IsExcepted : Ordering → AtomicOp → Ordering → AtomicOp → Type 0
+IsExcepted order o other_order other_o =
+    (updates_in_order order o && updates_in_order other_order other_o ≡ true)
+    ⊎ ((always_writes o ≡ false) × (always_writes other_o ≡ false) × (may_write o || may_write other_o ≡ true))
+
+-- The source can get to where two threads are both about to do so.
+pub record MayMix (source : Source) : Type 0 where
+  pub first : State
+  pub starts : StartsIn source first
+  pub threads : List Thread
+  pub world : World
+  pub steps : Steps source.program first (running threads world)
+  pub one : ThreadId
+  pub two : ThreadId
+  pub differs : ¬ (one ≡ two)
+  pub order : Ordering
+  pub other_order : Ordering
+  pub o : AtomicOp
+  pub other_o : AtomicOp
+  pub pointer : Pointer
+  pub other_pointer : Pointer
+  pub size : ℕ
+  pub other_size : ℕ
+  pub is_next : bind (get_elem? threads one) next_operation ≡ some (on_world (atomic order o pointer size))
+  pub is_other : bind (get_elem? threads two) next_operation ≡ some (on_world (atomic other_order other_o other_pointer other_size))
+  pub block : BlockId
+  pub on_block : block_id pointer ≡ some block
+  pub other_on_block : block_id other_pointer ≡ some block
+  pub meets : overlap (range pointer.address size) (range other_pointer.address other_size) ≡ true
+  pub differ : ¬ (range pointer.address size ≡ range other_pointer.address other_size)
+  pub is_excepted : IsExcepted order o other_order other_o

@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Accesses that are joined: by the program's order, and by an atomic load that reads an atomic store.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Code, Done, State, atomic_at, atomic_before, from_before, not_new, reads_at, reads_before, stays_done, step
+from Rattle.arm64_order.specs.Lemmas.Traced use IsTraced
+from native.Decide use ℕ_discrete
+from std.Bool use true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (code : Code) (first : (address : ℕ) → ℕ) where
+  mod _ (s : State) where
+    -- The atomic access at `v i` read what the atomic access at `u j` wrote.
+    pub record Syncs (u j v i : ℕ) : Type 0 where
+      pub is_done : Done code first s v i
+      pub address : ℕ
+      pub reads : reads_at code first s v i address ≡ true
+      pub is_from : s.from v i address ≡ some (u, j)
+      pub writer_atomic : atomic_at code first s u j ≡ true
+      pub reader_atomic : atomic_at code first s v i ≡ true
+
+    pub data Reaches (u j : ℕ) : (v i : ℕ) → Type 0 where
+      hop : {d v i : ℕ} → j ≤ d → Syncs u d v i → Reaches u j v i
+      more : {v i d w m : ℕ} → Reaches u j v i → i ≤ d → Syncs v d w m → Reaches u j w m
+
+    abbrev pub Comes : (u j v i : ℕ) → Type 0
+    Comes u j v i = ((u ≡ v) × (j ≤ i)) ⊎ ((e : ℕ) × Reaches u j v e × (e ≤ i))
+
+    pub earlier : (u j k v i : ℕ) → j ≤ k → Reaches u k v i → Reaches u j v i
+    earlier u j k _ _ low (hop after syncs) = hop (omega only (low, after)) syncs
+    earlier u j k _ _ low (more reaches after syncs) = more (earlier u j k _ _ low reaches) after syncs
+
+    pub joined : (u j v i : ℕ) → Reaches u j v i → (k : ℕ) → i ≤ k → (w m : ℕ) → Reaches v k w m → Reaches u j w m
+    joined u j v i one k low _ _ (hop after syncs) = more one (omega only (low, after)) syncs
+    joined u j v i one k low _ _ (more reaches after syncs) = more (joined u j v i one k low _ _ reaches) after syncs
+
+    pub comes_twice : (u j v i w m : ℕ) → Comes u j v i → Comes v i w m → Comes u j w m
+    comes_twice u j v i w m (inl (same, low)) (inl (too, high)) = inl (same ∙ too, omega only (low, high))
+    comes_twice u j v i w m (inl (same, low)) (inr (e, reaches, high)) =
+        inr (e, subst (λ it. Reaches it j w e) (sym same) (earlier v j i w e low reaches), high)
+    comes_twice u j v i w m (inr (e, reaches, high)) (inl (same, low)) =
+        inr (e, subst (λ it. Reaches u j it e) same reaches, omega only (high, low))
+    comes_twice u j v i w m (inr (e, reaches, high)) (inr (d, then, low)) =
+        inr (d, joined u j v e reaches i high w d then, low)
+
+    mod _ (traced : IsTraced code first s) where
+      syncs_later : (u d v i : ℕ) → Syncs u d v i → Done code first s u d × (s.time u d < s.time v i)
+      syncs_later u d v i it =
+          let from = traced.has_source v i it.address (u, d) it.is_done it.reads it.is_from in (from.0, from.1)
+
+      no_later : (u j d : ℕ) → Done code first s u d → j ≤ d → s.time u j ≤ s.time u d
+      no_later u j d done low = elim (ℕ_discrete j d) [
+        | yes same ↦ omega only (ap (s.time u) same)
+        | no other ↦ omega only (traced.in_order u j d done (omega only (low, other)))
+      ]
+
+      pub reaches_later : (u j v i : ℕ) → Reaches u j v i → s.time u j < s.time v i
+      reaches_later u j _ _ (hop {d = d} {v = v} {i = i} low syncs) =
+          let it = syncs_later u d v i syncs in omega only (no_later u j d it.0 low, it.1)
+      reaches_later u j _ _ (more {v = v} {i = i} {d = d} {w = w} {m = m} reaches low syncs) =
+          let it = syncs_later v d w m syncs in
+          omega only (reaches_later u j v i reaches, no_later v i d it.0 low, it.1)
+
+      pub comes_later : (u j v i : ℕ) → Done code first s v i → Comes u j v i → s.time u j ≤ s.time v i
+      comes_later u j v i done (inl (same, low)) =
+          subst (λ it. s.time it j ≤ s.time v i) (sym same) (no_later v j i done low)
+      comes_later u j v i done (inr (e, reaches, low)) =
+          omega only (reaches_later u j v e reaches, no_later v e i done low)
+
+  -- A step takes none of this away.
+  mod _ (thread : ℕ) (s : State) (traced : IsTraced code first s) where
+    syncs_still : (u d v i : ℕ) → Syncs s u d v i → Syncs (step code first thread s) u d v i
+    syncs_still u d v i it =
+        let writer = (syncs_later s traced u d v i it).0 in
+        record {
+          is_done = stays_done code first thread s v i it.is_done;
+          address = it.address;
+          reads = reads_before code first thread s v i it.address (omega only it.is_done) ∙ it.reads;
+          is_from =
+              ap (λ a. a it.address) (from_before code first thread s v i (not_new code first thread s v i it.is_done))
+                ∙ it.is_from;
+          writer_atomic = atomic_before code first thread s u d (omega only writer) ∙ it.writer_atomic;
+          reader_atomic = atomic_before code first thread s v i (omega only it.is_done) ∙ it.reader_atomic;
+        }
+
+    pub reaches_still : (u j v i : ℕ) → Reaches s u j v i → Reaches (step code first thread s) u j v i
+    reaches_still u j _ _ (hop {d = d} {v = v} {i = i} low syncs) = hop low (syncs_still u d v i syncs)
+    reaches_still u j _ _ (more {v = v} {i = i} {d = d} {w = w} {m = m} reaches low syncs) =
+        more (reaches_still u j v i reaches) low (syncs_still v d w m syncs)
+
+    pub comes_still : (u j v i : ℕ) → Comes s u j v i → Comes (step code first thread s) u j v i
+    comes_still u j v i (inl it) = inl it
+    comes_still u j v i (inr (e, reaches, low)) = inr (e, reaches_still u j v e reaches, low)

@@ -1,0 +1,143 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- No object defines the two symbols of a process's inputs or refers to one, so they may have any address. An
+-- image has them where the system put the strings and the lists.
+--
+-- `with_strings_at` of `runtime_theory` does this for a program that Linux loaded.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_loading.specs.Image use Image, IsNearBranch
+from Rattle.link.specs.Link use IsComplete, definitions_of
+from Rattle.link.specs.Placement use FitsEachCopy, IsInRange
+from Rattle.object.specs.Contents use align_of, relocations_of, size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use
+    LocalsEnd, Marker, PointersEnd, PointersStart, relocation-Relocation as Relocation,
+    symbol-Symbol as Symbol
+from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Strings use
+    entries_stay, initial_stays, is_either, item_is_linked, item_stays, moved, symbol_stays,
+    targets_are_linked, together_stay
+from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use IsIn, holds_of_one, index_is_in
+from Rattle.runtime_theory.specs.Lemmas.Memory.Mapped use HoldsAll, HoldsItem
+from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use Spans
+from native.List use get_or, length
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ {objects : List Object} (can_link : IsComplete objects) where
+  mod _ {ram : (address : ℕ) → ℕ} (program : HoldsAll objects ram) (to_strings to_lists : ℕ)
+      where
+    abbrev old : Symbol → ℕ
+    old = program.offset
+
+    abbrev new : Symbol → ℕ
+    new = moved can_link old to_strings to_lists
+
+    pub still_holds :
+        {it : Definition} → IsIn (definitions_of objects) it → HoldsItem new ram program.base it
+    still_holds {it} is_item =
+        let had = holds_of_one (HoldsItem old ram program.base) program.has_items is_item in
+        let starts =
+          symbol_stays can_link old to_strings to_lists (symbol_of it)
+            (item_is_linked can_link is_item) in
+        let bytes = initial_stays can_link old to_strings to_lists is_item in
+        record {
+          has_bytes = coe 1 0 (i. Spans ram (program.base + starts i) (bytes i)) had.has_bytes;
+          has_size = (λ i. length (bytes i)) ∙ had.has_size;
+          is_aligned = (λ i. starts i % align_of it.contents) ∙ had.is_aligned;
+          starts_a_slot = rw starts had.starts_a_slot;
+          base_is_aligned = had.base_is_aligned;
+          fits_each_copy =
+              subst⁻¹ (λ start. FitsEachCopy old start it.contents) starts had.fits_each_copy;
+          is_in_range =
+              subst⁻¹ (λ start. IsInRange old start (start + size_of it.contents) it.contents)
+                starts had.is_in_range;
+          reaches = had.reaches;
+        }
+
+    abbrev pub with_inputs_at : HoldsAll objects ram
+    with_inputs_at =
+        let bounds = program.has_bounds in
+        let stays_at = item_stays can_link old to_strings to_lists in
+        record {
+          base = program.base;
+          offset = new;
+          has_bounds = record {
+            is_aligned = bounds.is_aligned;
+            has_locals = bounds.has_locals;
+            has_first_local = bounds.has_first_local;
+            first = bounds.first;
+            last = λ symbol is_linked.
+                omega only (symbol_stays can_link old to_strings to_lists symbol is_linked,
+                    bounds.last symbol is_linked);
+            is_above_null = bounds.is_above_null;
+            in_user_space = bounds.in_user_space;
+          };
+          has_items = λ k d inside. still_holds (index_is_in (definitions_of objects) k d inside);
+          are_disjoint = λ i j d before inside.
+              omega only (program.are_disjoint i j d before inside,
+                stays_at i d (omega only (before, inside)), stays_at j d inside);
+          has_labels = λ k d inside is_label is_empty is_next.
+              stays_at k d (omega only inside)
+              ∙ program.has_labels k d inside is_label is_empty is_next
+              ∙ sym (stays_at (k + 1) d inside);
+          has_text = together_stay can_link old to_strings to_lists program.has_text;
+          has_cache = together_stay can_link old to_strings to_lists program.has_cache;
+          cache_is_zeros = program.cache_is_zeros;
+          locals_are_zeros = program.locals_are_zeros;
+          has_pointers =
+              subst⁻¹
+                (λ (all : List ℕ).
+                  Spans ram (program.base + old (Marker PointersStart)) all
+                  × (old (Marker PointersEnd) ≡ old (Marker PointersStart) + length all))
+                (entries_stay can_link old to_strings to_lists) program.has_pointers;
+        }
+
+    -- No code refers to either of the two, so each reference goes from and to the same places.
+    pub refers_as_before :
+        (k : ℕ) (default : Definition) → k < length (definitions_of objects)
+        → (j : ℕ) (other : Relocation Symbol)
+        → let it = get_or (definitions_of objects) k default in
+          let r = get_or (relocations_of it.contents) j other in
+          j < length (relocations_of it.contents)
+          → (new (symbol_of it) ≡ old (symbol_of it)) × (new r.target ≡ old r.target)
+    refers_as_before k default inside j other listed =
+        let is_item = index_is_in (definitions_of objects) k default inside in
+        (item_stays can_link old to_strings to_lists k default inside,
+          symbol_stays can_link old to_strings to_lists _
+            ((targets_are_linked can_link is_item).0 j other listed).1)
+
+  -- `strings` and `lists` are addresses, and `top` is above both and the image.
+  abbrev pub image_with : (image : Image objects) (strings lists top : ℕ)
+      → (strings ≤ top)
+        × (lists ≤ top)
+        × (image.program.base + image.program.offset (Marker LocalsEnd) ≤ top)
+        × (top + 4096 ≤ 2 ^ 47)
+      → Image objects
+  image_with image strings lists top fits =
+      let base = image.program.base in
+      let moved_program = with_inputs_at image.program (strings - base) (lists - base) in
+      let both_stay = refers_as_before image.program (strings - base) (lists - base) in
+      record {
+        ram = image.ram;
+        are_bytes = image.are_bytes;
+        program = moved_program;
+        top = top;
+        top_is_above = (fits.2, fits.3);
+        places_system = λ symbol is. elim (is_either symbol is) [
+          | inl same ↦ omega only (ap moved_program.offset same, fits)
+          | inr same ↦ omega only (ap moved_program.offset same, fits)
+        ];
+        has_room_above = image.has_room_above;
+        are_near = λ k default inside j other listed from to.
+            let it = get_or (definitions_of objects) k default in
+            let r = get_or (relocations_of it.contents) j other in
+            let old = image.program.offset in
+            let (start, target) = both_stay k default inside j other listed in
+            subst⁻¹ (λ place. IsNearBranch r.field (place + r.offset) (moved_program.offset r.target))
+              start
+              (subst⁻¹ (IsNearBranch r.field (old (symbol_of it) + r.offset)) target
+                (image.are_near k default inside j other listed (omega only (start, from))
+                  (omega only (target, to))));
+      }

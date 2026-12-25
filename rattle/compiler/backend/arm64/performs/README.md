@@ -124,8 +124,8 @@ see [Checking it](#checking-it). A count of x86 forms isn't ARM64 code that ran 
   for anything (`lemmas/Coded.antt`).
 - Atomic loads and stores of 8 to 64 bits, `LDAR` and `STLR`, and atomic swaps and additions of 32 and 64 bits, `SWPAL` and
   `LDADDAL`. X16 takes the address first. An addition leaves no flag. And `pause`, as `YIELD`.
-- Compare-exchange of 32 and 64 bits, in six words after the address: `CASAL` with the expected number in X17, `CMP`, `B.EQ`, and
-  where the exchange isn't made `DMB ISHLD` and a move to X0. X86-64 leaves RAX whole where it is made, so X0 isn't `CASAL`'s own.
+- Compare-exchange of 32 and 64 bits, in six words after the address: `CASAL` with the expected number in X17, `DMB ISHLD`, `CMP`, `B.EQ`, and
+  where the exchange isn't made a move to X0. X86-64 leaves RAX whole where it is made, so X0 isn't `CASAL`'s own.
 - `push` and `pop` of a register, through X16, so that X4 may be the register.
 - `ud2`, as `UDF #0`. `exec` gives it no result, so any word would do for that. `is_no_instruction` proves that the
   processor's model has no step from this one.
@@ -178,10 +178,9 @@ The processor may read a byte only where it has the right to read. So a byte tha
 - **Memory order.** These theorems are about one thread. The processor's model runs one and doesn't say in which order other
   threads see accesses. So what is
   proved of an atomic instruction is that it makes the one indivisible access that `exec` makes, with the same result. That
-  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier also order memory as x86-64 does is argued by hand.
-  **So the theorems don't catch a compare-exchange without its barrier.** With a `NOP` in its place in the code, the
-  specification and the lemma, everything is accepted. That variant is in `prove.py` as `UNORDERED`, and has to be accepted until the order
-  is proved. We expect the same of a plain load in the place of `LDAR`, and haven't tried it here.
+  `LDAR`, `STLR`, `SWPAL`, `LDADDAL`, and `CASAL` with its barrier are ordered too is said in [`Ordered.antt`](lemmas/Ordered.antt), by the
+  rules in [`../order`](../order): the words give one acquire, release or swap. That the barrier is the word after each `CASAL` is asked by the
+  processor's model, so an exchange without it is refused. So is a plain load in the place of `LDAR`, or a plain store in the place of `STLR`.
   These five are all that `sync_words` has, and any other atomic form refuses its function. A new one needs a place in the
   memory model first. The order between threads needs a proof of its own, which is M7.4 and isn't done.
   A wrapper of a shared generic function reads the slot that says whether its table is filled with `LDAR` too. `to_mid`'s
@@ -194,8 +193,8 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 364 wrong variants refused and three others
-accepted: two controls, and the exchange without its barrier, which is wrong but which these theorems don't catch. The newer ones haven't all run on GitHub. The 239 that there were first were refused on 24 December 2026, at `184664777` and
+This proves everything that these theorems need, with no axiom, and has to see 367 wrong variants refused and two
+controls accepted. An exchange without its barrier was accepted until the processor's model asked for it, and is refused now. The newer ones haven't all run on GitHub. The 239 that there were first were refused on 24 December 2026, at `184664777` and
 `3d5c580ae`, and on GitHub at `5f1f21c37`. **But only 151 of the
 refusals show that the variant is wrong**: 63 at the changed function's postcondition, 70 at a claim about what the
 instruction does or needs, and 18 at which instruction the word is. The other 88 change a specification or a lemma, and were

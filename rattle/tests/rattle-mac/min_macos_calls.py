@@ -29,8 +29,8 @@ EXPLAINED = {
     "fdatasync": "a call that Apple's headers leave out",
 }
 
-# `_exit`, `sigaction`, `read` and `write` do the work, and the other two read `errno`. lemmas/SayingWhole.antt has the list.
-PROVED = {"_exit", "sigaction", "read", "write", "__error", "OSAtomicAdd32"}
+# `_exit`, `sigaction`, `read`, `write` and `pread` do the work, and the other two read `errno`. lemmas/SayingWhole.antt has the list.
+PROVED = {"_exit", "sigaction", "read", "write", "__error", "OSAtomicAdd32", "pread"}
 # Those for threads and pages (LIBRARY in compiler/backend/runtime/src/macos_arm64/pushed.rt). The last two are declared for
 # every version. XNU's published sources have both from macOS 11 to 14, where `mach_vm_map` calls the first itself.
 PROVED |= {"munmap", "mmap", "mprotect", "__ulock_wait2", "__ulock_wake", "sched_yield", "pthread_create", "pthread_self",

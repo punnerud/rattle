@@ -1,0 +1,108 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That no two threads' instructions race, said of the process alone.
+--
+-- `IsSound` says that no thread races with the kernel. Here it is said of two threads. Two atomics on the same bytes don't race, and they are
+-- of one size, unless the source has two of different sizes: see `MayMix`.
+
+from Prim.Native.Nat use ℕ
+from RattleFunction.Processor use Access, Processor, Rights, atomic, reads, updates, writes
+from RattleInstances.Behavior use IsSafe, Source
+from RattleLanguage.Bytes use Range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use IsPlain, Log, lets_read, lets_write, seen_by
+from RattleThreads.Machine use Host, Label, MayBeAlone, Process, ProcessStep, executing
+from RattleThreads.Mixing use MayMix
+from RattleThreads.Runs use ProcessSteps, is_update
+from RattleThreads.Start use IsStartWith, Layouts
+from RattleThreads.Theorem use IsLinked
+from std.Bool use false, true, ◌||◌
+from std.List use List
+from std.Option use Option, none
+from std.Path use ◌≡◌
+
+abbrev pub place_of : Access → Range
+place_of (reads part) = part
+place_of (writes part) = part
+place_of (updates part) = part
+
+mod _ {processor : Processor} (host : Host processor) (now : Process processor) where
+  -- Rights that explain an instruction under way. Whatever it does next keeps to them, as `acts` and `retires` ask it of all such rights.
+  pub record UnderWay (id : ThreadId) (start : processor.Registers) (log : Log) : Type 0 where
+    pub rights : Rights
+    pub bytes : ℕ → ℕ
+    pub is_alone : MayBeAlone host (now.stable id) start log rights bytes
+
+  pub record HasNoRace (source : Source) : Type 0 where
+    pub reach : (id : ThreadId) (start : processor.Registers) (log : Log)
+        → now.tasks id ≡ executing start log
+        → UnderWay id start log
+    -- What one may write plainly, no other may read or write.
+    pub writes_alone : (one two : ThreadId)
+        → ¬ (one ≡ two)
+        → (start other_start : processor.Registers) (log other_log : Log)
+          (first : now.tasks one ≡ executing start log)
+          (second : now.tasks two ≡ executing other_start other_log)
+        → IsPlain (reach one start log first).rights
+        → (address : ℕ) → lets_write (reach one start log first).rights address ≡ true
+        → (lets_read (reach two other_start other_log second).rights address ≡ false)
+          × (lets_write (reach two other_start other_log second).rights address ≡ false)
+    -- What one may read plainly, another may write only with an update, never with an atomic store. Then the byte stays as it is: see
+    -- `KeepsReads`.
+    pub reads_alone : (one two : ThreadId)
+        → ¬ (one ≡ two)
+        → (start other_start : processor.Registers) (log other_log : Log)
+          (first : now.tasks one ≡ executing start log)
+          (second : now.tasks two ≡ executing other_start other_log)
+        → IsPlain (reach one start log first).rights
+        → (address : ℕ) → lets_read (reach one start log first).rights address ≡ true
+        → lets_write (reach two other_start other_log second).rights address ≡ true
+        → is_update (reach two other_start other_log second).rights ≡ true
+    -- Atomics that share a byte, which one of them may write, are on the same bytes. The runtime's always are.
+    pub atomics_match : ¬ MayMix source
+        → (one two : ThreadId)
+        → ¬ (one ≡ two)
+        → (start other_start : processor.Registers) (log other_log : Log)
+          (first : now.tasks one ≡ executing start log)
+          (second : now.tasks two ≡ executing other_start other_log)
+        → (part other : Access)
+        → (reach one start log first).rights ≡ atomic part
+        → (reach two other_start other_log second).rights ≡ atomic other
+        → (address : ℕ) → lets_write (atomic part) address ≡ true
+        → lets_read (atomic other) address || lets_write (atomic other) address ≡ true
+        → place_of part ≡ place_of other
+
+  -- No other thread's bytes change by this thread's step, as far as they may be read plainly.
+  abbrev pub KeepsReads : {source : Source} → HasNoRace source → (mover : ThreadId) (after : Process processor) → Type 0
+  KeepsReads races mover after =
+      (id : ThreadId)
+      → ¬ (id ≡ mover)
+      → (start : processor.Registers) (log : Log) (is_at : now.tasks id ≡ executing start log)
+      → IsPlain (races.reach id start log is_at).rights
+      → (address : ℕ) → lets_read (races.reach id start log is_at).rights address ≡ true
+      → seen_by after.memory id address ≡ seen_by now.memory id address
+
+-- The kernel's steps for a thread count as the thread's, and so do its stores that land. Nothing is said of a step that ends the process.
+pub record NeverRaces {processor : Processor} (host : Host processor) (first : Process processor)
+    (source : Source) : Type 0 where
+  pub has_no_race : (labels : List Label) (now : Process processor)
+      → ProcessSteps host first labels now
+      → now.ended ≡ none
+      → HasNoRace host now source
+  pub keeps_reads : (labels : List Label) (now : Process processor)
+      → ProcessSteps host first labels now
+      → now.ended ≡ none
+      → (mover : ThreadId) (label : Label) (after : Process processor)
+      → ProcessStep host now mover label after
+      → after.ended ≡ none
+      → (races : HasNoRace host now source) × KeepsReads host now races mover after
+
+-- It asks what `ThreadsAreCorrectWith` asks, `IsSafe source` among it.
+abbrev pub ThreadsNeverRace : Type 1
+ThreadsNeverRace =
+    (processor : Processor) (host : Host processor) (source : Source)
+    (layouts : Layouts host source) (given : Option Range) (first : Process processor)
+    → ((place : layouts.Place) → IsLinked (layouts.build place))
+    → IsStartWith host layouts given first
+    → IsSafe source
+    → NeverRaces host first source

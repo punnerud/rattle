@@ -33,24 +33,31 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `build` | The compiler, AnTT, `antt-core` and the three sources that the build computes | the seed |
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py` | `build` |
 | `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
-| `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls | `arm64-ground` |
+| `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
+| `x86-original` | The original's own checks that are no steps of a proof: `reference/check.sh`, `lemmas_test`, `trusted_test` and the AnTT libraries that no logic step reads | `build` |
+| `antt-tests` | AnTT's own `cargo test`, on which everything here rests, but for the tests marked `#[ignore]` | |
 | `x86-all` 1 to 12 | The theorems of the compiler's other crates, only if this part is named | `x86-ground` |
+| `x86-tests` 1 to 8 | The theorems of the compiler's own tests, only if this part is named. **It hasn't been run yet** | `x86-ground` |
 | `o3-ground`, `o3-theorems`, `o3-wrong` 1 to 10, `o3-recheck` | What `performs/prove.py OUT --wrong` does, and `recheck.py --of performs`, only if the part `o3` is named | `build`, then `o3-ground` |
 | `quick-ground`, `quick-theorems` 1 to 4, `quick-wrong` 1 to 10, `quick-recheck` | What `quick/prove.py OUT --wrong` does, and `recheck.py --of quick`, only if the part `quick` is named | `build`, then `quick-ground` |
 | `recheck` | `recheck.py --wrong`: both kernels read all terms again | `arm64-ground`, `arm64-theorems` |
-| `hardware` | The model against a Mac's processor. It checks no proof, and Linux can't do it | |
+| `hardware` | The model against a Mac's processor, and the memory that AnTT gets from macOS: its numbers for `mmap` and its own tests of them. It checks no proof, and Linux can't do it | |
 | `verdict` | Fails unless every step has its result | all |
 
-With `all`, at most 14 jobs run at once, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.
+With `all`, at most 16 jobs run at once, and one of them on macOS. Only one run goes at a time, and the weekly one beside it.
 
 The jobs call `prove.py`'s own functions. So an edit to its crates, theorems or wrong variants comes along, and `plan`
 fails if `prove.py` gets a step that no job runs.
 
-`check.sh` also proves the library for both targets, with `targets.py --prove`. **No job here does that yet.** `plan` only sees that
+`check.sh` also proves the library for both targets, with `targets.py --prove`. Here the part `library` does that for aarch64-macos. `plan` only sees that
 `targets.tsv` names every crate with a theorem that depends on the target.
+
+**The jobs `x86-original` and `antt-tests` haven't been run on Linux yet.** `own_checks.py` runs both, and `original.tsv` says what is left out.
+`lemmas_test` sees that no spec names a module of `lemmas/`, which a reader of the specs may skip. It finds crates by their build files, so
+`lemmas.py` gives it one tree for x86-64 and one for ARM64, and fails if it would pass over a crate.
 
 ## The part `o3`
 
@@ -70,6 +77,18 @@ the theorems of the crates that have code and that a file of ours reaches, and e
 variant that breaks `flat`'s code goes through its whole theorem, so those are spread over the 10 jobs. The split is a guess. `quick` has a
 ground of its own, as its logic has one layer more. **It hasn't been run yet.** The tests compare the commands with the script's, with a
 stand-in for the compiler, and not their order: a job proves theorems after all contracts, and the script crate by crate.
+
+## The parts of a round, and the part `shared`
+
+We prove macOS only. A round is `all o3 quick shared library`. The parts `x86`, `x86-all` and `x86-tests` are a run of their own,
+`x86 x86-all x86-tests`, which holds up no round. Its verdict says that it is no full check.
+
+`shared` has the theorem of each crate that the Mac compiler is built from, that no script of ARM64 checks, and that has no change
+of ours below it. `ci_proofs.py shared` lists them from the build files and prove.py's lists. Its jobs are `x86-shared-*`, as they
+run the original's files with the target x86_64-linux, like every step of the ARM64 parts. The crates that UNCHECKED.md names
+are in no part.
+
+`library` proves the theorems of the standard library for aarch64-macos: [below](#the-librarys-proofs-for-macos).
 
 ## The part `x86-all`
 
@@ -95,9 +114,13 @@ start, and a library isn't proved without it. Upstream's `theorem_test` waits fo
 - **results.** A script that measures writes a `*.measured.json` with `preflight.py note`: the commit, git's id of each file and folder that it read, the compiler's sha256 and the
   log's name. With the same ids in HEAD the result holds, and otherwise it is old. A text that uses a result links to that file,
 - **lists.** The text of each wrong variant is in its file, and what has to refuse it exists. The lists of theorems name crates that are proved. The encoder's entry points are those
-  that `enable.py` was written for. `targets.tsv` and `UNCHECKED.md` are right.
+  that `enable.py` was written for. `targets.tsv` and `UNCHECKED.md` are right,
+- **what the original checks.** [original.tsv](original.tsv) names every kind of test and proof in the original's build files, how many there are, and which part of ours runs them,
+  or that nothing does and why. `original.py` counts them again. A test that is new, gone or of a kind that the list doesn't have is an error, until the list says what becomes of it.
 
 It says nothing about whether a proof holds. No result has such a file yet.
+
+The `verdict_test`s are proofs about whole programs. On ARM64 the same is a later goal, M7.8 in the project's README.
 
 ## What is reused
 
@@ -179,7 +202,7 @@ run that isn't put together always runs the test.
 `antt-core`, whose sums are in `pin.json`. The commit's own compiler is built in the same run, but it checks nothing. **So a pass says that the pinned compiler
 accepts the new sources. Whether the new one accepts them is said by the next full run.** The sources that the build computes are the new ones.
 
-The run that made the pin has to be green. One exception: jobs with wrong variants, `*-wrong`, may be red, since nothing is taken from those and they always run again. `pin.json` then
+The run that made the pin has to be green. One exception: jobs with wrong variants, `*-wrong`, and the second checks, `*recheck`, may be red, since nothing is taken from those and they always run again. `pin.json` then
 names each of them in `red` with the reason, `pin.py guard` compares that with how the run ended, and the verdict prints it. No step is taken from a job that failed or didn't end.
 
 The pin has to move, after a run with `from_nothing`,
@@ -268,17 +291,27 @@ outputs are a few GB. How much is free without it isn't known until the next run
 ## The library's proofs for macOS
 
 `mac-library.sh` builds a compiler on Linux that writes ARM64 code for macOS, and proves the standard library with
-`--target aarch64-macos`. That is a check of its own. It passed once, in
+`--target aarch64-macos`. The part `library` runs it, from nothing, and the verdict needs it: every crate that `targets.py --library` lists, which are
+those that `check.sh` proves. The workflow `arm64-darwin` proves some of them on a Mac, those that its program uses. std is proved
+with `std/linux-calls`, so **std's own macOS layer isn't read by it**. It passed once on its own, in
 [run 51431138686](https://github.com/punnerud/rattle-mpe/actions/runs/51431138686): 65 minutes with the build, and a peak of 8.4 GB.
-No workflow runs it now.
+
 
 **A Mac can't go on from those proofs.** The idea was that `arm64-darwin.yml` would take them over as a cache. In that run the Mac's
 compiler had the same sources, and every crate was found, but the next step ended with `another build of antt wrote it`. AnTT puts
 the linker's id of its own program in what it writes, and refuses another's. So `arm64-darwin.yml` proves the library on the Mac again.
 
+## A trial before a round
+
+`rows_to_try.py RESULTS` lists the wrong variants of O3 and Quick that didn't count in the last run, or whose text, whose edited files
+or whose lemma of refusal have changed since. `RESULTS` holds what that run left: `logs/*.log` of the jobs with wrong variants, and
+`all/*/*.json`. With `--run OUT` it tries them, changed ones first, and stops under 5 GB of free disk; `--all` adds the rest.
+The arm64 variants aren't in it. A trial may use a store: the check is the run on GitHub, which tries every row.
+
 ## What is tested
 
-`python3 test_ci_proofs.py` takes about a minute and needs no compiler. A stand-in answers in the compiler's place, so it checks no
+`python3 test_ci_proofs.py` needs no compiler, and takes many minutes. It runs each test in a process of its own, two at a time on
+a Mac and as many as there are processors elsewhere; `TEST_JOBS` sets another number. A stand-in answers in the compiler's place, so it checks no
 proof. It sees that
 
 - `prove.py OUT --slow` and the jobs run the same commands, word for word. Only the control with a changed comment runs

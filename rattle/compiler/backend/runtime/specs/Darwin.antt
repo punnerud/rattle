@@ -1,26 +1,54 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- The parts that the macOS runtime's routines share, as steps on a routine's `View`.
+-- What the macOS runtime's routines write, word by word, as steps on a routine's `View`. The parts that routines share come
+-- first, then each routine.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
 from Rattle.runtime.types use
-    Adr, B, BCond, Cbnz, Cbz, DropLocals, FirstLocal, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, Panic, PointersEnd,
-    PointersStart, Settings, macos_arm64-words-Target as Target
-from Rattle.runtime.specs.Words use View, address, bind, call, jump, last_label, make_label, put, puts
+    Adr, B, BCond, Cbnz, Cbz, FirstLocal, Foreign, Hosted, InputBounds, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart, Main, Overflow,
+    Panic, PointersEnd, PointersStart, Settings, macos_arm64-words-Target as Target
+from Rattle.runtime.specs.Named use
+    add_imm, add_reg, and_align16, and_low_byte, blr, cmp_reg, constant, dmb_ish, ldr_post, ldr_x, ldur_x, mov_reg, mov_sp,
+    mov_w, movk, movz, mul, ret, ret_x16, stlr_x, str_pre, str_x, sub_imm, sub_reg, udiv
+from Rattle.runtime.specs.Words use
+    View, address, bind, branch, call, finish, fresh, jump, last_label, make_label, put, puts, up_to
+from Rattle.runtime_words.specs.Pairs use ldp, ldp_post, ldp_q, stp, stp_pre, stp_q
+from RattleIntegers.Integer use negsuc, pos
+from RattleLemmas.Text use codes
+from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
-abbrev pub open_frame : View → View
-open_frame it = puts 4 (puts 5 it)
+-- A C function, by the name that `ld` knows without its `_`.
+abbrev pub c_function : (name : List ℕ) → Target
+c_function name = Foreign (record { now = name })
 
-abbrev pub close_frame : View → View
-close_frame it = puts 2 (puts 4 (puts 4 it))
+-- One of hosted's routines.
+abbrev pub of_hosted : (name : List ℕ) → Target
+of_hosted name = Hosted (record { now = name })
+
+-- ---- What the start and the thread share
+
+abbrev pub saves_pair : ℕ → ℕ
+saves_pair pair = stp (19 + 2 * pair) (20 + 2 * pair) 31 (pos (16 + 16 * pair))
+
+abbrev pub saves_floats : ℕ → ℕ
+saves_floats pair = stp_q (8 + 2 * pair) (9 + 2 * pair) 31 (pos (96 + 32 * pair))
 
 abbrev pub open_c_frame : View → View
-open_c_frame it = puts 4 (puts 5 (puts 2 it))
+open_c_frame it =
+    puts (up_to 4 saves_floats) (puts (up_to 5 saves_pair) (puts [ stp_pre 29 30 31 (negsuc 223), mov_sp 29 31 ] it))
+
+abbrev pub loads_pair : ℕ → ℕ
+loads_pair pair = ldp (19 + 2 * pair) (20 + 2 * pair) 31 (pos (16 + 16 * pair))
+
+abbrev pub loads_floats : ℕ → ℕ
+loads_floats pair = ldp_q (8 + 2 * pair) (9 + 2 * pair) 31 (pos (96 + 32 * pair))
 
 abbrev pub close_c_frame : View → View
-close_c_frame it = puts 2 (puts 4 (puts 5 (puts 1 it)))
+close_c_frame it =
+    puts [ ldp_post 29 30 31 (pos 224), ret ] (
+      puts (up_to 4 loads_floats) (puts (up_to 5 loads_pair) (put (mov_sp 31 22) it)))
 
 abbrev pub fill_in_pointers : View → View
 fill_in_pointers it =
@@ -28,38 +56,183 @@ fill_in_pointers it =
     let two = make_label one in
     let next = last_label one in
     let done = last_label two in
-    let bound = bind next (
-          address PointersEnd (address PointersStart (address LoadAddress two))) in
-    bind done (jump B next (puts 6 (jump (BCond 0) done (put bound))))
+    let ready = address 11 PointersEnd (address 10 PointersStart (address 9 LoadAddress two)) in
+    let tested = jump (BCond 0) done (put (cmp_reg 10 11) (bind next ready)) in
+    let filled = puts [
+          ldr_x 12 10 0, ldr_x 13 10 16, add_reg 12 12 9, add_reg 13 13 9, str_x 13 12 0, add_imm 10 10 24,
+        ] tested in
+    bind done (jump B next filled)
+
+-- ---- Routines for the encoder that has A64 calls (`start.rt`, `routines.rt` and `spawn.rt`)
+
+abbrev pub saves_map_floats : ℕ → ℕ
+saves_map_floats pair = stp_q (2 * pair) (2 * pair + 1) 31 (pos (64 + 32 * pair))
+
+abbrev pub open_frame : View → View
+open_frame it =
+    puts (up_to 4 saves_map_floats) (puts [
+        stp_pre 29 30 31 (negsuc 191), mov_sp 29 31, stp 0 1 31 (pos 16), stp 2 4 31 (pos 32), str_x 5 31 48,
+      ] it)
+
+abbrev pub loads_map_floats : ℕ → ℕ
+loads_map_floats pair = ldp_q (2 * pair) (2 * pair + 1) 31 (pos (64 + 32 * pair))
+
+abbrev pub close_frame : View → View
+close_frame it =
+    puts [ ldp_post 29 30 31 (pos 192), ret ] (puts (up_to 4 loads_map_floats) (
+      puts [ mov_reg 6 0, ldp 0 1 31 (pos 16), ldp 2 4 31 (pos 32), ldr_x 5 31 48 ] it))
 
 abbrev pub enter_code : View → View
 enter_code it =
-    close_c_frame (
-      puts 9 (address FirstLocal (
-          puts 5 (address LoadAddress (address LocalsAlign (puts 3 (open_c_frame it)))))))
+    let opened = puts [ mov_sp 22 31, mov_reg 23 2, mov_reg 24 3 ] (open_c_frame it) in
+    let rounded = puts [
+          sub_reg 9 9 10, sub_imm 11 9 1, add_reg 11 0 11, udiv 11 11 9, mul 11 11 9,
+        ] (address 10 LoadAddress (address 9 LocalsAlign opened)) in
+    close_c_frame (puts [
+        sub_reg 28 11 10, mov_reg 27 1, and_align16 0 0, mov_sp 31 0, movz 29 0 0, mov_reg 0 24, mov_reg 7 23,
+        ldur_x 6 7 (negsuc 7), blr 6,
+      ] (address 10 FirstLocal rounded))
 
--- The parts of `macos_arm64/pushed.rt`.
+-- What both starts do before the stack is changed. `begins` is C's function that gives the stack.
+abbrev pub before_stack : (begins : Target) (default_stack tables reserve tables_offset : ℕ) → View
+before_stack begins default_stack tables reserve tables_offset =
+    let made = make_label fresh in
+    let mapped = last_label made in
+    let named = put (mov_reg 23 4) (address 4 Settings (address 3 InputBounds (open_c_frame made))) in
+    let called = call begins (puts (constant 6 reserve) (puts (constant 5 default_stack) named)) in
+    let has_stack = bind mapped (branch Overflow (jump (Cbnz 0) mapped called)) in
+    put (str_x 10 23 8) (puts (constant 10 tables) (puts [ add_imm 9 23 tables_offset, str_x 9 23 0 ] has_stack))
+
+abbrev pub head : (begins : Target) (default_stack tables reserve tables_offset : ℕ) → View
+head begins default_stack tables reserve tables_offset =
+    finish (fill_in_pointers (puts [
+        mov_sp 22 31, mov_sp 31 0, mov_reg 27 1, movz 28 0 0, movz 29 0 0,
+      ] (before_stack begins default_stack tables reserve tables_offset)))
+
+abbrev pub tail : View
+tail = finish (close_c_frame (put (and_low_byte 0 6) (call Main fresh)))
+
+-- Before C's function is called: its arguments that depend on the program.
+abbrev pub sizes_of_thread : (enter reserve : ℕ) → View → View
+sizes_of_thread enter reserve it =
+    let placed = puts (constant 4 reserve) (jump (Adr 3) enter it) in
+    let sized = put (sub_reg 5 9 10) (address 10 LocalsStart (address 9 LocalsEnd placed)) in
+    put (ldr_x 6 9 16) (address 9 Settings sized)
+
+abbrev pub spawn : (begins : Target) (reserve : ℕ) → View
+spawn begins reserve =
+    let made = make_label fresh in
+    let enter = last_label made in
+    finish (enter_code (bind enter (close_frame (
+      call begins (sizes_of_thread enter reserve (open_frame made))))))
+
+-- ---- Routines for the encoder that pushes (`pushed.rt`)
+
 abbrev pub open_pushed : View → View
-open_pushed it = puts 16 it
+open_pushed it = puts [
+    stp 2 3 4 (negsuc 223), stp 19 5 4 (negsuc 207), stp 6 7 4 (negsuc 191), stp 8 9 4 (negsuc 175),
+    stp 12 13 4 (negsuc 159), stp 14 15 4 (negsuc 143), stp_q 0 1 4 (negsuc 127), stp_q 2 3 4 (negsuc 95),
+    stp_q 4 5 4 (negsuc 63), stp_q 6 7 4 (negsuc 31), mov_reg 19 4, mov_reg 3 1, mov_reg 0 7, mov_reg 1 6,
+    mov_reg 4 8, mov_reg 5 9,
+  ] it
 
 abbrev pub return_pushed : View → View
-return_pushed it = puts 2 it
+return_pushed it = puts [ ldr_post 16 4 (pos 8), ret_x16 ] it
 
 abbrev pub close_pushed : View → View
-close_pushed it = return_pushed (puts 11 it)
+close_pushed it = return_pushed (puts [
+    mov_reg 4 19, ldp 2 3 4 (negsuc 223), ldp 19 5 4 (negsuc 207), ldp 6 7 4 (negsuc 191), ldp 8 9 4 (negsuc 175),
+    ldp 12 13 4 (negsuc 159), ldp 14 15 4 (negsuc 143), ldp_q 0 1 4 (negsuc 127), ldp_q 2 3 4 (negsuc 95),
+    ldp_q 4 5 4 (negsuc 63), ldp_q 6 7 4 (negsuc 31),
+  ] it)
 
+abbrev pub calling_pushed : Target → View
+calling_pushed target = finish (close_pushed (call target (open_pushed fresh)))
+
+abbrev pub pushed_head : (begins : Target) (default_stack tables reserve tables_offset : ℕ) → View
+pushed_head begins default_stack tables reserve tables_offset =
+    finish (fill_in_pointers (puts [
+        mov_sp 22 31, mov_reg 4 0, mov_reg 15 1, movz 14 0 0, movz 5 0 0,
+      ] (before_stack begins default_stack tables reserve tables_offset)))
+
+abbrev pub pushed_tail : View
+pushed_tail = finish (close_c_frame (puts [ and_low_byte 0 0, mov_sp 22 31 ] fresh))
+
+-- What the routines that call libSystem themselves do first and last.
 abbrev pub keep : View → View
-keep it = puts 7 it
+keep it = puts [
+    mov_reg 19 4, mov_reg 20 3, mov_reg 23 5, mov_reg 24 12, mov_reg 25 13, mov_reg 26 14, mov_reg 27 15,
+  ] it
 
 abbrev pub put_back : View → View
-put_back it = return_pushed (puts 7 it)
+put_back it = return_pushed (puts [
+    mov_reg 4 19, mov_reg 3 20, mov_reg 5 23, mov_reg 12 24, mov_reg 13 25, mov_reg 14 26, mov_reg 15 27,
+  ] it)
 
--- Six words are stored: a constant, two differences, two addresses and one that is read.
-abbrev pub needs : View → View
-needs it =
-    put (address DropLocals (puts 2 (address Settings (put (address FirstLocal (puts 2 (address LoadAddress (
-      address LocalsAlign (puts 2 (address LocalsStart (address LocalsEnd (put (puts 4 it)))))))))))))
+abbrev pub remap_pages : View
+remap_pages = return_pushed (put (movz 0 0 0) fresh)
 
+abbrev pub map_pages : (task maps : Target) → View
+map_pages task maps =
+    let one = make_label fresh in
+    let two = make_label one in
+    let three = make_label two in
+    let sized = bind (last_label one) (put (movz 7 1 0) (jump (Cbnz 7) (last_label one) (keep three))) in
+    let named = call task (puts [ sub_imm 8 4 16, str_x 7 8 0, str_x 31 8 8 ] sized) in
+    let compared = jump (BCond 9) (last_label two) (puts [
+          ldur_x 2 19 (negsuc 15), movz 8 0x20 16, sub_imm 3 8 1, cmp_reg 8 2,
+        ] named) in
+    let aligned = bind (last_label two) (put (movz 3 16383 0) compared) in
+    let asked = call maps (puts [ sub_imm 1 19 8, movz 4 1 0, movz 5 3 0 ] aligned) in
+    let answered = jump (Cbnz 8) (last_label three) (puts [ mov_w 8 0, movz 0 0 0 ] asked) in
+    finish (put_back (bind (last_label three) (put (ldur_x 0 19 (negsuc 7)) answered)))
+
+-- The pages that lie whole in the range, from its start in x0 to its end in x1.
+abbrev pub whole_pages : View → View
+whole_pages it = puts [
+    movz 8 16384 0, add_reg 0 7 8, sub_imm 0 0 1, udiv 0 0 8, mul 0 0 8, add_reg 1 7 6, add_imm 1 1 4095, udiv 1 1 8,
+    mul 1 1 8, cmp_reg 1 0,
+  ] it
+
+abbrev pub unmap_pages : (unmaps : Target) → View
+unmap_pages unmaps =
+    let one = make_label fresh in
+    let two = make_label one in
+    let three = make_label two in
+    let four = make_label three in
+    let done = last_label one in
+    let is_low = last_label two in
+    let nothing = last_label three in
+    let asks = last_label four in
+    let sized = puts [ movz 8 0x4000 48, udiv 0 7 8, udiv 1 6 8, add_reg 0 0 1 ] (jump (Cbz 6) done (keep four)) in
+    let too_high = jump B nothing (put (movz 0 0 0) (jump (Cbz 0) is_low sized)) in
+    let compared = jump (BCond 8) asks (whole_pages (bind is_low too_high)) in
+    let ready = puts [ sub_reg 1 1 0, dmb_ish ] (bind asks (put (mov_reg 1 0) (bind nothing compared))) in
+    finish (put_back (bind done (put dmb_ish (call unmaps ready))))
+
+abbrev pub put_operation : (operation : ℕ) → View → View
+put_operation operation it = puts [ movz 0 operation 0, movk 0 0x100 16 ] it
+
+abbrev pub wait : (waits yield : Target) → View
+wait waits yield =
+    let one = make_label fresh in
+    let two = make_label one in
+    let three = make_label two in
+    let sleeps = last_label one in
+    let yields = last_label two in
+    let done = last_label three in
+    let looked = jump (Cbz 8) sleeps (puts [ and_low_byte 8 2, movz 3 0 0 ] (keep three)) in
+    let begun = put_operation 1 (bind sleeps (jump (Cbz 3) yields (put (mov_reg 3 1) looked))) in
+    let slept = jump B done (call waits (puts [ mov_reg 1 7, mov_w 2 6, movz 4 0 0 ] begun)) in
+    finish (put_back (bind done (call yield (bind yields slept))))
+
+abbrev pub wake : (wakes : Target) → View
+wake wakes =
+    let made = make_label fresh in
+    let one = last_label made in
+    let begun = put_operation 1 (puts [ mov_w 8 6, sub_imm 8 8 1 ] (keep made)) in
+    let named = bind one (put_operation 0x101 (jump (Cbz 8) one begun)) in
+    finish (put_back (call wakes (puts [ mov_reg 1 7, movz 2 0 0 ] named)))
 
 abbrev pub take_asked : View → View
 take_asked it =
@@ -67,8 +240,9 @@ take_asked it =
     let two = make_label one in
     let asked = last_label one in
     let enough = last_label two in
-    let compared = put (bind asked (put (jump (Cbnz 9) asked (put two)))) in
-    puts 2 (bind enough (put (jump (BCond 2) enough compared)))
+    let chosen = bind asked (put (mov_reg 9 6) (jump (Cbnz 9) asked (put (mov_reg 9 2) two))) in
+    let raised = put (mov_reg 7 9) (jump (BCond 2) enough (put (cmp_reg 7 9) chosen)) in
+    puts [ movz 9 1 16, add_reg 7 7 9 ] (bind enough raised)
 
 unfoldable pub fit_asked : Option Target → View → View
 fit_asked none it = it
@@ -76,95 +250,221 @@ fit_asked (some _) it = take_asked it
 
 -- The last word is `blr` to the entry, or `bl` to a routine.
 unfoldable pub last_of_enter : Option Target → View → View
-last_of_enter none it = put it
+last_of_enter none it = put (blr 17) it
 last_of_enter (some routine) it = call routine it
 
 abbrev pub run_on_region : (through : Option Target) (back : ℕ) → View → View
 run_on_region through back it =
-    let placed = puts 3 (address FirstLocal (puts 5 (address LoadAddress (address LocalsAlign it)))) in
-    bind back (last_of_enter through (put (jump (Adr 16) back (put placed))))
+    let named = address 12 LoadAddress (address 9 LocalsAlign it) in
+    let rounded = address 12 FirstLocal (puts [
+          sub_reg 9 9 12, sub_imm 11 9 1, add_reg 11 0 11, udiv 11 11 9, mul 11 11 9,
+        ] named) in
+    let placed = puts [ sub_reg 14 11 12, and_align16 4 0, movz 5 0 0, ldur_x 17 10 (negsuc 7) ] rounded in
+    bind back (last_of_enter through (put (str_pre 16 4 (negsuc 7)) (jump (Adr 16) back placed)))
 
 abbrev pub enter_pushed : (through : Option Target) → View → View
 enter_pushed through it =
     let made = make_label (open_c_frame it) in
-    close_c_frame (run_on_region through (last_label made) (puts 4 made))
+    let ran = run_on_region through (last_label made) (puts [ mov_reg 15 1, mov_reg 10 2, mov_reg 7 3 ] made) in
+    close_c_frame (put (mov_sp 22 31) ran)
 
--- `spawn_itself`, whose labels are made in this order: the thread's start, the way back after a failure, the answer after
--- one, the end.
+abbrev pub pushed_spawn : (begins : Target) (reserve c_bytes : ℕ) (through : Option Target) → View
+pushed_spawn begins reserve c_bytes through =
+    let made = make_label fresh in
+    let enter = last_label made in
+    let sized = puts (constant 7 c_bytes) (sizes_of_thread enter reserve (open_pushed made)) in
+    finish (enter_pushed through (bind enter (close_pushed (call begins (fit_asked through sized)))))
+
+-- ---- `spawn_itself`, part by part
+
 abbrev pub size_of_locals : View → View
-size_of_locals it = put (address LocalsStart (address LocalsEnd it))
+size_of_locals it = put (sub_reg 9 9 10) (address 10 LocalsStart (address 9 LocalsEnd it))
 
-abbrev pub size_region : View → View
-size_region it =
+-- `beside` is what a thread needs besides its stack and its locals, and a page less one byte, for rounding up.
+abbrev pub size_region : (beside : ℕ) → View → View
+size_region beside it =
     let one = make_label it in
     let two = make_label one in
     let sized = last_label one in
     let fits = last_label two in
-    let read = bind sized (put (address Settings (jump (Cbnz 2) sized two))) in
-    let bounded = bind fits (put (jump (BCond 9) fits (puts 2 read))) in
-    puts 7 (puts 4 (put (size_of_locals bounded)))
+    let read = bind sized (put (ldr_x 2 9 16) (address 9 Settings (jump (Cbnz 2) sized two))) in
+    let compared = jump (BCond 9) fits (puts [ movz 8 0x8000 32, cmp_reg 2 8 ] read) in
+    let bounded = size_of_locals (bind fits (put (mov_reg 2 8) compared)) in
+    let summed = puts (constant 9 beside) (put (add_reg 1 2 9) bounded) in
+    puts [
+        add_reg 1 1 9, movz 8 16384 0, udiv 1 1 8, mul 1 1 8, add_reg 1 1 8, stp 7 6 4 (negsuc 15), stp 1 1 4 (negsuc 31),
+      ] summed
 
 abbrev pub map_region : (maps closes : Target) (gives_back fails : ℕ) → View → View
 map_region maps closes gives_back fails it =
-    let mapped = jump (Cbz 8) fails (put (call maps (put (puts 4 (puts 3 it))))) in
-    jump (Cbnz 8) gives_back (put (call closes (puts 4 mapped)))
+    let asked = puts [
+          movz 0 0 0, movz 2 3 0, movz 3 0x1002 0, movz 4 0xFFFF 0, movk 4 0xFFFF 16, movz 5 0 0,
+        ] it in
+    let mapped = jump (Cbz 8) fails (put (add_imm 8 0 1) (call maps asked)) in
+    let closed = call closes (puts [ sub_imm 9 19 32, str_x 0 9 0, movz 1 16384 0, movz 2 0 0 ] mapped) in
+    jump (Cbnz 8) gives_back (put (mov_w 8 0) closed)
 
 abbrev pub hand_over : View → View
-hand_over it = puts 8 (size_of_locals it)
+hand_over it = puts [
+    ldp 8 3 19 (negsuc 31), add_reg 3 3 8, sub_reg 3 3 9, sub_imm 3 3 24, ldp 10 11 19 (negsuc 15), stlr_x 10 3,
+    add_imm 9 3 8, stlr_x 11 9, add_imm 9 3 16, stlr_x 8 9,
+  ] (size_of_locals it)
 
 abbrev pub start_pthread : (creates : Target) (begin gives_back : ℕ) → View → View
 start_pthread creates begin gives_back it =
-    let asked = put (jump (Adr 2) begin (puts 2 it)) in
-    jump (Cbnz 8) gives_back (put (call creates asked))
+    let asked = put dmb_ish (jump (Adr 2) begin (puts [ sub_imm 0 19 40, movz 1 0 0 ] it)) in
+    jump (Cbnz 8) gives_back (put (mov_w 8 0) (call creates asked))
 
 abbrev pub detach_itself : (knows_self detaches : Target) → View → View
-detach_itself knows_self detaches it = call detaches (call knows_self (puts 2 it))
+detach_itself knows_self detaches it = call detaches (call knows_self (puts [ dmb_ish, mov_reg 19 0 ] it))
 
-abbrev pub begin_thread : View → View
-begin_thread it =
+-- `lowest` is how far above the mapping's start the stack's limit is.
+abbrev pub begin_thread : (lowest : ℕ) → View → View
+begin_thread lowest it =
     let made = make_label it in
-    run_on_region none (last_label made) (put (puts 4 (puts 4 made)))
+    let read = puts [ ldr_x 10 19 0, ldr_x 7 19 8, ldr_x 3 19 16, add_imm 0 19 24 ] made in
+    run_on_region none (last_label made) (put (add_reg 15 15 3) (puts (constant 15 lowest) read))
 
 abbrev pub end_thread : (unmaps exits : Target) → View → View
-end_thread unmaps exits it = call exits (put (call unmaps (puts 4 (size_of_locals it))))
+end_thread unmaps exits it =
+    let unmapped = call unmaps (puts [ add_reg 1 9 4, sub_reg 1 1 3, mov_reg 0 3, dmb_ish ] (size_of_locals it)) in
+    call exits (put (movz 0 0 0) unmapped)
+
+-- What `spawn_itself` calls, in the order in which it names them.
+pub record ThreadCalls : Type 0 where
+  pub maps : Target
+  pub closes : Target
+  pub creates : Target
+  pub unmaps : Target
+  pub knows_self : Target
+  pub detaches : Target
+  pub exits : Target
+
+abbrev pub thread_calls : ThreadCalls
+thread_calls = record {
+  maps = c_function (codes "mmap");
+  closes = c_function (codes "mprotect");
+  creates = c_function (codes "pthread_create");
+  unmaps = c_function (codes "munmap");
+  knows_self = c_function (codes "pthread_self");
+  detaches = c_function (codes "pthread_detach");
+  exits = c_function (codes "pthread_exit");
+}
+
+-- Its labels are the thread's start, the way back after a failure, the answer after one, and the end: 0 to 3.
+abbrev pub spawns_itself : (to : ThreadCalls) (beside lowest : ℕ) → View
+spawns_itself to beside lowest =
+    let made = make_label (make_label (make_label (make_label fresh))) in
+    let handed = hand_over (map_region to.maps to.closes 1 2 (size_region beside (keep made))) in
+    let started = jump B 3 (put (movz 0 1 0) (start_pthread to.creates 0 1 handed)) in
+    let gave_back = call to.unmaps (puts [ ldp 0 1 19 (negsuc 31), dmb_ish ] (bind 1 started)) in
+    let returned = put_back (bind 3 (put (movz 0 0 0) (bind 2 gave_back))) in
+    let detached = detach_itself to.knows_self to.detaches (bind 0 returned) in
+    finish (end_thread to.unmaps to.exits (begin_thread lowest detached))
+
+-- Besides the stack and the locals: the reserve, the 24 bytes of its words, and 16 for the entry.
+abbrev pub spawn_itself : (reserve : ℕ) → View
+spawn_itself reserve = spawns_itself thread_calls (reserve + 16423) (reserve + 16384)
+
+-- ---- Calls between C and Rattle
+
+abbrev pub open_call : View → View
+open_call it = puts [
+    sub_imm 4 4 96, stp 29 30 4 (pos 0), stp 3 5 4 (pos 16), stp 12 13 4 (pos 32), stp 14 15 4 (pos 48),
+    stp 19 20 4 (pos 64), stp 21 22 4 (pos 80),
+  ] it
+
+abbrev pub close_call : View → View
+close_call it = return_pushed (puts [
+    mov_reg 4 29, ldp 3 5 4 (pos 16), ldp 12 13 4 (pos 32), ldp 14 15 4 (pos 48), ldp 19 20 4 (pos 64),
+    ldp 21 22 4 (pos 80), ldp 29 30 4 (pos 0), add_imm 4 4 96,
+  ] it)
 
 abbrev pub copy_stack_arguments : (next done : ℕ) → View → View
-copy_stack_arguments next done it = bind done (jump B next (puts 4 (jump (Cbz 9) done (bind next (puts 6 it)))))
+copy_stack_arguments next done it =
+    let begun = puts [
+          mov_reg 19 10, ldr_x 9 19 80, add_imm 12 19 224, mov_sp 11 31, sub_reg 11 11 9, mov_sp 31 11,
+        ] it in
+    let copied = puts [
+          ldp_post 16 17 12 (pos 16), stp 16 17 11 (pos 0), add_imm 11 11 16, sub_imm 9 9 16,
+        ] (jump (Cbz 9) done (bind next begun)) in
+    bind done (jump B next copied)
+
+abbrev pub load_and_call : View → View
+load_and_call it = puts [
+    ldp_q 0 1 19 (pos 96), ldp_q 2 3 19 (pos 128), ldp_q 4 5 19 (pos 160), ldp_q 6 7 19 (pos 192), ldr_x 8 19 64,
+    ldr_x 16 19 72, ldp 0 1 19 (pos 0), ldp 2 3 19 (pos 16), ldp 4 5 19 (pos 32), ldp 6 7 19 (pos 48), str_x 29 20 0,
+    blr 16,
+  ] it
 
 abbrev pub take_result : (fine : ℕ) → View → View
 take_result fine it =
-    puts 3 (bind fine (call Panic (jump (Cbz 9) fine (put (jump (Cbz 9) fine (puts 2 it))))))
+    let tested = jump (Cbz 9) fine (puts [ ldr_x 9 20 0, str_x 31 20 0 ] it) in
+    let checked = bind fine (branch Panic (jump (Cbz 9) fine (put (sub_reg 9 9 29) tested))) in
+    puts [ stp 0 1 19 (pos 0), stp_q 0 1 19 (pos 96), stp_q 2 3 19 (pos 128) ] checked
 
-abbrev pub write_call : View → View
-write_call it =
+abbrev pub find_note : (reserve : ℕ) → View → View
+find_note reserve it = put (sub_reg 20 15 9) (puts (constant 9 reserve) it)
+
+abbrev pub write_call : (reserve : ℕ) → View → View
+write_call reserve it =
     let one = make_label it in
     let two = make_label one in
     let three = make_label two in
-    let copied = copy_stack_arguments (last_label one) (last_label two) (puts 2 (puts 7 three)) in
-    let called = puts 12 (put (puts 4 copied)) in
-    return_pushed (puts 8 (put (take_result (last_label three) called)))
+    let opened = puts [ mov_sp 21 31, mov_reg 29 4 ] (open_call three) in
+    let copied = copy_stack_arguments (last_label one) (last_label two) opened in
+    let taken = take_result (last_label three) (load_and_call (find_note reserve copied)) in
+    close_call (put (mov_sp 31 21) taken)
 
-abbrev pub write_short_call : View → View
-write_short_call it =
+abbrev pub write_short_call : (reserve : ℕ) → View → View
+write_short_call reserve it =
     let made = make_label it in
-    let called = puts 12 (put (puts 4 (puts 2 (puts 7 made)))) in
-    return_pushed (puts 8 (take_result (last_label made) called))
+    let opened = puts [ mov_reg 29 4, mov_reg 19 10 ] (open_call made) in
+    close_call (take_result (last_label made) (load_and_call (find_note reserve opened)))
+
+abbrev pub call_c : (reserve : ℕ) → View
+call_c reserve = finish (write_call reserve fresh)
+
+abbrev pub call_c_in_registers : (reserve : ℕ) → View
+call_c_in_registers reserve = finish (write_short_call reserve fresh)
 
 abbrev pub call_pushed : Target → (back : ℕ) → View → View
-call_pushed target back it = bind back (call target (put (jump (Adr 16) back it)))
+call_pushed target back it =
+    bind back (call target (put (str_pre 16 4 (negsuc 7)) (jump (Adr 16) back it)))
+
+abbrev pub open_scratch : (top : ℕ) → View → View
+open_scratch top it = puts [ mov_reg 4 top, sub_imm 31 31 4080, sub_imm 15 top 3840 ] it
+
+abbrev pub make_block : View → View
+make_block it = puts [
+    mov_sp 22 31, sub_imm 31 31 272, str_x 16 31 264, stp 0 1 31 (pos 0), stp 2 3 31 (pos 16), stp 4 5 31 (pos 32),
+    stp 6 7 31 (pos 48), str_x 8 31 64, add_imm 9 22 224, str_x 9 31 80, stp_q 0 1 31 (pos 96), stp_q 2 3 31 (pos 128),
+    stp_q 4 5 31 (pos 160), stp_q 6 7 31 (pos 192),
+  ] it
 
 abbrev pub write_enter : (lend take_back : Target) → View → View
 write_enter lend take_back it =
     let one = make_label it in
     let two = make_label one in
     let three = make_label two in
-    let ready = put (puts 3 (puts 2 (puts 14 (open_c_frame three)))) in
-    let lent = call_pushed lend (last_label one) ready in
-    let ran = bind (last_label two) (puts 2 (jump (Adr 16) (last_label two) (puts 9 lent))) in
-    let again = put (puts 3 (put ran)) in
-    close_c_frame (puts 3 (call_pushed take_back (last_label three) again))
+    let kept = puts [ mov_sp 21 31, str_x 21 31 248 ] (make_block (open_c_frame three)) in
+    let lent = call_pushed lend (last_label one) (put (add_imm 7 21 224) (open_scratch 21 kept)) in
+    let ready = puts [
+          ldr_x 9 21 224, and_align16 4 9, ldr_x 15 21 232, ldr_x 14 21 240, movz 5 0 0, ldr_x 9 21 248, mov_reg 10 21,
+          mov_sp 31 9, str_pre 21 31 (negsuc 15), ldr_x 17 21 264,
+        ] (put (add_imm 21 31 4080) lent) in
+    let ran = bind (last_label two) (
+          puts [ str_pre 16 4 (negsuc 7), blr 17 ] (jump (Adr 16) (last_label two) ready)) in
+    let again = put (add_imm 7 21 224) (open_scratch 21 (puts [ ldr_x 21 31 0, mov_sp 31 21 ] ran)) in
+    close_c_frame (puts [
+        add_imm 21 31 4080, ldp 0 1 21 (pos 0), ldp_q 0 1 21 (pos 96), ldp_q 2 3 21 (pos 128), add_imm 22 21 272,
+      ] (call_pushed take_back (last_label three) again))
 
-abbrev pub from_c : Target → View → View
-from_c target it =
-    let made = make_label it in
-    close_c_frame (call_pushed target (last_label made) (puts 2 (puts 3 (put (open_c_frame made)))))
+abbrev pub enter : (lend take_back : Target) → View
+enter lend take_back = finish (write_enter lend take_back fresh)
+
+abbrev pub from_c : Target → View
+from_c target =
+    let made = make_label fresh in
+    let ready = puts [ movz 5 0 0, mov_reg 7 0 ] (open_scratch 22 (put (mov_sp 22 31) (open_c_frame made))) in
+    finish (close_c_frame (put (add_imm 22 31 4080) (call_pushed target (last_label made) ready)))

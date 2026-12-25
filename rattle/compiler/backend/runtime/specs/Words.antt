@@ -1,8 +1,8 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- What `macos_arm64/words.rt` keeps of a routine besides its words' values, and what each step does to
--- that. A step that runs out of room is no longer whole, as in the code.
+-- What `macos_arm64/words.rt` keeps of a routine, and what each step does to that: its words, its references, and the
+-- jumps that `finish` fills in. A step that runs out of room is no longer whole, as in the code.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
 from Rattle.runtime.types use
@@ -10,6 +10,8 @@ from Rattle.runtime.types use
     macos_arm64-words-Field as Field, macos_arm64-words-Fixup as Fixup,
     macos_arm64-words-Jump as Jump, macos_arm64-words-Reference as Reference,
     macos_arm64-words-Target as Target, macos_arm64-words-Words as Words
+from Rattle.runtime_words.specs.Others use adr, branches, tests
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌-ℤ◌
 from RattleLemmas.Quantifiers use All
 from native.Bool use eqb, ltb
 from native.List use get_or, length, replicate, set, take
@@ -28,6 +30,7 @@ Fits count references labels label_count fixups =
     × All (λ label. (label ≡ unbound) ⊎ (label ≤ 192)) labels
 
 pub record View : Type 0 where
+  pub words : List ℕ
   pub count : ℕ
   pub references : List Reference
   pub labels : List ℕ
@@ -37,6 +40,7 @@ pub record View : Type 0 where
 
 abbrev pub view : Words → View
 view it = record {
+  words = take it.count it.words;
   count = it.count;
   references = take it.reference_count it.references;
   labels = it.labels;
@@ -47,6 +51,7 @@ view it = record {
 
 abbrev pub fresh : View
 fresh = record {
+  words = [];
   count = 0;
   references = [];
   labels = replicate 8 unbound;
@@ -58,12 +63,18 @@ fresh = record {
 abbrev pub spoiled : View → View
 spoiled it = record it { whole = false }
 
-abbrev pub put : View → View
-put it = cond (ltb it.count 192) (record it { count = it.count + 1 }) (spoiled it)
+abbrev pub put : (word : ℕ) → View → View
+put word it =
+    cond (ltb it.count 192) (record it { words = it.words ++ [ word ]; count = it.count + 1 }) (spoiled it)
 
-abbrev pub puts : ℕ → View → View
-puts zero it = it
-puts (suc n) it = put (puts n it)
+abbrev pub puts : (words : List ℕ) → View → View
+puts [] it = it
+puts (first ∷ rest) it = puts rest (put first it)
+
+-- What a loop writes: the word for 0, then the word for 1, and so on.
+abbrev pub up_to : (count : ℕ) (word : ℕ → ℕ) → List ℕ
+up_to zero _ = []
+up_to (suc count) word = up_to count word ++ [ word count ]
 
 abbrev pub make_label : View → View
 make_label it =
@@ -76,7 +87,7 @@ abbrev pub bind : (label : ℕ) → View → View
 bind label it = cond (ltb label 8) (record it { labels = set it.labels label it.count }) it
 
 abbrev pub jump : Jump → (label : ℕ) → View → View
-jump kind label it = put (
+jump kind label it = put 0 (
     cond (ltb (length it.fixups) 16)
       (record it {
         fixups = it.fixups ++ [ record { at = it.count; label = label; jump = kind } ];
@@ -93,10 +104,13 @@ refer field target it =
       (spoiled it)
 
 abbrev pub call : Target → View → View
-call target it = put (refer Branch26 target it)
+call target it = put 0x94000000 (refer Branch26 target it)
 
-abbrev pub address : Target → View → View
-address target it = puts 2 (refer AdrpAdd target it)
+abbrev pub branch : Target → View → View
+branch target it = put 0x14000000 (refer Branch26 target it)
+
+abbrev pub address : (d : ℕ) → Target → View → View
+address d target it = puts [ 0x90000000 + d, 0x91000000 + 33 * d ] (refer AdrpAdd target it)
 
 -- Its register or condition fits its field.
 abbrev pub is_numbered : Jump → Bool
@@ -118,8 +132,32 @@ abbrev pub all_land : (labels : List ℕ) (count : ℕ) → List Fixup → Bool
 all_land _ _ [] = true
 all_land labels count (first ∷ rest) = lands labels count first && all_land labels count rest
 
+-- The distance in bytes from one word to another.
+abbrev pub distance : (at to : ℕ) → ℤ
+distance at to = pos 4 *ℤ (pos to -ℤ pos at)
+
+-- The word of a jump over that distance.
+abbrev pub jump_word : Jump → (offset : ℤ) → ℕ
+jump_word B offset = branches 0x14000000 offset
+jump_word (BCond condition) offset = tests 0x54000000 condition offset
+jump_word (Cbz register) offset = tests 0xB4000000 register offset
+jump_word (Cbnz register) offset = tests 0xB5000000 register offset
+jump_word (Adr register) offset = adr register offset
+
+-- The words with one jump filled in. A jump that doesn't land is left as it is.
+abbrev pub fill : (labels : List ℕ) (count : ℕ) → Fixup → List ℕ → List ℕ
+fill labels count it words =
+    cond (lands labels count it)
+      (set words it.at (jump_word it.jump (distance it.at (get_or labels it.label unbound))))
+      words
+
+abbrev pub fill_all : (labels : List ℕ) (count : ℕ) → List Fixup → List ℕ → List ℕ
+fill_all _ _ [] words = words
+fill_all labels count (first ∷ rest) words = fill_all labels count rest (fill labels count first words)
+
 abbrev pub finish : View → View
 finish it = record it {
+  words = fill_all it.labels it.count it.fixups it.words;
   fixups = [];
   whole = it.whole && all_land it.labels it.count it.fixups;
 }

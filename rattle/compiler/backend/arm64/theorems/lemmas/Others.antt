@@ -1,0 +1,86 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What a call that touches no memory does to the process.** A wait, a wake or a yield comes back with some answer, and nothing else has
+-- changed. The machine lets a wait come back at any time (`skips_sleep`). A wake wakes nobody here, as nobody whom we follow is ever asleep.
+
+from Prim.Native.Nat use ℕ
+from Rattle.arm64_theorems.specs.Lemmas.Freed use HasMoved
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, IsLanded, goes_twice, one_step, still_awake
+from RattleFunction.Processor use Processor
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use Range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use Service, waits, wakes, yields
+from RattleThreads.Machine use
+    Host, KernelStep, Process, answered, by_kernel, by_user, entered, enters, has_yielded, in_kernel, ready, resumes, skips_sleep, sleeps_at,
+    wakes_some, with_task
+from RattleThreads.Proofs.Endless.Timeline use assigned_other, assigned_same
+from std.Bool use false, false≢true
+from std.List use []
+from std.Logic use inr
+from std.Option use Option, none, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+pub data OnlyReturns : Service → Type 0 where
+  may_yield : OnlyReturns yields
+  may_wait : {address expected : ℕ} {timeout : Option Range} → OnlyReturns (waits address expected timeout)
+  may_wake : {address : ℕ} {count : Option ℕ} → OnlyReturns (wakes address count)
+
+enters_awake : {processor : Processor} {asker : processor.Registers} {service : Service} → OnlyReturns service → (address : ℕ)
+    → sleeps_at {processor = processor} address (in_kernel asker service entered) ≡ false
+enters_awake may_yield _ = refl
+enters_awake may_wait _ = refl
+enters_awake may_wake _ = refl
+
+answers_awake : {processor : Processor} {asker : processor.Registers} {service : Service} {result : ℤ} → OnlyReturns service → (address : ℕ)
+    → sleeps_at {processor = processor} address (in_kernel asker service (answered result)) ≡ false
+answers_awake may_yield _ = refl
+answers_awake may_wait _ = refl
+answers_awake may_wake _ = refl
+
+mod _ {processor : Processor} (host : Host processor) where
+  answers : (now : Process processor) (t : ThreadId) (asker : processor.Registers) {service : Service} (result : ℤ) → now.memory.buffers t ≡ []
+      → ((id : ThreadId) (address : ℕ) → sleeps_at address (now.tasks id) ≡ false)
+      → OnlyReturns service → KernelStep host now t asker service entered (answered result) now
+  answers _ _ _ result _ _ may_yield = has_yielded result
+  answers _ _ _ result _ _ may_wait = skips_sleep result
+  answers now _ _ result nothing awake (may_wake {address = address}) =
+      wakes_some (λ _. false) result (λ _ _. nothing) (λ _ never. absurd (false≢true never)) (inr λ other. sym (awake other address))
+
+  goes_in : (now : Process processor) (t : ThreadId) {asker : processor.Registers} {service : Service} → now.ended ≡ none
+      → now.tasks t ≡ ready asker → host.kernel.service_at asker ≡ some service → OnlyReturns service
+      → Goes host now (with_task now t (in_kernel asker service entered))
+  goes_in _ t goes_on is_at asks_it may_yield = one_step host t goes_on (by_user is_at (enters asks_it))
+  goes_in _ t goes_on is_at asks_it may_wait = one_step host t goes_on (by_user is_at (enters asks_it))
+  goes_in _ t goes_on is_at asks_it may_wake = one_step host t goes_on (by_user is_at (enters asks_it))
+
+  pub comes_back : (now : Process processor) → IsLanded host now → (t : ThreadId) → {asker after : processor.Registers} {service : Service}
+      → now.tasks t ≡ ready asker → host.kernel.service_at asker ≡ some service → OnlyReturns service
+      → (result : ℤ) → host.kernel.Resumes asker result after
+      → (next : Process processor) × HasMoved host now t (ready after) next
+  comes_back now landed t {asker} {after} {service} is_at asks_it kind result resumed = (_, record {
+      goes =
+          goes_twice host (goes_in now t landed.goes_on is_at asks_it kind)
+            (goes_twice host
+              (one_step host t landed.goes_on (by_kernel (assigned_same now.tasks t (in_kernel asker service entered)) (answers inside t asker result (landed.nothing_waits t) (still_awake landed.is_awake t (enters_awake {processor = processor} {asker = asker} kind)) kind)))
+              (one_step host t landed.goes_on (by_user (assigned_same inside.tasks t (in_kernel asker service (answered result))) (resumes resumed))));
+      is_landed = record {
+        goes_on = landed.goes_on; nothing_waits = landed.nothing_waits;
+        is_awake = still_awake (still_awake (still_awake landed.is_awake t (enters_awake {processor = processor} {asker = asker} kind)) t (answers_awake {processor = processor} {asker = asker} kind)) t (λ _. refl);
+      };
+      here = assigned_same answered_it.tasks t (ready after);
+      there = λ other differs.
+          assigned_other answered_it.tasks t (ready after) other differs
+          ∙ assigned_other inside.tasks t (in_kernel asker service (answered result)) other differs
+          ∙ assigned_other now.tasks t (in_kernel asker service entered) other differs;
+      ram = λ _. refl;
+      gone = λ _ it. record {
+        isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_leaving = it.isnt_leaving; isnt_stable = it.isnt_stable;
+      };
+    })
+    where
+      inside : Process processor
+      inside = with_task now t (in_kernel asker service entered)
+
+      answered_it : Process processor
+      answered_it = with_task inside t (in_kernel asker service (answered result))

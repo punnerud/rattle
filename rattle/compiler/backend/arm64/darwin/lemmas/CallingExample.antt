@@ -1,0 +1,161 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `getpid` called with `_call_c`, on an example of everything that `calls_c` asks for. So its premises hold together,
+-- and the run gives the number that the function computes.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Called use Called, calling
+from Rattle.arm64_darwin.specs.Chip use
+    Quiet, Silent, adds_zero, asks_error, closes_map, detaches_itself, loose_chip, opens_map,
+    place_of, tells_id, tells_self, tells_task
+from Rattle.arm64_darwin.specs.Lemmas.CallingBack use back_words
+from Rattle.arm64_darwin.specs.Lemmas.CallingOut use handed, out_words
+from Rattle.arm64_darwin.specs.Lemmas.CallingWhole use HasCalled, HasRoom, calls_c
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+from Rattle.arm64_darwin.specs.Lemmas.Example use example_address
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Follows use Runs, arrives
+from Rattle.assembler.specs.Lemmas.Appends use get_or-back, get_or-front
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use all, only_if
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inr
+from std.Option use none
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev pub getpid : Called
+getpid = record {
+  name = [ 95, 103, 101, 116, 112, 105, 100 ];  -- _getpid
+  slot = 0;
+  does = record { bits = 32; gives = λ _. 4242 };
+}
+
+abbrev pub getpid_at : ℕ
+getpid_at = example_address getpid.name
+
+abbrev pub example_quiet : Quiet
+example_quiet = calling example_address (λ _ _. true) [ getpid ]
+
+abbrev whole_words : List ℕ
+whole_words = out_words ++ back_words 0
+
+abbrev pub code_start : ℕ
+code_start = 2 ^ 32 + 2 ^ 14
+
+abbrev pub code_image : Image
+code_image = record {
+  bytes = λ address.
+      only_if (in_range (range code_start 180) address)
+        let at = address - code_start in get_or whole_words (at / 4) 0 / 256 ^ (at % 4) % 256;
+  code = range code_start 180;
+  entry = λ _. none;
+  static_address = λ _. 0;
+  thread_local_offset = λ _ _ _. none;
+  cache_words = range 0 0;
+  table_space = range 0 0;
+  instance = λ _. [];
+}
+
+are_small : (words : List ℕ)
+    → all (λ word. ltb word (2 ^ 32)) words ≡ true
+    → (k : ℕ) → get_or words k 0 < 2 ^ 32
+are_small [] _ _ = omega only tt
+are_small (_ ∷ _) are zero = grind_qf only are
+are_small (_ ∷ rest) are (suc k) = are_small rest (grind_qf only are) k
+
+has_word : (k : ℕ) → k < 45 → HasWord code_image (code_start + 4 * k) (get_or whole_words k 0)
+has_word k inside = record {
+  is_word = are_small whole_words refl k;
+  byte = λ i low.
+      let index : (code_start + 4 * k + i - code_start) / 4 ≡ k = omega only low in
+      let rest : (code_start + 4 * k + i - code_start) % 4 ≡ i = omega only low in
+      let within : in_range (range code_start 180) (code_start + 4 * k + i) ≡ true =
+        grind_qf only (inside, low) in
+      rw (within, index, rest) refl;
+  is_code = λ i low. grind_qf only (inside, low);
+}
+
+has_out : (k : ℕ) → k < 26 → HasWord code_image (code_start + 4 * k) (get_or out_words k 0)
+has_out k inside =
+    subst (HasWord code_image (code_start + 4 * k)) (get_or-front out_words (back_words 0) k inside)
+      (has_word k (omega only inside))
+
+has_back :
+    (k : ℕ) → k < 19 → HasWord code_image (code_start + 4 * (k + 26)) (get_or (back_words 0) k 0)
+has_back k inside =
+    let order : k + 26 ≡ 26 + k = omega in
+    subst (HasWord code_image (code_start + 4 * (k + 26)))
+      (ap (λ n. get_or whole_words n 0) order ∙ get_or-back out_words (back_words 0) k)
+      (has_word (k + 26) (omega only inside))
+
+-- The registers: Rattle's stack pointer, the block and the end of the stack's room.
+abbrev pub registers_of : ℕ → ℕ
+registers_of number =
+    cond (eqb number 4) (2 ^ 41 + 2 ^ 16)
+      (cond (eqb number 10) (2 ^ 41 + 2 ^ 17) (cond (eqb number 15) (2 ^ 41 + 2 ^ 13) 0))
+
+abbrev pub example_ram : ℕ → ℕ
+example_ram = stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at λ _. 0
+
+pub has_room : HasRoom registers_of (2 ^ 42) example_ram (λ _. true) λ _. true
+has_room = record {
+  fits_all = λ number. grind_qf only tt;
+  are_apart = (omega only tt, omega only tt, omega only tt, omega only tt, omega only tt);
+  may_use = λ _ _. (refl, refl);
+}
+
+abbrev pub example_start : Cpu Registers
+example_start = record {
+  registers = record {
+    x = registers_of;
+    sp = 2 ^ 42;
+    pc = code_start;
+    n = false;
+    z = false;
+    c = false;
+    v = false;
+    q = λ _. 0;
+  };
+  bytes = example_ram;
+}
+
+knows_start : Knows (code_start + 4 * 0) (2 ^ 42) (handed registers_of) example_ram example_start
+knows_start = record {
+  at = refl;
+  has_sp = refl;
+  has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+      (refl, tt))))))))))))));
+  has_ram = refl;
+}
+
+is_apart : (which : Silent) → ¬ (getpid_at ≡ place_of example_quiet which)
+is_apart asks_error same = omega only same
+is_apart adds_zero same = omega only same
+is_apart tells_self same = omega only same
+is_apart detaches_itself same = omega only same
+is_apart tells_id same = omega only same
+is_apart tells_task same = omega only same
+is_apart opens_map same = omega only same
+is_apart closes_map same = omega only same
+
+-- The block's first word is then the number, in its low 32 bits.
+pub gets_its_number :
+    Runs
+      (loose_chip example_quiet)
+      code_image
+      (plain (λ _. true) λ _. true)
+      (HasCalled registers_of (2 ^ 42) example_ram getpid.does)
+      example_start
+gets_its_number =
+    calls_c registers_of (2 ^ 42) example_ram has_room {quiet = example_quiet} {image = code_image}
+      {function = getpid.does} code_start getpid_at getpid_at 0 refl (omega only tt) has_out
+      has_back (load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at λ _. 0) (omega only tt)
+      (λ _ there. arrives there) refl refl is_apart
+      (λ n. omega) knows_start

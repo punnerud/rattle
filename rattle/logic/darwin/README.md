@@ -34,8 +34,9 @@ A module only says what a proof uses. It says nothing about any other use of the
 | 15 | `pthread_exit` | It doesn't come back, and the thread ends. |
 | 16 | `task_self_trap` | It gives the name of the process's task port, the same each time, and changes nothing of the program's memory. |
 | 17 | `_kernelrpc_mach_vm_map_trap` | For the caller's own task, a size above 0, a mask of 16 KiB - 1 or 2 MiB - 1, `VM_FLAGS_ANYWHERE`, read and write, and 8 bytes that hold 0 for the address: either it gives 0, those 8 bytes hold a multiple of the mask + 1, and whole pages for the size are new there and zero, or it gives another number and nothing is mapped. |
+| 18 | `pread` | Only for 0 bytes at offset 0: it changes none of the program's memory, and gives 0 or -1. |
 
-A call changes nothing else of the program's memory but `errno`, and nothing here says what `errno` holds. For `read` and
+A call changes nothing else of the program's memory but `errno`, and nothing here says what `errno` holds. For `read`, `pread` and
 `write`, `compiler/backend/arm64/darwin/specs/System.antt` does (`tells`). The modules state the numbers. What happens to memory and to other threads is stated where the services are, in
 `refinement/threads/src/Machine.antt`.
 

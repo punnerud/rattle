@@ -9,7 +9,7 @@ on:
         description: 'the commit to check (empty: the head of the branch that this is started on)'
         default: ''
       parts:
-        description: 'some of: arm64 x86 recheck hardware x86-all o3 quick. `all` is the first four, and `all o3` adds one. Only with `all` can it end in a pass'
+        description: 'some of: arm64 recheck hardware x86 x86-all x86-tests o3 quick shared library. `all` is the first three, and `all o3` adds one. Only with `all` can it end in a pass'
         default: 'all'
       from_nothing:
         description: 'before a release: build all tools again, compare them with the kept ones, and take no step from an earlier run'
@@ -57,6 +57,11 @@ jobs:
       x86-theorems: ${{ steps.plan.outputs.x86-theorems }}
       x86-all: ${{ steps.plan.outputs.x86-all }}
       x86-all-groups: ${{ steps.plan.outputs.x86-all-groups }}
+      x86-tests: ${{ steps.plan.outputs.x86-tests }}
+      x86-tests-groups: ${{ steps.plan.outputs.x86-tests-groups }}
+      shared: ${{ steps.plan.outputs.shared }}
+      x86-shared: ${{ steps.plan.outputs.x86-shared }}
+      library: ${{ steps.plan.outputs.library }}
       o3: ${{ steps.plan.outputs.o3 }}
       o3-wrong: ${{ steps.plan.outputs.o3-wrong }}
       quick: ${{ steps.plan.outputs.quick }}
@@ -117,7 +122,7 @@ jobs:
 
   build:
     needs: plan
-    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes' || needs.plan.outputs.o3 == 'yes' || needs.plan.outputs.quick == 'yes'
+    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes' || needs.plan.outputs.x86-tests == 'yes' || needs.plan.outputs.o3 == 'yes' || needs.plan.outputs.quick == 'yes' || needs.plan.outputs.shared == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
@@ -268,7 +273,7 @@ jobs:
 
   x86-ground:
     needs: [plan, build]
-    if: needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes'
+    if: needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes' || needs.plan.outputs.x86-tests == 'yes' || needs.plan.outputs.shared == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
@@ -382,6 +387,116 @@ jobs:
           ground-sum: ${{ needs.x86-ground.outputs.sum }}
           pack: 'yes'
 
+  # The original's own checks that are no steps of a proof: reference/check.sh, two tests of how its specs are kept, and its smaller AnTT libraries.
+  x86-original:
+    needs: [plan, build]
+    if: needs.plan.outputs.x86 == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: x86-original
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+
+  # All proofs here rest on AnTT. These are its own tests, from its sources, with none of the tools above.
+  antt-tests:
+    needs: plan
+    if: needs.plan.outputs.x86 == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: The toolchain that rust-toolchain.toml names, and AnTT's dependencies
+        run: cd antt && rustup toolchain install && cargo fetch --locked
+      - name: Run the tests
+        run: RUN=$GITHUB_RUN_ID python3 -B rattle/tools/ci-proofs/ci_proofs.py run antt-tests "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-antt-tests
+          path: ${{ runner.temp }}/out/antt-tests.json
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
+
+  # The standard library's theorems for aarch64-macos, from nothing, by a compiler that this job builds for that target (mac-library.sh).
+  library:
+    needs: plan
+    if: needs.plan.outputs.library == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      THREADS: '4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Fetch the seed and check its sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$SEED_RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$SEED" --dir "$RUNNER_TEMP"
+          echo "$SEED_SHA256  $RUNNER_TEMP/$SEED" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/$SEED"
+      - name: Rust, as antt/rust-toolchain.toml names it
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          cd antt
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustup target add x86_64-unknown-linux-musl
+          nproc; free -m; df -h /
+      - name: Build the compiler and prove the library with it
+        run: LIBRARY_SEED="$RUNNER_TEMP/$SEED" RUN=$GITHUB_RUN_ID python3 -B rattle/tools/ci-proofs/ci_proofs.py run library "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-library
+          path: ${{ runner.temp }}/out/library.json
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
+
+  # The crates that the Mac compiler ships with the original's files, whose theorem no part for ARM64 proves.
+  x86-shared:
+    needs: [plan, build, x86-ground]
+    if: needs.plan.outputs.shared == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.x86-shared) }}
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: x86-shared-${{ matrix.group }}
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
+          ground: x86-ground
+          ground-sum: ${{ needs.x86-ground.outputs.sum }}
+          pack: 'yes'
+
   # The other crates of the compiler, from the build files. No other part has these theorems for x86-64.
   x86-all:
     needs: [plan, build, x86-ground]
@@ -403,6 +518,33 @@ jobs:
       - uses: ./.github/actions/proof-part
         with:
           job: x86-all-${{ matrix.group }}
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
+          ground: x86-ground
+          ground-sum: ${{ needs.x86-ground.outputs.sum }}
+          pack: 'yes'
+
+  # The compiler's own tests, whose functions have theorems too. To be run by name, before a release.
+  x86-tests:
+    needs: [plan, build, x86-ground]
+    if: needs.plan.outputs.x86-tests == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.x86-tests-groups) }}
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: x86-tests-${{ matrix.group }}
           tools-sum: ${{ needs.build.outputs.tools-sum }}
           reuse: ${{ needs.plan.outputs.reuse }}
           ground: x86-ground
@@ -646,7 +788,7 @@ jobs:
 
   # It always runs, and fails unless every expected step has a result from this run. A skipped job is a fault too.
   verdict:
-    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, arm64-model, x86-ground, x86-theorems, x86-all, o3-ground, o3-theorems, o3-wrong, o3-recheck, quick-ground, quick-theorems, quick-wrong, quick-recheck, recheck, hardware]
+    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, arm64-model, x86-ground, x86-theorems, x86-original, antt-tests, library, x86-shared, x86-all, x86-tests, o3-ground, o3-theorems, o3-wrong, o3-recheck, quick-ground, quick-theorems, quick-wrong, quick-recheck, recheck, hardware]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 60

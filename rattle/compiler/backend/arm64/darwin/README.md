@@ -6,6 +6,7 @@ libSystem. It stands where upstream has the model of Linux.
 | File | Contents | Trusted |
 |---|---|---|
 | `specs/MachO.antt` | `parse`: segments, entry point and pointers, read from the file's bytes | yes |
+| `specs/Opcodes.antt` | `opcodes_at`: the pointers of a file that lists them in the older format, `LC_DYLD_INFO_ONLY` | yes |
 | `specs/Dyld.antt` | `IsLoaded file process`: the process at the entry point | yes |
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
 | `specs/Freed.antt` | `freed_on_darwin`: which pages of a range macOS is asked to unmap | yes |
@@ -23,6 +24,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Parsing.antt` | `parses`: `parse` finds the plan in those bytes | proved |
 | `lemmas/Linked.antt` | `linked_image`: a program is an `Image` once macOS has loaded a file with `IsLinked objects names file`, which `macho_image`'s `write` ensures | proved |
 | `lemmas/Complete.antt` | Any plain program has such a file and a process that loads it | proved |
+| `lemmas/Opcodes.antt` | `reads_back`: the pointer that `dyld` writes is what the program then loads. `negative_addend`: also if the addend is negative | proved |
 | `lemmas/Binding.antt` | `is_bound`: the table holds the addresses of the imports, in their order | proved |
 | `lemmas/Words.antt` | The words of the start code | no |
 | `lemmas/Start.antt` | `start_runs`: start code in arm64 words that writes the settings, run on the processor's model | proved |
@@ -57,12 +59,20 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs. `add_checked_implements`: the second meets every premise of `arm64_implements`. `there_is_one` and `there_is_a_sum`: each has a file and a process | proved |
 | `lemmas/Reading.antt` | Safety, step by step, of a `main` that loops, calls and loads from a static | proved |
 | `lemmas/Table.antt`, `TableCode.antt` | A `main` with a loop over a static table and a call, that it's safe, and its code | proved |
-| `lemmas/Tabled.antt` | What is common to the linked programs of the next two rows, for any such `main` | proved |
+| `lemmas/Tabled.antt` | What is common to the linked programs of the next rows, for any such `main` | proved |
 | `lemmas/Joined.antt`, `ThreadedWhole.antt` | The six routines linked beside any such program, and `threaded_program_follows`, `threaded_program_runs` and `threaded_ends_with_42` | proved |
 | `lemmas/TableWhole.antt` | `table_program_follows`: that program, linked, meets every premise of `program_follows`. `table_program_runs`: it has a file and a process | proved |
 | `lemmas/Speaking.antt` | Safety, step by step, of a `main` that makes system calls, whatever they answer | proved |
 | `lemmas/Saying.antt`, `SayingCode.antt` | A `main` that writes a static and exits, that it's safe, and its code | proved |
 | `lemmas/SayingWhole.antt` | `saying_program_follows` and `saying_program_runs`: the same of that program | proved |
+| `lemmas/Hearing.antt`, `HearingCode.antt` | A `main` that reads into a static and exits, that it's safe, and its code | proved |
+| `lemmas/HearingWhole.antt` | `hearing_program_follows` and `hearing_program_runs`: the same of that program | proved |
+| `lemmas/HandedWhole.antt` | `handed_program_follows` and `handed_program_runs`: a program to which MIR gives the arguments and the environment, in a process with one of each | proved |
+| `lemmas/Adapting.antt`, `Adapted.antt` | `adapter_runs`: the adapter, `_call_c` and the stub, run on the processor's model, do what MIR says of a call of C | proved |
+| `lemmas/Asking.antt`, `AskingProgram.antt`, `AskingCode.antt`, `AdapterCode.antt` | A `main` that calls `getpid` through `extern "C"`, that it's safe, its code, and the adapter's | proved |
+| `lemmas/AskingWhole.antt` | `asking_program_follows` and `asking_program_runs`: the same of that program | proved |
+| `lemmas/Copying.antt` | `copying_is_not_covered`: the check that no word writes SP refuses a `_call_c` that copies arguments to the stack | proved |
+| `lemmas/Stepping.antt`, `Entered.antt`, `CalledFromC.antt`, `EnteredCode.antt`, `Within.antt`, `EnteredWhole.antt` | `enter_gives_back`: `_enter`, the way in from C, gives C its SP and registers back, if `_lend`, `_take_back` and the code that C asked for come back | proved, on those premises |
 | `lemmas/Checked.antt` | `panics_is_outside`: a panic with a message is outside the theorem because the check refuses it | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -137,12 +147,18 @@ Such a program needs one premise more, `HasThreads`: what macOS promises of the 
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
+- **Foreign functions** may be in the program if each has code that is shown to do what MIR says of it
+  (`HoldsForeign`), wherever libSystem is. That code may call the C functions in the list `called`. The model has only
+  those that compute a number from their arguments (`Computes`): they come back, call nothing of the program's, leave its
+  memory alone and may change `errno`. **Only one call has such
+  a proof**, `getpid()` in the example `AskingWhole.antt`, so no other program that calls C is covered.
 - **The check** is `keeps_to` (`Quiet.antt`), with the calls that the program has routines for (`Uses`). It refuses a
   function with any other system call in it, and one with a mapping, a thread, a wait or a wake unless the program is
   linked with the six routines for those. A program has all six or none. A panic with a message calls `write`,
   so it passes only with that routine. A bare `abort` always passes, since the backend has a trap for it.
 - **`HasNames`** says which import is which: `_exit`, `sigaction`, then `read` and `write` if they are used, and
-  `__error` and `OSAtomicAdd32` if either is. With threads, `thread_names` follow from the seventh on.
+  `__error` and `OSAtomicAdd32` if either is. With threads, `thread_names` follow from the seventh on. `pread` comes
+  after those, with `read`. A C function's address is among the first 32.
 - **A failure is told with Linux's number for the error**, since that is what `std` compares it with. libSystem gives -1
   and puts its own number in `errno`. The routine then asks `__error` where that is and `OSAtomicAdd32` what is there, and
   looks it up in a table of its own (`LastError.antt`), which is the one of `std`. A number that isn't in it is told as
@@ -159,15 +175,21 @@ Such a program needs one premise more, `HasThreads`: what macOS promises of the 
 - Every program here has 256 MiB of tables, as `rattle` gives a program unless it is told otherwise.
 - **`gives_room` is a premise**: libSystem's functions have the room that they need where SP is a multiple of 16 with
   64 KiB of the process's stack below it. `IsLoaded` says that `dyld` leaves SP so, and `has_room_first` uses it.
-- **The start code** is another one (`Opening.antt`, 81 words). It fills in the pointers and the settings, asks to
-  ignore SIGPIPE, and looks at the answer: if that failed, it stops with a trap. `main`'s stack ends 64 KiB below the
-  SP that `dyld` gives. If that isn't above the program, it stops with a trap as well. So `main` uses the main thread's own stack,
-  and libSystem has what is above and below it.
+- **The start code** is another one (`Opening.antt`, 108 words). It records where the arguments and the environment lie
+  (`Noting.antt`), fills in the pointers and the settings, asks to ignore SIGPIPE, and looks at the answer: if that
+  failed, it stops with a trap. `main`'s stack ends 64 KiB below the SP that `dyld` gives. If that isn't above the
+  program, it stops with a trap as well. So `main` uses the main thread's own stack, and libSystem has what is above and
+  below it.
 - **`stack_is_given`**: macOS lets the process read and write that stack.
 - The source's target is still `x86_64`, and its system calls are Linux's (`linux_calls`), which such a program doesn't
   make. The backend's theorems have no other.
-- No tables are built at the start (`no_holes`), there are no arguments (`no_inputs`), and the start code has no guard
-  page: the compiled code compares with a limit before it uses its stack.
+- **`GivesInputs` says what the program is given.** Either MIR's configuration has no inputs, or it has the arguments
+  and the environment of this process, byte for byte, and then MIR sees them in the three read-only statics that it has
+  for them on Linux too. Two things are asked in the second case: that the loaded program's statics don't clash
+  (as the original's theorem asks), and that the stack is above the program. macOS puts it there, but where it didn't,
+  the process would give up before `main`, and for a program with inputs we haven't proved what MIR says of that.
+- No tables are built at the start (`no_holes`), and the start code has no guard page: the compiled code compares with a
+  limit before it uses its stack.
 
 `Table.antt` has a third program, which shows that the premises can be met. Its `main` adds the entries of a static
 table in a loop that calls `add`, and returns 42. It makes no system call.
@@ -197,6 +219,34 @@ the answer away, so it shows nothing of what a program can read from it.
 static, and the program is safe with any bytes and any answer. It doesn't look at them, so it shows nothing of a program
 that computes with what it has read.
 
+`HandedWhole.antt` is for `gives_these`: the program of `Sum.antt`, whose MIR is given one argument, `p`, and one variable,
+`A=1`. `handed_program_follows` is about any process with those two whose stack is above the program, and
+`handed_program_runs` about one that there is, without a premise. **The program doesn't look at what it's given**, so this
+shows that the premises hold together, and nothing of a program that reads its arguments. That no placement of the three
+statics is a fault, and that they leave nothing to clean up, is the original's own test (`starts_fresh` in
+`refinement/behavior/tests`, and `starts_defined` beside it).
+
+`AskingWhole.antt` has a sixth, the first that calls C: `getpid()` through `extern "C"`, then the status 146.
+`asking_program_follows` says the same of it, in any process where `dyld` gives `getpid` an address outside the program that
+isn't one of the two functions that find a failure's number (`AreApart`). `asking_program_runs` has no premise.
+
+- **What it takes for granted of `getpid`**: it returns, with a number of 32 bits that is the same each time, needs at most
+  64 KiB below SP, and keeps the registers that Apple's convention says (`specs/Called.antt`). The code of C isn't looked at.
+- **Covered**: functions like that one, without arguments, which don't change the program's memory and don't call back.
+- **Open**: arguments, on the stack and in registers, callbacks, functions that read or write the program's memory, `errno`,
+  and results that change from call to call.
+- **Each routine goes back by `RET X16`**, with the address that it takes from the program's own stack, and so does
+  `_call_c`. The jumps to libSystem's functions, and between a routine and its stub, stay `BR`.
+- **The adapter's and `_call_c`'s words are written out in these files.** `_call_c` has 45 words here. The one that the
+  opt-in compiler with the proved encoder links has 58, with a loop for arguments on the stack that moves SP. The check of
+  the linked words refuses it (`copying_is_not_covered`), so no theorem here is about a program that calls C as that
+  compiler links it. The compiler that ships by default has another call sequence, and nothing here is about that.
+- **Not claimed**: that `_call_c` clears its note, the word that says that C is running. `IsBack` leaves that place out.
+  It belongs to callbacks, where the note is read.
+- **Its wrong variants**: `tests/wrong.py` has 18, all refused, and 18 of those refusals count: each comes at the contract
+  that was changed, at a claim about what the code does, or at what a word means. A lemma that spells the old word,
+  a missing name, or types that no longer fit show nothing.
+
 `Checked.antt` shows what stays outside. A function that checks something, writes a message and aborts is refused
 (`panics_is_refused`), and a program with it can't have `Suits` without a routine for `write`, because of the field
 `keeps` alone (`panics_is_outside`). With one it passes the check (`panics_is_taken`). The same function without the
@@ -207,16 +257,45 @@ calls and `linux_calls`, the size of a page (4 KiB there, 16 KiB here), the memo
 each premise that says `is_for_x86` (`FitsBackend`). None of that matters to a program without system
 calls, mappings and threads, so it is left for the steps that need it.
 
+## The way in from C
+
+C reaches the program's code through `_enter`: when it calls back, and when it calls a function of a Rattle library.
+`enter_gives_back` (`EnteredWhole.antt`) follows all its 74 words on the processor's model. C gets back SP, X19 to X30 and
+V8 to V15, and finds in X0, X1 and V0 to V3 what the code left for it.
+
+- **The words are the runtime's.** `is_what_is_written` says that they are what `enter` in `runtime/specs/Darwin.antt`
+  writes, and `has_enter` that a linked program has them, with a `BL` to each of the two routines that the linker chose.
+- **X21 and X22 don't matter.** The program's code may use them as it likes. `_enter` finds its frame again by the word at the
+  SP that the code got, and the frame has all of C's registers, these two as well.
+- **Premises about our own code**: `_lend`, the program's code and `_take_back` each come to the word after the call to it. They
+  may ask the kernel on the way (`Way`), and what the thread may read and write can be something else afterwards, as when
+  `_lend` maps a stack. After each of them the thread still has the block, the frame and the 4096 bytes below the block (`IsReady`).
+  **None of this is proved from the two routines' own words.** `hosted` proves which instructions each of them is
+  (`Lends` and `TakesBack` in `abi/ffi/hosted/specs/Entry.antt`), but not what those do.
+- **That they leave SP and `_enter`'s frame alone is no premise where they run with rights that leave the frame out**
+  (`code_keeps`, `lend_keeps`, `take_back_keeps`, by `Within.antt`): no step of theirs writes SP or what they may not write.
+  This covers only a stretch that asks the kernel for nothing. `_lend` asks it when it maps a stack, and so may the program's
+  code, so for those it is still a premise.
+- **What it assumes about C** is 22 [below](#what-is-assumed).
+- **Its wrong variants**: `tests/wrong.py` has 7, all refused. 5 of those refusals count: registers that come back from the wrong
+  place, SP off by 16 at the return, V14 and V15 left out, the block kept in X21 while the code runs, and X22 stored in the
+  block's place. The other 2 let the code write the word at its SP, or C's registers in the frame, and show only that these premises are used.
+- **Not said**: what the code does with the arguments, that a panic ends the program before C is reached, and anything
+  about `from_c`, by which a thread's end comes in.
+
 ## `read`, `write` and `exit_group`
 
 `Served.antt` proves a routine for each, of any program: it makes the one request that MIR's call asks for, with the same
 bytes, and gives back its result. `Routed.antt` finds the words in a linked program, and `Serving.antt` gives them to the
 theorem above.
 
-- **What isn't covered**: every other system call, arguments, environment and C. A program
+- **What isn't covered**: every other system call, and C but for what `AskingWhole.antt` lists. A program
   with one of those is refused by the check, and still goes through the runtime's C code.
 - The runtime that ships still makes these calls through its own C code. These routines give the same error numbers, and
   don't replace it yet.
+- **`read` is two routines behind one test** (`asking_words` in `Routed.antt`, 190 words). With room it calls `read`. With none it
+  calls `pread` with the count as the offset, both 0, and has a table of its own where the two errors for a file without a position
+  are 0. See "A read with no room" below.
 - The two calls after a failure are steps of the processor here (`darwin_chip` in `specs/Chip.antt`), since they ask the
   kernel for nothing and MIR allows no second request. Such a step is possible only outside the program's image.
 
@@ -228,6 +307,10 @@ theorem above.
   of 16 KiB there may be no room for the larger alignment. `write` accepts such a program, and then nothing here is about it.
 - The first two programs are without variables, thread locals and arguments, and neither `main` reads the constant.
   `Starts.antt` is about any program with that start code and no thread locals.
+- **That the strings lie one after another is assumed** (10 below), not checked. The start code could compare each pointer
+  with the end of the string before it, and give up before `main` where they differ, as it does without room for a stack.
+  Then it would be a refusal and no assumption, also for the restricted process of 10, where the assumption is false. What it takes is a loop inside the scan's loop, and MIR's first memory for
+  a process that gives up, whose strings then lie anywhere: `IsLaunched` has their places and their bytes in one record.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
 - A plan holds one table of 1 to 2048 imports, names below 1 KiB, a file below 4 GiB and no alignment past
   16 KiB. `Complete.antt` also wants no thread locals, and at most 1 GiB before the zeroed
@@ -274,6 +357,14 @@ for a program that has them. What that takes for granted:
   SP, where `main`'s stack ends. No theorem about a program takes it: it is what makes "C changes none of the program's memory"
   fair to assume. `tests/rattle-mac/spawns/stacks.c` compares SP with what is mapped while a program runs, which is a
   measurement and no proof.
+- **A new thread sees what was stored before it was started.** Two barriers here are ours: a `DMB ISH` right before the
+  call of `pthread_create`, and another as the new thread's first word. For them to order anything, the new
+  thread must begin because of the call, by something that it gets from memory which the call wrote, such as its argument.
+  That happens in libSystem and the kernel, so it is assumed. POSIX says it outright: `pthread_create` is on the list of
+  functions that synchronize memory (XBD 4.12). A program that C starts its threads for, by `../../runtime/darwin/threads.c`,
+  has no barrier of ours and rests on that promise alone. In `order`, `starts` is this assumption.
+  The three words that the spawning thread leaves are stored by `STLR`. With the barrier, `STR` would do as well, but the
+  original's thread model asks for each as an atomic write, and on ARM64 the proof takes only an ordered access for that (`Orders`).
 - **These premises don't contradict each other**: `ThreadExample.antt` has one kernel that is as `IsDarwin` and `HasThreads`
   say, with a thread that starts another, maps pages in both ways, waits and wakes. That macOS is like it stays an assumption.
 - **The import's address is in the image** (`slot_is_fixed`), as bytes that never change. The original's image doesn't
@@ -305,6 +396,9 @@ following.
 
 1. A file that `parse` takes is read by the kernel and `dyld` as `parse` reads it. `tests/compare.py` compares
    it with Apple's tools on a few programs.
+   That takes in the list of pointers in both formats that `dyld` knows: the chained one, which `macho_image` and `ld` write, and
+   the older `LC_DYLD_INFO_ONLY`, which [`macho`'s `write`](../../macho/README.md) writes. `Opcodes.antt` has the meaning of each opcode from
+   Apple's published source of `dyld-1378`, and refuses every opcode that `write` doesn't use. If Apple drops the older format, `write` has to change.
 2. The commands that `parse` skips (symbols, exports, function starts, versions, the signature) change neither
    memory nor the entry point.
 3. Nothing of the program runs before its entry point. `parse` refuses initializers, thread locals and
@@ -324,14 +418,22 @@ following.
    above SP, and `execve` takes at most 1 MiB of them. `write` asks for 16 MiB. `tests/run.py` fills the environment
    and writes to every word of the 8 MiB that `main` may use.
 10. The entry point gets `argc`, `argv` and `envp` in X0 to X2. Both lists end in a null pointer, `envp` starts
-    where `argv` ends, and the strings end in a zero.
+    where `argv` ends, and the strings end in a zero. **The strings lie one right after another**: the arguments in their
+    order, then the environment, all of it above the lists and in the stack. **At least a word lies between SP and `argv`**:
+    the kernel puts `argc` there. Apple's documents promise neither. Both were read in `exec_copyout_strings`, in
+    `bsd/kern/kern_exec.c` of XNU 12377.121.6, the newest that Apple has published. The macOS 26.7.2 that the tests ran on
+    has 12377.161.15. There a test found the first with six shapes of them, up to 2000 arguments and 500 variables. MIR has
+    them as one array of bytes, as on Linux, so it has to be so.
+    **It isn't so for a restricted process with a variable whose name begins with `DYLD_`.** `dyld` takes those out of `envp`
+    and leaves their strings (`pruneEnvVars` in `dyld/DyldProcessConfig.cpp` of dyld 1378). A program signed with the hardened
+    runtime is such a process, and a test on macOS 26.7.2 saw the gap. **No theorem here covers that start.**
     The control register of floats, FPCR, is 0, here and in a new thread, and libSystem leaves it so: rounding to
     nearest even, subnormals kept, and no default NaN. `../model` has no such register, and its floats assume this.
     `../model/tests/compare.py` reads it in a process and in a new thread.
 
 **libSystem** (`System.antt`)
 
-11. Ten functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `write`,
+11. Eleven functions do what their row in `service_for` says: `_exit`, `mmap`, `munmap`, `read`, `pread`, `write`,
     `sched_yield`, `os_sync_wait_on_address`, `os_sync_wake_by_address_any` and `_all`, and `sigaction`. What each
     one's arguments ask for, and what it may give, is in [`logic/darwin`](../../../../logic/darwin/README.md), which
     numbers its own assumptions.
@@ -340,7 +442,7 @@ following.
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
     At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
 14. A failed call gives -1. `sigaction` may fail too, so the code before `main` has to look at what it gives, and end the
-    process if SIGPIPE isn't ignored. After a failed `read` or `write` the thread's `errno` is the number of the failure, above
+    process if SIGPIPE isn't ignored. After a failed `read`, `pread` or `write` the thread's `errno` is the number of the failure, above
     0 and below 2^31. The model has it beside the registers, as a part of the thread's state.
 15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
 16. `os_sync_wait_on_address` needs macOS 14.4.
@@ -354,7 +456,8 @@ following.
     - **The start code and the runtime install none.** `sigaction` in the model takes nothing but `SIG_IGN` for SIGPIPE.
       A panic and an overflow end the process by the signal's default action, and a guard page does too.
     - **A program that the theorems cover can't install one.** `keeps_to` refuses the system call `rt_sigaction`, and
-      `Suits` refuses foreign code. `std` has nothing for it either: `std::signal` reads signals from a descriptor.
+      the C functions that the model lets a program call (`Computes`) only compute a number. `std` has nothing for it
+      either: `std::signal` reads signals from a descriptor.
     - **Foreign code can**, also with a function that is written in Rattle, by calling C's `signal` or `sigaction`. Then
       the handler has to put `errno` back, as POSIX asks of handlers. That is an assumption about foreign code.
     - `rattle-build` installs one in a Rust program that calls Rattle, to say what a SIGILL or SIGTRAP means. It puts
@@ -370,9 +473,20 @@ following.
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
 21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16.
 
-**A read with no room** from a datagram socket throws a waiting datagram away on macOS, where Linux leaves it. The C shim
-answers 0 there without asking macOS, and the routine for `read` here doesn't yet. The model says nothing of datagrams, so no
-theorem tells the two apart. It has to be settled before the routine takes the shim's place.
+**For code that C calls** (`HasRun` in `CalledFromC.antt`, a premise of `enter_gives_back`)
+
+22. C that the program's code calls in turn leaves two places alone: the 8 bytes at the SP that the code got from `_enter`, and
+    the 272 bytes at the end of `_enter`'s block, with C's registers and what `_lend` wrote. `program_follows` doesn't use
+    this: it says nothing of a program that C calls back.
+
+**A read with no room** is a `pread` of 0 bytes at offset 0 here, since macOS's `read` of 0 bytes throws a datagram away that
+waits in a socket, and Linux's leaves it. MIR's trace has it as the `read` that the program asked for (`reads_nothing` in
+`service_for`), so for such a call this assumes that `pread` does what an empty `read` may do. `pread` fails where a file has no
+position, with `ESPIPE` for a pipe or a socket and `ENXIO` for a terminal, and Linux's `read` gives 0 there. So those two are told as 0
+(`empty_number`), and every other failure is told as for any call: a bad file number still gives -9. That these are the two, and that
+no datagram is lost, comes from a test on macOS 26.7.2, and Apple's manual doesn't promise it. The model says nothing of
+datagrams, so no theorem tells the two functions apart. One answer differs: an empty read of a kqueue gives 0 here, where Darwin's
+`read` gives `ENXIO`.
 
 Not described: other thread functions than these, signals, what `errno` is after any other call, and any call that isn't
 named above.
@@ -388,6 +502,8 @@ It also lets `grind` look for a contradiction in the premises, and in one case w
 `tests/threads.py OUT` does the same for a change to `refinement/threads`: a process may now start with a stack, as on
 macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). `starts_inside` in `Kept.antt` shows it of the process
 that `program_follows` is about.
+It also has 18 changes to what `threads_never_race` says: that a step leaves the other threads' pictures as they are, that no two
+threads race along a run, and that two atomics on a common byte are on the same bytes unless the source mixes sizes.
 
 The changes to `runtime/theory`, `runtime/specs` and `refinement/threads` are in files that x86 uses too. They were checked
 for x86-64 on an M1 on 24 December 2026, with everything else that has changed since `main`: contracts, theorem and typing of all 77
@@ -395,7 +511,7 @@ crates that have a theorem and that a change reaches, `rattle` among them. The r
 second checker hasn't read it. 39 of the crates were checked at `63fd5984a`, and the others at `f48b8d648`, after
 a change to a proof of `runtime_theory` that doesn't reach the 39.
 
-`tests/programs.py OUT` lets `write` make the files of the four programs from the objects that the theorems are about,
+`tests/programs.py OUT` lets `write` make the files of the five programs from the objects that the theorems are about,
 which the prover computes in about a quarter of an hour. It runs the files and asks `codesign` about the signature.
 With names after OUT and FOLDER, it does so for these programs alone.
 
@@ -405,13 +521,23 @@ the code, were killed. Each ran with a limit of 20 seconds and `ulimit -v 450000
 `tests/programs/failing.c` has been run once too, with the same limits. It calls the routine for `write` where the call
 fails: a file that isn't open gives -9, and a full pipe -11, where macOS's own number is 35. That time it was built by
 itself, from words that were then found in the file of `saying`, all but the three distances that the linker fills in.
-No failure of `read` has been tried. `hearing` isn't among the programs of `tests/programs.py`, and `main`, `sum` and `table`
-haven't been made again since the routines for `write` and `exit_group` came in.
+`hearing` has been run so too, once, with the start code that looks at the arguments: it took 3 bytes from a pipe, left the
+other 2 there and ended with 42. Its two changed copies were killed. `failing.c` was then linked with the file's own routines, and
+all 14 of its cases went as expected: three failures of `read`, and eight reads with no room, among them one from a file
+that isn't open (-9), one from a folder (-21) and one where a datagram waits, which is still there afterwards. `main`, `sum`,
+`table` and `saying` haven't been made again since the start code began to look at the arguments.
+
+`tests/opcodes.py FILE...` compares what `Opcodes.antt` reads from executables of `macho`'s `write` with what `dyld_info -fixups` prints. Then it gives one
+of them lists of opcodes that have to be refused. With `--wrong` it changes the meaning of an opcode in the model, which has to show. It isn't
+part of `check.sh`, since it needs files that `write` has linked.
 
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what
 it was given, fills the registers that it needn't keep, uses its stack down to the limit, or follows two
-pointers that the loop filled in.
+pointers that the loop filled in. Eight more trials have the start code of `Opening.antt`, and three of its scan: a `main`
+reads what the start code recorded, with one variable, with an empty argument and an empty variable, and with 2004
+arguments beside 1000 variables of a kilobyte. All 22 went as expected on macOS 26.7.2, each with a limit of 20 seconds and
+of 450,000,000 KiB of addresses.
 
 ## Origins
 

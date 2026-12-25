@@ -55,10 +55,13 @@ base_slices compiler/base/slices core std
 specializer {P}quick-specialize core layout recipes mir_library codegen fallback resume specializer_passes specializer_rules folded static_loads base base_slices stack walk goal_lemmas std_lemmas limits mir std
 x64_encode {B}x86/encode core parts x64 machine x64_support goal_lemmas std_lemmas std
 flat {Q[:-1]} core layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_bytes mid wide_run lanes_theory walk_rules x64_layout_theory x64_select_theory flat_emission flat_ir flat_machine flat_rules flat_stages flat_sweeping fallback object specializer_passes specializer_rules specializer assembler assembler_theory parts x64_encode x64 machine x64_theory base base_slices stack walk goal_lemmas std_lemmas limits mir std arm64_processor arm64_theory arm64_performs
+evidence {P}common/evidence core goal_lemmas std
+lanes {B}build/lanes core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
-GOALS = ("flat_sweeping", "flat_emission", "flat")
+# `lanes` compiles a program's functions in parallel, for each of the three generators.
+GOALS = ("flat_sweeping", "flat_emission", "flat", "lanes")
 # Theorems that ../recheck.py also looks up by name. The theorem of a crate without functions says next to nothing about its
 # lemmas, so the ones that such a crate is there for are named: what Quick's code does, that its words are what was selected, and
 # that the sweeper leaves a program that does the same. `flat_rules` has none like that. Its lemmas are parts of the proofs about
@@ -107,7 +110,7 @@ SCENE, SHOWN = C + "interface/specs/Scene.antt", A + "performs/specs/Shown.antt"
 LINES, SELECTED, ALLOCATED = (Q + f"machine/specs/{f}.antt" for f in ("Lines", "Internal/Selected", "Allocated"))
 SPELLING, SYMBOLS = Q + "machine/specs/Internal/Spelling.antt", A + "performs/specs/Symbols.antt"
 COVERED = Q + "emission/lemmas/Encoding/Covered.antt"
-SPREAD = Q + "emission/lemmas/Encoding/Spread.antt"
+SPREAD, SPREADING = Q + "emission/lemmas/Encoding/Spread.antt", Q + "emission/specs/Spreading.antt"
 STRAIGHT = Q + "emission/lemmas/Straight.antt"
 REACHING = Q + "emission/lemmas/Encoding/Reaching.antt"
 NAMING = "compiler/backend/codegen/optimizing/emission/bytes/lemmas/Naming.antt"
@@ -156,9 +159,9 @@ WRONG = [
     ("a far jump by one word", SPELLING, "(eqb size 8)", "(eqb size 9)", "flat_emission/Leaping"),
     ("later code may read PF", SPELLING, "claims _ Flag.pf = false", "claims _ Flag.pf = true", "flat_emission/Rights"),
     # x86's atomic addition sets the flags, and LDADDAL sets none.
-    ("later code may count on the flags after an atomic access", TARGET,
-     ("resting _ = record { is_read = λ _ _. false }", "flags = λ _ never. absurd (cc only never)"),
-     ("resting host = host", "flags = shown.flags"), "flat_emission/Shared"),
+    ("later code may count on the flags after an atomic access", TARGET, [
+        (TARGET, "resting _ = record { is_read = λ _ _. false }", "resting host = host"),
+        (Q + "emission/lemmas/Target.antt", "flags = λ _ never. absurd (cc only never)", "flags = shown.flags")], None, "flat_emission/Shared"),
     ("ordinary instructions may lose a flag too", COVERED, "counts (Inst.Sync _ _ _ _) _ = false", "counts (Inst.Sync _ _ _ _) _ = false\ncounts (Inst.Op _ _) _ = false", "flat_emission/Covered"),
     # Without the premise, the marker would have to do what the line does. The proof has nothing against it then.
     ("the marker counts as words", SPELLING, [(SPELLING, "→ ¬ (bytes ≡ refusal)", "→ ¬ (refusal ≡ [])"),
@@ -166,8 +169,8 @@ WRONG = [
         (COVERED, "λ _ _ _ _ never _. absurd (never same)", "λ _ _ _ _ _ _. absurd (cc only same)")], None, "Covered"),
     ("an entry that lands one word late", WITNESS, [(WITNESS, "branch_word 2", "branch_word 3"), (WITNESS, "omega 0 2 (then word_11", "omega 0 3 (then word_11")], None, "Witness"),
     ("a constant that goes to the lanes from X1", SPREAD, "0x9E670000 + register", "0x9E670020 + register", "flat_emission/Spread"),
-    ("a constant of 64 bits in lanes of 32", SPREAD, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
-    ("a repeat that goes to V0", SPREAD, "to_all _ register = 0x4E040400 + register * 33", "to_all _ register = 0x4E040400 + register * 32", "flat_emission/Spread"),
+    ("a constant of 64 bits in lanes of 32", SPREADING, "0x4E080400 + register * 33", "0x4E040400 + register * 33", "flat_emission/Spread"),
+    ("a repeat that goes to V0", SPREADING, "to_all _ register = 0x4E040400 + register * 33", "to_all _ register = 0x4E040400 + register * 32", "flat_emission/Spread"),
     ("a spread's line that says X0 is kept", LINES, [(LINES, "set_vec (set_gpr core 0 (bits % 2 ^ 64)) register", "set_vec core register"),
         (STRAIGHT, "IsWellFormed-set_vec (set_gpr core 0 (bits % 2 ^ 64)) register _\n        (IsWellFormed-set_gpr core 0 _ fits (omega only)) (whole-lt", "IsWellFormed-set_vec core register _\n        fits (whole-lt")], None, "flat_emission/Spread"),
     # The encoder's own code. Its functions are refused by `theorem`, or where their contracts are used.

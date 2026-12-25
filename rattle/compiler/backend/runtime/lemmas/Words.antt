@@ -3,9 +3,13 @@
 
 -- Lemmas for the macOS runtime's `Words`.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌%◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.runtime.specs.Words use
-    IsWhole, IsWholeView, View, all_land, extent, lands, put, puts, view
+    IsWhole, IsWholeView, View, all_land, distance, extent, fill, fill_all, jump_word, lands, put, puts, unbound,
+    up_to, view
+from Rattle.runtime.specs.Written use bytes_of, relocation_of, relocations_in
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.runtime.types use
     macos_arm64-words-Fixup as Fixup, macos_arm64-words-Reference as Reference,
     macos_arm64-words-Words as Words
@@ -15,7 +19,7 @@ from native.Bool use leb
 from native.List use get_elem?, get_or, length, set, take
 from native.Numerals use add-one
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -26,12 +30,41 @@ pub after : {before now start : View} (step : View → View)
     → now ≡ step start
 after step this earlier = this ∙ ap step earlier
 
-pub one_more_put : (count : ℕ) {before now start : View}
-    → now ≡ put before
-    → before ≡ puts count start
-    → now ≡ puts (count + 1) start
-one_more_put count {now} {start} this earlier =
-    subst (λ n. now ≡ puts n start) (sym (add-one count)) (after put this earlier)
+-- A word whose value is known is put.
+pub said : {before now : View} {word known : ℕ} → now ≡ put word before → word ≡ known → now ≡ put known before
+said {before} this is = this ∙ ap (λ it. put it before) is
+
+pub puts_more : (words more : List ℕ) (it : View) → puts (words ++ more) it ≡ puts more (puts words it)
+puts_more [] _ _ = refl
+puts_more (first ∷ rest) more it = puts_more rest more (put first it)
+
+pub one_more_put : (words : List ℕ) (word : ℕ) {before now start : View}
+    → now ≡ put word before
+    → before ≡ puts words start
+    → now ≡ puts (words ++ [ word ]) start
+one_more_put words word {start} this earlier =
+    after (put word) this earlier ∙ sym (puts_more words [ word ] start)
+
+-- A loop that writes a word each time.
+pub one_more_round : (count : ℕ) (word : ℕ → ℕ) {before now start : View}
+    → now ≡ put (word count) before
+    → before ≡ puts (up_to count word) start
+    → now ≡ puts (up_to (count + 1) word) start
+one_more_round count word {now} {start} this earlier =
+    subst (λ n. now ≡ puts (up_to n word) start) (sym (add-one count)) (
+      one_more_put (up_to count word) (word count) this earlier)
+
+-- The same, for a loop whose index is a `u32`.
+pub a_round : (word : ℕ → ℕ) {count made : ℕ} {before now start : View}
+    → count < 8
+    → made ≡ word count
+    → now ≡ put made before
+    → before ≡ puts (up_to count word) start
+    → now ≡ puts (up_to ((count + 1) % 2 ^ 32) word) start
+a_round word {count} {before} {now} {start} low is this earlier =
+    let same : count + 1 ≡ (count + 1) % 2 ^ 32 = omega only low in
+    subst (λ n. now ≡ puts (up_to n word) start) same (
+      one_more_round count word (this ∙ ap (λ it. put it before) is) earlier)
 
 mod _ {A : Type 0} where
   pub take_set : (items : List A) (index : ℕ) (it : A)
@@ -83,6 +116,68 @@ mod _ {A : Type 0} where
   get_or_at [] _ _ _ never = absurd (cc only never)
   get_or_at (_ ∷ _) zero _ _ found = cc only found
   get_or_at (_ ∷ rest) (suc index) it default found = get_or_at rest index it default found
+
+pub take_again : {A : Type 0} (count : ℕ) (items : List A) → take count (take count items) ≡ take count items
+take_again zero _ = refl
+take_again (suc _) [] = refl
+take_again (suc count) (first ∷ rest) = ap (first ∷◌) (take_again count rest)
+
+pub take_of_set : (items : List ℕ) (count index it : ℕ) → take count (set items index it) ≡ set (take count items) index it
+take_of_set [] zero _ _ = refl
+take_of_set [] (suc _) _ _ = refl
+take_of_set (_ ∷ _) zero _ _ = refl
+take_of_set (_ ∷ _) (suc _) zero _ = refl
+take_of_set (first ∷ rest) (suc count) (suc index) it = ap (first ∷◌) (take_of_set rest count index it)
+
+pub one_more_filled : (labels : List ℕ) (count : ℕ) (before : List Fixup) (last : Fixup) (words : List ℕ)
+    → fill_all labels count (before ++ [ last ]) words ≡ fill labels count last (fill_all labels count before words)
+one_more_filled _ _ [] _ _ = refl
+one_more_filled labels count (first ∷ rest) last words =
+    one_more_filled labels count rest last (fill labels count first words)
+
+pub filled_in : (labels : List ℕ) (count : ℕ) (it : Fixup) (words : List ℕ)
+    → lands labels count it ≡ true
+    → fill labels count it words
+      ≡ set words it.at (jump_word it.jump (distance it.at (get_or labels it.label unbound)))
+filled_in labels count it words is =
+    ap (λ b. cond b (set words it.at (jump_word it.jump (distance it.at (get_or labels it.label unbound)))) words) is
+
+pub filled_as_is : (labels : List ℕ) (count : ℕ) (it : Fixup) (words : List ℕ)
+    → lands labels count it ≡ false
+    → fill labels count it words ≡ words
+filled_as_is labels count it words is =
+    ap (λ b. cond b (set words it.at (jump_word it.jump (distance it.at (get_or labels it.label unbound)))) words) is
+
+pub and_true : (a : Bool) → a && true ≡ a
+and_true true = refl
+and_true false = refl
+
+pub and_false : (a : Bool) → a && false ≡ false
+and_false true = refl
+and_false false = refl
+
+pub and_assoc : (a b c : Bool) → (a && b) && c ≡ a && (b && c)
+and_assoc true _ _ = refl
+and_assoc false _ _ = refl
+
+pub one_longer : (words : List ℕ) (word : ℕ) → length (words ++ [ word ]) ≡ length words + 1
+one_longer [] _ = refl
+one_longer (_ ∷ rest) word = ap suc (one_longer rest word) ∙ omega
+
+nothing_after : (items : List ℕ) → items ++ [] ≡ items
+nothing_after [] = refl
+nothing_after (first ∷ rest) = ap (first ∷◌) (nothing_after rest)
+
+pub one_more_byte : (words : List ℕ) (word : ℕ) → bytes_of (words ++ [ word ]) ≡ bytes_of words ++ little_endian 4 word
+one_more_byte [] word = nothing_after (little_endian 4 word)
+one_more_byte (first ∷ rest) word =
+    ap (little_endian 4 first ++◌) (one_more_byte rest word)
+      ∙ sym (append_assoc (little_endian 4 first) (bytes_of rest) (little_endian 4 word))
+
+pub one_more_relocation : (main : Symbol) (before : List Reference) (last : Reference)
+    → relocations_in main (before ++ [ last ]) ≡ relocations_in main before ++ [ relocation_of main last ]
+one_more_relocation _ [] _ = refl
+one_more_relocation main (first ∷ rest) last = ap (relocation_of main first ∷◌) (one_more_relocation main rest last)
 
 pub one_more_lands : (labels : List ℕ) (count : ℕ) (before : List Fixup) (last : Fixup)
     → all_land labels count (before ++ [ last ])

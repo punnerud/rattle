@@ -308,7 +308,8 @@ static void put_back(Buf *out, Width w, u32 r) {
 // x86's locked instructions do (Linux maps its fully ordered atomics to the same). rax holds the
 // expected value of a CompareSwap; on a mismatch it gets the old one at the width (all of rax for
 // 32 bits, the low bits for 8 and 16), and the flags are those of `cmp rax, old` at the width. Swap
-// keeps the flags, and after Add they are Unknown. r and the base are not sp.
+// keeps the flags, and after Add they are Unknown. r and the base are not sp. CASAL is a release only
+// where it stores, so DMB ISHLD is always the next word.
 void machine_locked(Buf *out, Flags *flags, LockedOp op, Width w, Address a, Register reg) {
     u32 r = machine_x(reg);
     u32 at = machine_address(out, a);
@@ -327,6 +328,7 @@ void machine_locked(Buf *out, Flags *flags, LockedOp op, Width w, Address a, Reg
         u32 rax = machine_x(Rax);
         put(out, mov_reg(X, SCRATCH, rax));
         put(out, compare_swap(b, true, true, SCRATCH, r, at));
+        put(out, 0xD50339BFu); // dmb ishld
         switch (w) {
         case Bits64:
             put(out, cmp_reg(X, rax, SCRATCH));
