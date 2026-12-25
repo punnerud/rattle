@@ -1,0 +1,185 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The parts of the start, joined: from what `dyld` gives a program to the first instruction of `main`, and from `main`'s
+-- return to C's `exit`.
+--
+-- What is asked of the linked program is what a linker gives: the start is loaded, each call of the start goes by a stub
+-- to the function that it names, and the pair of words that makes the settings' address points there.
+--
+-- The start here fills no tables, as the start of a program without table ids.
+
+use Rattle.arm64_darwin.specs.Dyld
+use Rattle.runtime.specs.Begin as begin
+use Rattle.runtime.specs.Darwin as parts
+use Rattle.assembler.specs.Lemmas.Running
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
+from Rattle.arm64_darwin.specs.Lemmas.Early use Early, view
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
+from Rattle.arm64_darwin.specs.Lemmas.Exiting use ends_with
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear
+from Rattle.arm64_darwin.specs.MachO use File, Name
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.StartCalls use
+    IsStarted, count_symbol, ignore_symbol, leave_symbol, limits_symbol
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, maps_pages, symbol_of
+from Rattle.arm64_darwin.specs.Threads use HasThreads, close_symbol
+from Rattle.arm64_darwin.specs.Turning use start_moves, starting_chip
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
+from Rattle.assembler.specs.Assembler use HasFragment
+from Rattle.assembler.specs.Follows use HasCode, Runs
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked
+from Rattle.assembler.specs.Machine use stored
+from Rattle.object.specs.Code use Code
+from Rattle.object.types use symbol-Runtime as Runtimes, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Inputs use bounds_symbol
+from Rattle.runtime.specs.Made use IsStart
+from RattleBehavior.Behavior use exited
+from RattleDarwin.Exit use code_of
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleThreads.Kernel use Kernel, ends_process
+from RattleThreads.Machine use Host, Process
+from native.Bool use ltb
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
+    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
+    (loaded_start : IsLoaded linked base start) where
+  -- The linked start, part by part.
+  abbrev pub found :
+      HasFragment linked base
+        (begin.starts [] [] main (begin.default_of stack) tables (parts.reserved reserve) 128)
+  found = is_start.meets linked base loaded_start
+
+  -- Where the parts begin, of those whose place depends on the forms that the linker picked.
+  abbrev pub sizes_at : ℕ
+  sizes_at = found.meets.rest.rest.middle
+
+  abbrev pub setting_at : ℕ
+  setting_at = found.meets.rest.rest.rest.middle
+
+  abbrev pub page_at : ℕ
+  page_at = found.meets.rest.rest.rest.rest.middle
+
+  abbrev pub stack_at : ℕ
+  stack_at = found.meets.rest.rest.rest.rest.rest.middle
+
+  -- The word after the call of `main`.
+  abbrev pub ends_at : ℕ
+  ends_at = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle
+
+  abbrev pub moves : (address from to : ℕ) → Bool
+  moves = start_moves base sizes_at page_at setting_at stack_at
+
+  -- What the linker has to give, besides the loading of the start. `ram` is the memory at the start.
+  pub record IsLinked (image : Image) (ram : ℕ → ℕ) (address_of : Name → ℕ) : Type 0 where
+    pub has_code : HasCode image linked
+    pub ignores : IsNear image ram (base + 16) (address_of ignore_symbol)
+    pub limits : IsNear image ram (sizes_at + 12) (address_of limits_symbol)
+    pub counts : IsNear image ram (sizes_at + 36) (address_of count_symbol)
+    pub maps : IsNear image ram (stack_at + 96) (address_of (symbol_of maps_pages))
+    pub closes : IsNear image ram (stack_at + 120) (address_of close_symbol)
+    pub leaves : IsNear image ram (ends_at + 4) (address_of leave_symbol)
+    pub settings : Points image (stack_at + 276) 9 (linked.address (Symbol.Runtime Runtimes.Settings))
+
+  mod _ (abi : Running.Abi (starting_chip moves quiet))
+      (darwin_abi : Running.Abi (darwin_chip quiet))
+      (kernel : Kernel (processor_of (darwin_chip quiet) darwin_abi)) where
+    -- The start's processor differs from `darwin_chip`'s only in the moves of SP, so a kernel of one is a kernel of
+    -- the other.
+    abbrev pub carried : Kernel (processor_of (starting_chip moves quiet) abi)
+    carried = record {
+      service_at = kernel.service_at;
+      Resumes = kernel.Resumes;
+      Forks = kernel.Forks;
+    }
+
+    mod _ (file : File) (process : Dyld.Process) (loaded : Dyld.IsLoaded file process)
+        (host : Host (processor_of (starting_chip moves quiet) abi))
+        (is_carried : host.kernel ≡ carried)
+        (memory writable_memory : (address : ℕ) → Bool)
+        (counts : host.is_loaded ≡ Dyld.counting_stack process memory)
+        (counts_writable :
+          host.is_loaded_writable ≡ Dyld.counting_stack process writable_memory)
+        (linking : IsLinked host.image process.bytes process.address_of)
+        (may_call : Name → (sp : ℕ) → Bool)
+        (is_darwin : IsDarwin darwin_abi kernel host.image process.address_of may_call)
+        (is_started : IsStarted darwin_abi kernel process.address_of may_call)
+        (has_threads : HasThreads darwin_abi kernel process.address_of may_call)
+        -- What the image has to be to `dyld`'s memory: its bytes are the process's, loaded, and not on the stack.
+        (image_is_there : (address n : ℕ) → host.image.bytes address ≡ some n
+          → (process.bytes address ≡ n) × (memory address ≡ true)
+            × (in_range process.stack address ≡ false))
+        (settings_are_writable : (address : ℕ)
+          → in_range (range (linked.address (Symbol.Runtime Runtimes.Settings)) 24) address ≡ true
+          → (writable_memory address ≡ true) × (host.image.bytes address ≡ none))
+        (bounds_are_writable : (address : ℕ)
+          → in_range (range (linked.address bounds_symbol) 48) address ≡ true
+          → (writable_memory address ≡ true) × (host.image.bytes address ≡ none))
+        (may : MayCall quiet may_call process.registers.sp)
+        (may_start : (may_call ignore_symbol process.registers.sp ≡ true)
+          × (may_call leave_symbol process.registers.sp ≡ true)
+          × (may_call limits_symbol (process.registers.sp - 128) ≡ true)
+          × (may_call count_symbol (process.registers.sp - 128) ≡ true)
+          × (may_call close_symbol process.registers.sp ≡ true)) where
+      -- The state at `main`'s first instruction: its stack is mapped, and the word after the call is pushed.
+      pub record AtMain (mapped : (address : ℕ) → Bool) (cpu : Cpu Registers) : Type 0 where
+        pub floor : ℕ
+        pub size : ℕ
+        pub ram : ℕ → ℕ
+        pub is_whole : floor % 16 ≡ 0
+        pub is_low : floor < 2 ^ 47
+        pub has_room : (4120 ≤ size) × (size ≤ floor)
+        pub is_mapped : (address : ℕ)
+            → in_range (range (floor - size) size) address ≡ true → mapped address ≡ true
+        pub image_kept : (address n : ℕ) → host.image.bytes address ≡ some n → ram address ≡ n
+        pub state :
+            Knows (linked.address main) process.registers.sp
+              [ (4, floor - 8), (14, 0), (15, floor - size + 4112) ]
+              (stored 8 (floor - 8) ends_at ram) cpu
+
+      -- The start gets to `main`, or ends the process.
+      pub starts_main :
+          (now : Process (processor_of (starting_chip moves quiet) abi))
+          → view host now ≡ process.bytes
+          → Early host AtMain now process.registers
+      starts_main now sees = ?start
+
+      -- From `main`'s return to `exit`, whose status is the low byte of what `main` left.
+      pub finishes : (readable writable : (address : ℕ) → Bool) (now : Cpu Registers)
+          → ((address : ℕ) → is_some (host.image.bytes address) ≡ true → readable address ≡ true)
+          → now.registers.pc ≡ ends_at
+          → MayCall quiet may_call now.registers.sp
+          → may_call leave_symbol now.registers.sp ≡ true
+          → HasWords host.image ends_at [ 0x92401C00 ]
+          → IsNear host.image now.bytes (ends_at + 4) (process.address_of leave_symbol)
+          → (ends_at % 4 ≡ 0) × (ends_at + 4096 < 2 ^ 47)
+          → Runs arm64_chip host.image (plain readable writable)
+              (λ last.
+                (last.bytes ≡ now.bytes)
+                × (kernel.service_at last.registers
+                    ≡ some (ends_process (exited (now.registers.x 0 % 2 ^ 64 % 2 ^ 8)))))
+              now
+      finishes readable writable now reads at_end good leaves words near aligned =
+          ends_with kernel.service_at ends_at now.registers.sp aligned.0 aligned.1
+            {result = now.registers.x 0 % 2 ^ 64} words
+            reads
+            near
+            (λ registers there same_sp status.
+              is_started.serves_leave registers there (rw same_sp leaves)
+              ∙ ap (λ (n : ℕ). some (ends_process (exited n))) (omega only status))
+            (record {
+              at = at_end;
+              has_sp = refl;
+              has = (refl, tt);
+              has_ram = refl;
+            })
