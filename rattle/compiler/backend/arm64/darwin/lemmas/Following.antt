@@ -1,0 +1,102 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From the small machine to the arm64 processor, with what the instructions of an encoder's code need there: the
+-- image in memory and readable, and none of it writable. As `runtime_theory`'s `lemmas/Bridge`, whose `execute_changes`
+-- this has, for the `Follows` of this target.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.arm64_processor.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
+from Rattle.assembler.specs.Follows use Allows, Runs, Shows, advances, arrives
+from Rattle.assembler.specs.Machine use Core, access_of, execute
+from Rattle.assembler.types use
+    Add, Alu, Call, CallIndirect, FarCall, Locked, Relative, Shift, ShiftImm, Shl, Store,
+    StoreRelease, StoreWide,
+    instruction-Instruction as Instruction
+from Rattle.runtime_theory.specs.Lemmas.Bytes use
+    AreBytes, Changes, still_bytes, stored_changes
+from Rattle.runtime_theory.specs.Lemmas.Runs use goes_on, stops
+use Rattle.runtime_theory.specs.Lemmas.Runs
+from RattleFunction.Processor use Cpu, Image, plain
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+onward :
+    {image : Image} {readable writable : (address : ℕ) → Bool}
+    {First Then : Cpu Registers → Type 0} {now : Cpu Registers}
+    → Runs arm64_chip image (plain readable writable) First now
+    → ((last : Cpu Registers) → First last → Runs arm64_chip image (plain readable writable) Then last)
+    → Runs arm64_chip image (plain readable writable) Then now
+onward (arrives there) goes = goes _ there
+onward (advances may next) goes = advances may λ after step. onward (next after step) goes
+
+execute_changes : (readable writable : ℕ → Bool) (i : Instruction) (next result : ℕ) (s : Core)
+    → Allows (plain readable writable) (access_of i s)
+    → Changes writable s.bytes (execute i next result s).bytes
+execute_changes _ _ (Store _ _ r) _ _ s allowed = stored_changes _ _ (s.register r) s.bytes allowed
+execute_changes _ _ (StoreRelease _ _ r) _ _ s allowed =
+    stored_changes _ _ (s.register r) s.bytes allowed
+execute_changes _ _ (Relative FarCall _) next _ s allowed =
+    stored_changes 8 _ next s.bytes allowed
+execute_changes _ _ (StoreWide _) _ _ s allowed = stored_changes 32 _ s.wide s.bytes allowed
+execute_changes _ _ (Relative Call _) next _ s allowed = stored_changes 8 _ next s.bytes allowed
+execute_changes _ _ (CallIndirect _) next _ s allowed = stored_changes 8 _ next s.bytes allowed
+execute_changes _ _ (Locked _ _ _ _) _ _ _ allowed = absurd allowed
+execute_changes _ _ (Alu Add _ _) _ _ _ _ = λ _. inl refl
+execute_changes _ _ (Shift Shl _) _ _ _ _ = λ _. inl refl
+execute_changes _ _ (ShiftImm Shl _ _) _ _ _ _ = λ _. inl refl
+execute_changes _ _ _ _ _ _ _ = λ _. inl refl
+
+mod _ (image : Image) (readable writable : ℕ → Bool)
+    (image_bytes : (address n : ℕ) → image.bytes address ≡ some n → n < 256)
+    (image_is_read : (address n : ℕ) → image.bytes address ≡ some n → readable address ≡ true)
+    (is_fixed : (address n : ℕ) → image.bytes address ≡ some n → writable address ≡ false)
+    (Goal : Cpu Registers → Type 0) where
+  pub followed :
+      {Then : (pc : ℕ) → Core → Type 0} {pc : ℕ} {s : Core} {registers : Registers}
+      → Runs.Runs image readable writable Then pc s
+      → Shows arm64_chip registers pc s
+      → AreBytes s.bytes
+      → ((address n : ℕ) → image.bytes address ≡ some n → s.bytes address ≡ n)
+      → ((end : ℕ) (last : Core) (there : Registers)
+          → Then end last
+          → Shows arm64_chip there end last
+          → Changes writable s.bytes last.bytes
+          → Runs arm64_chip image (plain readable writable) Goal
+              (record { registers = there; bytes = last.bytes }))
+      → Runs arm64_chip image (plain readable writable) Goal
+          (record { registers = registers; bytes = s.bytes })
+  followed (stops done) shows _ _ afterwards = afterwards _ _ _ done shows λ _. inl refl
+  followed {s = s} {registers = registers}
+        (goes_on {at} {i} {from} {to} has_code is can allowed rest) shows are_bytes has_image
+        afterwards =
+      let (may, goes) =
+        arm64_follows.executes image at readable writable i from to registers s has_code is shows
+          are_bytes has_image image_is_read can allowed in
+      advances may λ after step.
+        onward (goes after step) λ last (result, _, shown, same).
+          let first = execute_changes readable writable i to result s allowed in
+          let still : (address n : ℕ) → image.bytes address ≡ some n
+                → (execute i to result s).bytes address ≡ n =
+            λ address n found.
+              elim (first address) [
+                | inl kept ↦ kept ∙ has_image address n found
+                | inr written ↦
+                    let never : false ≡ true = sym (is_fixed address n found) ∙ written.0 in
+                    absurd (false≢true never)
+              ] in
+          subst⁻¹ (λ (bytes : ℕ → ℕ). Runs arm64_chip image (plain readable writable) Goal
+              (record { registers = last.registers; bytes = bytes }))
+            same
+            (followed (rest result) shown
+              (still_bytes writable s.bytes _ first are_bytes) still
+              λ end final there done now second.
+                afterwards end final there done now λ address.
+                  elim (second address) [
+                    | inl kept ↦ rw kept (first address)
+                    | inr written ↦ inr written
+                  ])
