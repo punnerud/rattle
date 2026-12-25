@@ -23,10 +23,10 @@ from Rattle.runtime_theory.specs.Lemmas.Bytes use
     AreBytes, Changes, still_bytes, stored_changes
 from Rattle.runtime_theory.specs.Lemmas.Runs use goes_on, stops
 use Rattle.runtime_theory.specs.Lemmas.Runs
-from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleFunction.Processor use Access, Cpu, Image, Rights, plain
 from std.Bool use Bool, false, false≢true, true
 from std.Logic use inl, inr
-from std.Option use some
+from std.Option use Option, none, some
 from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- Every instruction that the processor's `MayRun` allows leaves SP, so a run keeps it.
@@ -75,7 +75,21 @@ mod _ (image : Image) (readable writable : ℕ → Bool)
     (image_bytes : (address n : ℕ) → image.bytes address ≡ some n → n < 256)
     (image_is_read : (address n : ℕ) → image.bytes address ≡ some n → readable address ≡ true)
     (is_fixed : (address n : ℕ) → image.bytes address ≡ some n → writable address ≡ false)
-    (Goal : Cpu Registers → Type 0) where
+    (Goal : Cpu Registers → Type 0)
+    -- What the processor may write, which may be more than what the run writes.
+    (wider : ℕ → Bool) (is_wider : (address : ℕ) → writable address ≡ true → wider address ≡ true)
+    where
+  allows_wider : (access : Option Access)
+      → Allows (plain readable writable) access
+      → Allows (plain readable wider) access
+  allows_wider none _ = tt
+  allows_wider (some (Access.reads _)) allowed = allowed
+  allows_wider (some (Access.writes _)) allowed = record {
+    each = λ address above below. is_wider address (allowed.each address above below);
+    is_low = allowed.is_low;
+  }
+  allows_wider (some (Access.updates _)) allowed = absurd allowed
+
   pub followed :
       {Then : (pc : ℕ) → Core → Type 0} {pc : ℕ} {s : Core} {registers : Registers}
       → Runs.Runs image readable writable Then pc s
@@ -87,17 +101,17 @@ mod _ (image : Image) (readable writable : ℕ → Bool)
           → Shows arm64_chip there end last
           → there.sp ≡ registers.sp
           → Changes writable s.bytes last.bytes
-          → Runs arm64_chip image (plain readable writable) Goal
+          → Runs arm64_chip image (plain readable wider) Goal
               (record { registers = there; bytes = last.bytes }))
-      → Runs arm64_chip image (plain readable writable) Goal
+      → Runs arm64_chip image (plain readable wider) Goal
           (record { registers = registers; bytes = s.bytes })
   followed (stops done) shows _ _ afterwards = afterwards _ _ _ done shows refl λ _. inl refl
   followed {s = s} {registers = registers}
         (goes_on {at} {i} {from} {to} has_code is can allowed rest) shows are_bytes has_image
         afterwards =
       let (may, goes) =
-        arm64_follows.executes image at readable writable i from to registers s has_code is shows
-          are_bytes has_image image_is_read can allowed in
+        arm64_follows.executes image at readable wider i from to registers s has_code is shows
+          are_bytes has_image image_is_read can (allows_wider (access_of i s) allowed) in
       advances may λ after step.
         onward (goes after step) λ last (result, _, shown, same) stays.
           let first = execute_changes readable writable i to result s allowed in
@@ -110,14 +124,14 @@ mod _ (image : Image) (readable writable : ℕ → Bool)
                     let never : false ≡ true = sym (is_fixed address n found) ∙ written.0 in
                     absurd (false≢true never)
               ] in
-          subst⁻¹ (λ (bytes : ℕ → ℕ). Runs arm64_chip image (plain readable writable) Goal
+          subst⁻¹ (λ (bytes : ℕ → ℕ). Runs arm64_chip image (plain readable wider) Goal
               (record { registers = last.registers; bytes = bytes }))
             same
             (followed (rest result) shown
               (still_bytes writable s.bytes _ first are_bytes) still
               λ end final there done now kept_sp_then second.
                 afterwards end final there done now
-                  (kept_sp_then ∙ stays ∙ sp_kept {image = image} {rights = plain readable writable} may step) λ address.
+                  (kept_sp_then ∙ stays ∙ sp_kept {image = image} {rights = plain readable wider} may step) λ address.
                   elim (second address) [
                     | inl kept ↦ rw kept (first address)
                     | inr written ↦ inr written
