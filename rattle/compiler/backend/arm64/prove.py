@@ -1093,7 +1093,7 @@ WRONG_STEPS = [
      "w.put(runtime_words::movz(0, 1, 0));"),
     (STEPS_BEGIN, "macos_arm64-begin-takes", "w.put(runtime_words::sub_imm(19, 1, 8));",
      "w.put(runtime_words::sub_imm(19, 1, 16));"),
-    (STEPS_BEGIN, "macos_arm64-begin-maps_inputs", "w.put(runtime_words::mov_reg(21, 12));",
+    (STEPS_BEGIN, "macos_arm64-begin-keeps_measures", "w.put(runtime_words::mov_reg(21, 12));",
      "w.put(runtime_words::mov_reg(21, 13));"),
     (STEPS_BEGIN, "macos_arm64-begin-asks_pages", "w.put(runtime_words::movz(3, 0x1002, 0));",
      "w.put(runtime_words::movz(3, 0x1001, 0));"),
