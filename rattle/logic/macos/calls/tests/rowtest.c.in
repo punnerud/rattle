@@ -2,6 +2,7 @@
 // The program that rowtest.py writes and runs: its functions go in at BODY, and their calls at MAIN.
 #include <arpa/inet.h>
 #include <copyfile.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
@@ -29,7 +30,11 @@
 #include <unistd.h>
 #include <util.h>
 #define PG 16384
-static unsigned char side[64];
+// What the structures that a setup gives point at: memory of the program's own that no row's kinds say. A call may
+// neither write it nor need it.
+static unsigned char*side, side_was[PG]; static int closed, wrote_through;
+static void side_before(void){ memcpy(side_was,side,PG); if(closed)mprotect(side,PG,PROT_NONE); }
+static void side_after(void){ int was=errno; if(closed)mprotect(side,PG,PROT_READ|PROT_WRITE); wrote_through=memcmp(side,side_was,PG)!=0; errno=was; }
 static struct { unsigned char*base,*at; size_t size; int dir; unsigned char*before; } a[8];
 static int mk(const char*n,const char*s){ unlink(n); int f=open(n,O_RDWR|O_CREAT|O_TRUNC,0644); write(f,s,strlen(s)); lseek(f,0,0); return f; }
 static int now_how, split_i, split_k, split_end; // how 4: split_end protects the bytes from split_k on, else those before
@@ -46,6 +51,21 @@ struct claim { long from, to; int full; };
 static void seal(int i){ if(now_how==4){ if(i==split_i) mprotect(a[i].base+(split_end?4:3)*PG,PG,PROT_READ); return; } if(!a[i].before)a[i].before=malloc(8*PG); if(now_how<2)memcpy(a[i].before,a[i].base,8*PG); else if(now_how==3&&a[i].dir==0) mprotect(a[i].base,8*PG,PROT_READ); }
 // What a setup puts in buffer i: a wrong row may have made it shorter.
 static void put(void*p,int i,const void*from,size_t n){ memcpy(p,from,n<a[i].size?n:a[i].size); }
+// What a call does to the descriptor table: which numbers it opens and closes, and which get another file.
+static int dirty, was_dirty_call;
+// A 32-bit argument in a register whose upper half holds other things, as MIR's `u32` may.
+static long upper(long low){ return (long)(((unsigned long)0x5EEDC0DE<<32)|(unsigned)low); }
+// The same of a number that is 64 bits wide, which changes it: the control, which has to change what calls answer.
+static long wide(long value){ return dirty==2?upper(value):value; }
+static int watching, was_open[256]; static struct stat was[256];
+static void snapshot(void){ for(int f=0;f<256;f++){ was_open[f]=fcntl(f,F_GETFD)>=0; memset(&was[f],0,sizeof was[f]); if(was_open[f])fstat(f,&was[f]); } }
+static void report(const char*name,long r,long a0,long a1,const int*filled){
+  char opened[2000]="",closed[2000]="",changed[2000]=""; struct stat s;
+  for(int f=0;f<256;f++){ int is=fcntl(f,F_GETFD)>=0; memset(&s,0,sizeof s); if(is)fstat(f,&s); char*to=0;
+    if(is&&!was_open[f])to=opened; else if(!is&&was_open[f])to=closed; else if(is&&(s.st_dev!=was[f].st_dev||s.st_ino!=was[f].st_ino))to=changed;
+    if(to)sprintf(to+strlen(to),"%d,",f); }
+  char two[64]=""; if(filled&&r>=0)snprintf(two,64,"%d,%d,",filled[0],filled[1]);
+  printf("FDS %s %ld %ld %ld o=%s c=%s x=%s f=%s\n",name,r,a0,a1,opened,closed,changed,two); fflush(stdout); }
 //BODY
 // Does the call still succeed with that part of buffer i read-only? Gives the buffer's size and direction too.
 static int still(long(*t)(int,unsigned char**),int i,long k,int end,long*size,int*dir){ int q[2]; pipe(q); pid_t in=fork();
@@ -64,12 +84,17 @@ static void one(const char*name,long(*t)(int,unsigned char**),long limit,const i
           for(size_t k=0;k<8*PG;k++)if(seen[i][k]){ if(k>=s&&k<s+a[i].size){ if(a[i].dir==0)toread++; else {n++; last=k-s; if(first<0)first=last;} } else outside++; }
           if(a[i].dir&&last>=0){ if(!saw[2*i+1]||first<saw[2*i])saw[2*i]=first; if(last+1>saw[2*i+1])saw[2*i+1]=last+1; }
           if(a[i].dir) { char c[100]; int cnt=0; for(const int*z=counted;*z>=0;z++)cnt|=*z==i; snprintf(c,100," arg%d:wrote to byte %ld of %zu%s",i,last+1,a[i].size,cnt?"":" (not claimed)"); strcat(line,c);} }
+        if(wrote_through)strcat(line," THROUGH");
         if(outside){char c[60];snprintf(c,60," OUTSIDE %ld",outside);strcat(line,c);} if(toread){char c[60];snprintf(c,60," WROTE TO AN INPUT %ld",toread);strcat(line,c);}
         write(q[1],line,strlen(line)+1); }
       _exit(0); }
     int st; waitpid(in,&st,0); struct{long x;int e;}m={-999,0}; if(WIFEXITED(st)){ read(q[0],&m,sizeof m); if(h==0)read(q[0],line,sizeof line); else if(h==1){ char l2[2000]; read(q[0],l2,2000); if(strlen(l2)>=strlen(line))strcpy(line,l2);} } else m.e=-WTERMSIG(st);
     r[h]=m.x; e[h]=m.e; close(q[0]); close(q[1]); }
+  // Once more with that memory closed to the kernel too: the same answer, or it is used.
+  { int q[2]; pipe(q); pid_t in=fork(); if(!in){ closed=1; now_how=0; unsigned char*b[8]; alarm(5); long x=t(0,b); write(q[1],&x,sizeof x); _exit(0); }
+    int st; waitpid(in,&st,0); long x=-999; if(WIFEXITED(st)) read(q[0],&x,sizeof x); close(q[0]); close(q[1]); if(x!=r[0]&&r[0]!=-1&&!(x>0&&!strcmp(name,"getpid"))) strcat(line," NEEDS"); }
   const char*v="ok"; if(r[0]==-1||r[0]==-999)v="SETUP FAILED"; else { if(limit&&r[0]>=limit)v="RESULT TOO LARGE"; if((r[2]==-1||r[2]==-999))v="FAILS AT THE ROW'S SIZE"; else if(r[3]==-1||r[3]==-999)v="WRITES TO AN INPUT"; if(strstr(line,"OUTSIDE"))v="WRITES OUTSIDE"; if(strstr(line,"WROTE TO"))v="WRITES TO AN INPUT"; }
+  int reads_through=strstr(line," NEEDS")!=0, writes_through=strstr(line," THROUGH")!=0;
   expected=r[0];
   for(int i=0;i<8;i++){ long n; int d; // the size first, with only the page after the buffer protected
     int fine=still(t,i,1024,1,&n,&d); if(n<0||n>1024||!d)continue; if(!fine&&n<1024){ strcat(line," W:no base"); continue; }
@@ -78,7 +103,22 @@ static void one(const char*name,long(*t)(int,unsigned char**),long limit,const i
     if(saw[2*i+1]>hi){ note=", FAILED WRITES NOT REPORTED"; lo=hi?(lo<saw[2*i]?lo:saw[2*i]):saw[2*i]; hi=saw[2*i+1]; }
     char c[200]; snprintf(c,200," | arg%d writes %ld..%ld of %ld%s, may write %ld..%ld",i,lo,hi,n,note,w[i].from,w[i].to<n?w[i].to:n); strcat(line,c);
     if(hi>lo&&(lo<w[i].from||hi>(w[i].to+3)/4*4))v="WRITES MORE THAN CLAIMED"; else if(w[i].full&&hi<n&&!strcmp(v,"ok"))v="FILLS LESS THAN CLAIMED"; }
+  if(!strcmp(v,"ok")){ if(writes_through)v="WRITES THROUGH A POINTER"; else if(reads_through)v="READS THROUGH A POINTER"; }
   printf("%-30s %-24s results %ld %ld %ld %ld errno %d %d %d %d%s%s\n",name,v,r[0],r[1],r[2],r[3],e[0],e[1],e[2],e[3],e[0]!=77&&r[0]!=-1?" ERRNO CHANGED ON SUCCESS":"",line); fflush(stdout); _exit(0); }
-int main(void){ setvbuf(stdout,0,_IOLBF,0); signal(SIGPIPE,SIG_IGN);
+static void watch(long(*t)(int,unsigned char**)){ pid_t in=fork(); if(!in){ watching=1; unsigned char*b[8]; alarm(5); t(0,b); _exit(0); } int st; waitpid(in,&st,0); }
+// The same call with clean registers and with the upper halves dirty, each in a process of its own.
+static void compare(const char*name,long(*t)(int,unsigned char**),int how){ long got[2]; int err[2];
+  for(int d=0;d<2;d++){ int q[2]; pipe(q); pid_t in=fork();
+    if(!in){ dirty=d?how:0; unsigned char*b[8]; alarm(5); struct{long x;int e;}m; m.x=t(0,b); m.e=errno; write(q[1],&m,sizeof m); _exit(0); }
+    int st; waitpid(in,&st,0); struct{long x;int e;}m={-999,0}; if(WIFEXITED(st)) read(q[0],&m,sizeof m); close(q[0]); close(q[1]); got[d]=m.x; err[d]=m.e; }
+  printf("DIRTY %s %ld %ld %d %d\n",name,got[0],got[1],err[0],err[1]); }
+int main(int argc,char**argv){ setvbuf(stdout,0,_IOLBF,0); signal(SIGPIPE,SIG_IGN);
+  side=mmap(0,PG,PROT_READ|PROT_WRITE,MAP_ANON|MAP_PRIVATE,-1,0);
+  if(argc>2&&!strcmp(argv[1],"dirty")){ int how=atoi(argv[2]);
+//DIRTY
+    return 0; }
+  if(argc>1){
+//WATCH
+    return 0; }
 //MAIN
 }
