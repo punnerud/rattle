@@ -8,9 +8,13 @@ import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.realpath(__file__))
 CRATE, CACHE = os.path.dirname(HERE), os.path.realpath(HERE + "/../../../abi/tables/cache")
 ORDER, FIXED, GRAPH, TABLES, SEQUENCE, EXAMPLE, PLAIN, WORDS, FEELS, NEEDS, TURNS, FAILING, WEAK, PAIRED, TOWER, IN_TURNS, DRAWN, PASSING, STEPPED, ON_ARM64, SETTLED, NEEDED, OF_RUN, MACHINE, MEETS, ROOTED, FOLLOWED, BY_WORDS, CALLS, BOTH, FENCED, COMPILED, TOUCHED, MAPPED, REUSED = "Order", "Fixed", "Graph", "Tables", "Sequence", "Example", "Plain", "Words", "Feels", "Needs", "Turns", "Failing", "Weak", "Paired", "Tower", "InTurns", "Drawn", "Passing", "Stepped", "OnArm64", "Settled", "Needed", "OfRun", "Machine", "Meets", "Rooted", "Followed", "ByWords", "Calls", "Both", "Fenced", "Compiled", "Touched", "Mapped", "Reused"
+STARTING = "Starting"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
+    ("a turn that finds 0 at the gate opens it", STARTING, "[ | yes _ ↦ none | no _ ↦ some n ]", "[ | yes _ ↦ some n | no _ ↦ some n ]", "shut_on"),
+    ("the turn that starts a thread stores 0 at its gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate gate a) (some 0) none", "opens_it"),
+    ("the turn that starts a thread stores at the next one's gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate (suc gate) a) (some 1) none", "opens_it"),
     ("a load after a swap isn't ordered after its store", GRAPH, "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob w y",
      "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob r y", "reads_after"),
     ("a swap may read its own store", GRAPH, "g.slot r ≤ g.slot w → ⊥", "g.slot r < g.slot w → ⊥", "reads_after"),
