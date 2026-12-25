@@ -1085,9 +1085,28 @@ def wrong_routines(tree, proof):
 STEPS_ROUTINES = "../runtime/src/macos_arm64/routines.rt"
 STEPS_PUSHED, STEPS_WORDS, RUNTIME = "../runtime/src/macos_arm64/pushed.rt", "../runtime/src/macos_arm64/words.rt", "../runtime/src/lib.rt"
 STEPS_PROOFS = "../runtime/proofs/Answers/Darwin.antt"
+STEPS_BEGIN = "../runtime/src/macos_arm64/begin.rt"
 # One wrong step in each of these functions of `runtime`: another register, number, order or call. Every function promises the exact words that it adds. So all
 # of them are changed at once, and each one's own contract has to be refused.
 WRONG_STEPS = [
+    (STEPS_BEGIN, "macos_arm64-begin-gives_up", "w.put(runtime_words::movz(0, 2, 0));",
+     "w.put(runtime_words::movz(0, 1, 0));"),
+    (STEPS_BEGIN, "macos_arm64-begin-takes", "w.put(runtime_words::sub_imm(19, 1, 8));",
+     "w.put(runtime_words::sub_imm(19, 1, 16));"),
+    (STEPS_BEGIN, "macos_arm64-begin-maps_inputs", "w.put(runtime_words::mov_reg(21, 12));",
+     "w.put(runtime_words::mov_reg(21, 13));"),
+    (STEPS_BEGIN, "macos_arm64-begin-asks_pages", "w.put(runtime_words::movz(3, 0x1002, 0));",
+     "w.put(runtime_words::movz(3, 0x1001, 0));"),
+    (STEPS_BEGIN, "macos_arm64-begin-asks_limits", "w.put(runtime_words::movz(24, 0x8000, 48));",
+     "w.put(runtime_words::movz(24, 0x4000, 48));"),
+    (STEPS_BEGIN, "macos_arm64-begin-picks_sizes", "w.put(runtime_words::mov_reg(25, 24));",
+     "w.put(runtime_words::mov_reg(25, 26));"),
+    (STEPS_BEGIN, "macos_arm64-begin-reads_setting", "w.put(runtime_words::sub_imm(9, 9, 45));",
+     "w.put(runtime_words::sub_imm(9, 9, 43));"),
+    (STEPS_BEGIN, "macos_arm64-begin-maps_stack", "w.put(runtime_words::add_reg(4, 28, 27));",
+     "w.put(runtime_words::add_reg(4, 28, 28));"),
+    (STEPS_BEGIN, "macos_arm64-begin-ends", "w.put(runtime_words::and_low_byte(0, 0));",
+     "w.put(runtime_words::and_low_byte(0, 1));"),
     (STEPS_PUSHED, "macos_arm64-pushed-tail", "w.put(runtime_words::and_low_byte(0, 0));",
      "w.put(runtime_words::and_low_byte(0, 1));"),
     (STEPS_PUSHED, "macos_arm64-pushed-open_frame", "w.put(runtime_words::stp(19, 5, STACK, SAVED + 16));",
