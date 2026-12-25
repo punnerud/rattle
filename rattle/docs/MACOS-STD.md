@@ -131,3 +131,50 @@ shim's conversion logic independently of what a given kernel returns.
     tools/arm64-port/P5.3/tools/matrix.sh TREE STORE WORK         # 324 ladder programs, by module
     tools/arm64-port/P5.3/examples/*/test.sh EXE                  # the four end-to-end programs
     python3 tools/arm64-port/P5.3/tests/darwin/check.py library/std/src   # constants against the SDK
+
+## What differs from upstream's std on a Mac
+
+A Mac's std is `library/std` with `library/std/macos` in front of it (`tools/rattle-mac/lay_std.py`); Linux builds take
+`library/std` as it is. The files under `library/std/macos/src` come from roscopeco/rattle (see NOTICE). This list is what
+a later merge of the two has to bring together. Where a line says "calls", the file makes macOS's calls (`os::macos`, or
+an intrinsic with macOS's name) where upstream makes Linux's, with contracts that speak of macOS's.
+`tools/rattle-mac/std_items.py` checks that the public items outside `std::os` are the same, but for those that
+`std_items.txt` lists.
+
+| File under `src/` | What differs |
+|---|---|
+| `collections/hash_map/random_state.rt` | random seed from `getentropy`, not `getrandom` |
+| `env.rt` | `consts` are aarch64 macOS's |
+| `env/strings.rt` | calls |
+| `fs/attributes.rt`, `fs/create.rt`, `fs/logged.rt`, `fs/links.rt`, `fs/metadata.rt`, `fs/ownership.rt`, `fs/options.rt`, `fs/tree.rt` | calls, and macOS's flag numbers |
+| `fs/control.rt` | calls; `sync_all` and `sync_data` use `F_FULLFSYNC`; copying has no `copy_file_range` |
+| `fs/directory.rt` | reads entries with `getattrlistbulk`, not `getdents64` |
+| `fs/extended.rt` | status by `fstatat`; no `statx` to fall back from |
+| `fs/file.rt`, `fs/file/access.rt`, `fs/file/calls.rt`, `fs/file/offsets.rt`, `fs/file/other_calls.rt` | `pread`, `pwrite`, `fcntl`; macOS's numbers for seeking and errors |
+| `fs/path.rt` | macOS's longest name and path |
+| `fs/remove.rt` | `AT_REMOVEDIR` is 0x80 |
+| `fs/rename.rt` | `renameatx_np` |
+| `fs/status.rt` | macOS's `struct stat` (144 bytes), with the time of creation |
+| `fs/system.rt` | a path is at most 1024 bytes |
+| `fs/times.rt` | `futimens` and `utimensat` with macOS's `UTIME_OMIT` and `timespec` |
+| `fs/working.rt` | the working directory by `F_GETPATH`; the executable by `proc_pidpath` |
+| `intrinsics.rt` | macOS's names; no `preadv2`, `pwritev2`, `fdatasync` |
+| `io.rt`, `io/filling.rt`, `io/seek.rt`, `io/session.rt` | calls |
+| `io/error.rt`, `io/error_kind.rt`, `third_party/llvm_libc/error_texts.rt` | errno numbers, their `ErrorKind`s and their texts are macOS's |
+| `io/messages.rt` | macOS's `struct msghdr`: the flags are in the top half of the sixth word |
+| `io/pipe.rt` | `pipe`, then `FD_CLOEXEC` by `fcntl` (not one step, as `pipe2` is) |
+| `io/shared_stream.rt` | `EWOULDBLOCK` is 35 |
+| `io/terminal.rt` | `TIOCGETA` |
+| `io/vectored.rt` | no `read_vectored_with` or `write_vectored_with` (Linux's `RWF_` flags) |
+| `net/dns/exchange.rt`, `net/encoding.rt`, `net/socket.rt`, `net/socket/address.rt`, `net/socket/options.rt`, `net/tcp.rt`, `net/udp.rt` | calls, macOS's socket numbers and addresses with `sin_len` |
+| `os.rt` | `os::macos` in place of `os::linux`; `os::darwin` |
+| `os/macos.rt`, `os/macos/fs.rt` | new: the rows of macOS's table that a program may call |
+| `os/darwin/process.rt` | upstream has none (ours); errors keep macOS's numbers |
+| `os/fd/owned.rt`, `os/unix.rt`, `os/unix/net.rt` | calls |
+| `os/unix/net/address.rt` | no `SocketAddrExt`: macOS has no abstract names |
+| `process.rt` | calls (`_exit`) |
+| `signal.rt` | a kqueue in place of a signalfd; `Signal::number` gives macOS's numbers |
+| `sys.rt` | new: the C declarations that `os::darwin` needs |
+| `thread/builder.rt`, `thread/sleeping.rt` | macOS's errno numbers |
+| `thread/parallelism.rt` | `sysconf`; no affinity mask |
+| `time/clock.rt`, `time/instant.rt`, `time/system.rt` | `Instant` reads `CLOCK_UPTIME_RAW`, which stops in sleep as Linux's `CLOCK_MONOTONIC` does |
