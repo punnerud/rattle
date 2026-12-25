@@ -383,7 +383,9 @@ for a program that has them. What that takes for granted:
   call of `pthread_create`, and another as the new thread's first word. For them to order anything, the new
   thread must begin because of the call, by something that it gets from memory which the call wrote, such as its argument.
   That happens in libSystem and the kernel, so it is assumed. POSIX says it outright: `pthread_create` is on the list of
-  functions that synchronize memory (XBD 4.12). A program that C starts its threads for, by `../../runtime/darwin/threads.c`,
+  functions that synchronize memory (XBD 4.12). That both are in the routine's words is `lemmas/ThreadBarriers.antt`. The
+  routine is that of the encoder that the proofs are about (`WRITES_A64` is false in `../over`'s assembler). A program that
+  C calls, or one of the encoder that writes A64, starts its threads by `../../runtime/darwin/threads.c`, which
   has no barrier of ours and rests on POSIX's promise alone. No rule of a graph gives it anything, and no theorem covers
   it. In `order`, `pthread_create_starts` is assumption 22 below, which says less than POSIX.
   The three words that the spawning thread leaves are stored by `STLR`. With the barrier, `STR` would do as well, but the
