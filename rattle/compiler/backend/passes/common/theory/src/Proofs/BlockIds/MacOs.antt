@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- macOS's functions touch only what their operands and their loads point to. Each row of the table is made by `call_with`
+-- with its own test and answers, so no row is read here: a change to the table's rows leaves this as it is.
+
+from Prim.Native.String use String
+from RattleDenotation.Platform use SystemCall
+from RattleLinux.SystemCalls use exit_group, report
+from RattleLinux.Vectored use at_cursor, at_offset, vectored
+from RattleLinux.Messages use message
+from RattleMacos.Calls use Row, rows
+from RattleMacos.SystemCalls use find_row, macos_calls, meaning, receiving_flags, same_name, sending_flags
+from RattleMirOptimizer.BlockIds use CallsIgnoreIds
+from RattleMirOptimizer.Proofs.BlockIds.Linux use
+    IgnoresIds, call_with_ignores_ids, exit_ignores_ids, message_ignores_ids, report_ignores_ids,
+    vectored_ignores_ids
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use refl, subst, ◌≡◌
+
+meaning_ignores_ids : (row : Row) → IgnoresIds (meaning row)
+meaning_ignores_ids row =
+    call_with_ignores_ids _ row.result row.kinds
+
+-- What a step of the table's chain of names needs: the entry that the name picks, and the rest of the chain.
+if_ignores : (test : Bool) (named : SystemCall) (others : Option SystemCall)
+    → IgnoresIds named
+    → ((row : SystemCall) → others ≡ some row → IgnoresIds row)
+    → (row : SystemCall) → cond test (some named) others ≡ some row → IgnoresIds row
+if_ignores true named others so rest row found = subst IgnoresIds (some-injective named row found) so
+if_ignores false named others so rest row found = rest row found
+
+no_row : {row : SystemCall} → none ≡ some row → ⊥
+no_row never = subst (λ it. elim it [ some _ ↦ ⊥ | none ↦ Unit ]) never tt
+
+find_row_ignores_ids : (name : String) (among : List Row) (row : SystemCall)
+    → find_row name among ≡ some row
+    → IgnoresIds row
+find_row_ignores_ids _ [] _ found = absurd (no_row found)
+find_row_ignores_ids name (first ∷ rest) row found =
+    if_ignores (same_name first.name name) (meaning first) (find_row name rest) (meaning_ignores_ids first)
+      (find_row_ignores_ids name rest) row found
+
+exit_group_ignores_ids : IgnoresIds exit_group
+exit_group_ignores_ids f _ operands = (refl, λ _. refl, λ _ _. exit_ignores_ids f operands)
+
+pub macos_ignores_ids : CallsIgnoreIds macos_calls
+macos_ignores_ids f apart name row operands found =
+    let ignores =
+      if_ignores (same_name name "report") report _ report_ignores_ids
+        (if_ignores (same_name name "readv") (vectored true at_cursor) _ (vectored_ignores_ids true at_cursor)
+          (if_ignores (same_name name "writev") (vectored false at_cursor) _ (vectored_ignores_ids false at_cursor)
+            (if_ignores (same_name name "preadv") (vectored true at_offset) _ (vectored_ignores_ids true at_offset)
+              (if_ignores (same_name name "pwritev") (vectored false at_offset) _ (vectored_ignores_ids false at_offset)
+                (if_ignores (same_name name "exit") exit_group _ exit_group_ignores_ids
+                  (if_ignores (same_name name "sendmsg") (message false sending_flags) _
+                    (message_ignores_ids false sending_flags)
+                    (if_ignores (same_name name "recvmsg") (message true receiving_flags) _
+                      (message_ignores_ids true receiving_flags)
+                      (find_row_ignores_ids name rows)))))))) row found in
+    ignores f apart operands
