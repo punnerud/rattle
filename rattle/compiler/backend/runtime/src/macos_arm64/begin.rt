@@ -17,7 +17,7 @@ ghost { use Rattle.runtime.specs.Begin as spec };
 ghost { from Rattle.runtime.specs.Words use IsWhole, view };
 ghost { from native.List use length };
 
-use super::words::{SP, Jump, Label, Target, Words};
+use super::words::{SP, Jump, Target, Words};
 
 /// Conditions, by their encodings.
 const HS: u32 = 2;
@@ -76,6 +76,13 @@ const NO_STACK: [u64; 6] = [
 ];
 
 const NO_STACK_BYTES: u32 = 43;
+
+/// "RATTLE_STACK_BYTES=" and zeros.
+const SETTING: [u64; 3] = [
+    0x535F_454C_5454_4152,
+    0x5459_425F_4B43_4154,
+    0x0000_0000_003D_5345,
+];
 
 /// Stores the text on the stack, writes it to file 2 and stops.
 fn gives_up(w: &mut Words, text: &[u64], bytes: u32)
@@ -225,55 +232,42 @@ pub fn picks_sizes(default_stack: u64) -> Words
     w
 }
 
-/// Goes to `next` if the byte at x26 + `at` isn't `byte`.
-fn expects(w: &mut Words, at: u32, byte: u32, next: Label)
-    requires { (at < 4096) × (byte < 4096) }
-    ensures { view w.new ≡ spec.expects at byte next.index (view w.old) }
-{
-    w.put(runtime_words::ldrb(9, 26, at));
-    w.put(runtime_words::sub_imm(9, 9, byte));
-    w.jump(Jump::Cbnz(9), next);
-}
-
 /// RATTLE_STACK_BYTES, a number in decimal digits, sets the main stack's size, if it's there and isn't empty. The first
 /// entry of the environment that has the name counts, as with `getenv`. A value with another byte, or above 2^40, is
-/// refused. Then both sizes are at least a page.
+/// refused.
 pub fn reads_setting() -> Words
     ensures { IsWhole result × (view result ≡ spec.reads_setting) }
 {
     let mut w = Words::new();
     let next = w.label();
+    let compare = w.label();
+    let found = w.label();
     let digit = w.label();
     let number = w.label();
     let refuses = w.label();
     let done = w.label();
-    let main_fits = w.label();
-    let threads_fit = w.label();
-    // x20 goes along the environment's list.
+    w.constant(9, SETTING[0]);
+    w.put(runtime_words::str_x(9, SP, 0));
+    w.constant(9, SETTING[1]);
+    w.put(runtime_words::str_x(9, SP, 8));
+    w.constant(9, SETTING[2]);
+    w.put(runtime_words::str_x(9, SP, 16));
+    // x20 goes along the environment's list, x26 along an entry and x11 along the name.
     w.bind(next);
     w.put(runtime_words::ldr_x(26, 20, 0));
     w.put(runtime_words::add_imm(20, 20, 8));
     w.jump(Jump::Cbz(26), done);
-    expects(&mut w, 0, 82, next);  // R
-    expects(&mut w, 1, 65, next);  // A
-    expects(&mut w, 2, 84, next);  // T
-    expects(&mut w, 3, 84, next);  // T
-    expects(&mut w, 4, 76, next);  // L
-    expects(&mut w, 5, 69, next);  // E
-    expects(&mut w, 6, 95, next);  // _
-    expects(&mut w, 7, 83, next);  // S
-    expects(&mut w, 8, 84, next);  // T
-    expects(&mut w, 9, 65, next);  // A
-    expects(&mut w, 10, 67, next);  // C
-    expects(&mut w, 11, 75, next);  // K
-    expects(&mut w, 12, 95, next);  // _
-    expects(&mut w, 13, 66, next);  // B
-    expects(&mut w, 14, 89, next);  // Y
-    expects(&mut w, 15, 84, next);  // T
-    expects(&mut w, 16, 69, next);  // E
-    expects(&mut w, 17, 83, next);  // S
-    expects(&mut w, 18, 61, next);  // =
-    w.put(runtime_words::add_imm(26, 26, 19));
+    w.put(runtime_words::mov_sp(11, SP));
+    w.bind(compare);
+    w.put(runtime_words::ldrb(9, 11, 0));
+    w.jump(Jump::Cbz(9), found);
+    w.put(runtime_words::ldrb(10, 26, 0));
+    w.put(runtime_words::sub_reg(9, 9, 10));
+    w.jump(Jump::Cbnz(9), next);
+    w.put(runtime_words::add_imm(26, 26, 1));
+    w.put(runtime_words::add_imm(11, 11, 1));
+    w.jump(Jump::B, compare);
+    w.bind(found);
     w.put(runtime_words::ldrb(9, 26, 0));
     w.jump(Jump::Cbz(9), done);
     w.put(runtime_words::movz(8, 0, 0));
@@ -298,7 +292,17 @@ pub fn reads_setting() -> Words
     w.bind(refuses);
     gives_up(&mut w, &NO_NUMBER, NO_NUMBER_BYTES);
     w.bind(done);
+    w.finish();
+    w
+}
 
+/// Both sizes are at least a page. The 64 bytes at sp are given back.
+pub fn keeps_a_page() -> Words
+    ensures { IsWhole result × (view result ≡ spec.keeps_a_page) }
+{
+    let mut w = Words::new();
+    let main_fits = w.label();
+    let threads_fit = w.label();
     w.put(runtime_words::movz(9, PAGE, 0));
     w.put(runtime_words::cmp_reg(24, 9));
     w.jump(Jump::BCond(HS), main_fits);
