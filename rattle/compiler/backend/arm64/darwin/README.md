@@ -11,6 +11,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
 | `specs/Freed.antt` | `freed_on_darwin`: which pages of a range macOS is asked to unmap | yes |
 | `specs/Threads.antt` | `HasThreads`: waiting, waking, giving up time, unmapping, and starting a thread. `lemmas/ThreadExample.antt` has a kernel that keeps it | yes |
+| `specs/StartCalls.antt` | `IsStarted`: `getrlimit`, `sysconf`, `signal` and C's `exit`, which only a program's start calls. `lemmas/StartExample.antt` has one kernel that keeps it, `IsDarwin` and `HasThreads` together | yes |
 | `lemmas/Library.antt`, `Stub.antt` | A routine's way from compiled code to libSystem, through the linker's code for the import, and back | proved |
 | `lemmas/Sleeping.antt` | `runs_wait`, `runs_yield`, `runs_wake`: the routines `wait` and `wake`, word by word | proved |
 | `lemmas/Answering.antt` | `does_wait`, `does_wake` and `does_unmap`: they keep what the thread model asks of them | proved |

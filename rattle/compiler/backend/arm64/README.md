@@ -6,7 +6,16 @@ options (`--quick-arm64`, `--m6-...` or `--compact`) have it, and it goes away w
 2026-12-22b were built with the older one.** What nothing here covers in a program from the new compiler:
 
 - what its start code and the runtime's other routines do. That their words are the intended instructions is proved
-  ([`runtime_words/`](runtime_words)),
+  ([`runtime_words/`](runtime_words)). The start calls no C of ours: the runtime writes it
+  ([`begin.rt`](../runtime/src/macos_arm64/begin.rt)) and it calls libSystem itself. The exception is a compiler with the
+  older encoder (`--compact`, `--quick-arm64` and the `--m6-...` options), whose programs start in `threads.c`,
+  `RATTLE_STACK_BYTES` sets the main stack's size, as a number of bytes in decimal digits up to 2^40; anything else
+  ends the program with a message.
+  Three kinds of program still link `threads.c`: one that uses std, whose calls of libSystem make it a program that
+  calls C (until those calls are rows of our table), one that C calls, and one built with the older encoder. For now a
+  build without a proof links it too, for the report that such a build writes.
+  Open: no contract says that the object's imports list each foreign name that the start's words refer to, and no
+  other for the start. A wrong name there is found by the link, or not at all if another function has that name.
 - what the adapters for calls to and from C do, and the runtime's C code: `shim.c` and `threads.c`,
 - Apple's linker and the stubs that it adds,
 - `codegen`'s two functions that add the runtime to a Mac program, `with_macos_runtime` and `with_hosted_macos_runtime`. The rest of
@@ -420,6 +429,13 @@ compiler's:
 - **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps.
   [The next section](#what-the-shipped-compiler-has-and-this-proof-doesnt) says what that leaves out. `targets.tsv` lists every
   crate whose theorem depends on the target, and for which targets `check.sh` proves it.
+- **What a Mac program does before `main`, as part of a whole process (M7.8, open).** The original's judgment for this,
+  `Start.Prepares` in `refinement/threads`, has no `mmap`, `mprotect` or `sysconf`. [`Early`](darwin/lemmas/Early.antt) is a
+  judgment of our own beside it: from the main thread's registers, it gets to a given state or ends with the overflow trap.
+  It runs instructions within loaded and mapped memory, and asks the kernel for what comes back and for any outcome that
+  the machine's `KernelStep` allows. `on_main_step` says that every step of the machine keeps this and that the thread's own
+  steps bring it nearer, so long as no other thread is there. It doesn't say that the kernel ever answers, and it isn't
+  joined with the theorem about a whole process, which still asks for `Prepares`.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
   `codegen/common/linking` that name x86's crates, and those that need them: [30 of 72 and 2 of 29](#what-is-left-out). A
