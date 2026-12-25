@@ -736,8 +736,13 @@ if [ $self_link = 0 ]; then
     say "about 1 GiB or more to link: ld gets -no_fixup_chains, since it crashes on 1 GiB of data without it"
   fi
 fi
+# threads.c is linked only if something names one of its functions: a program that C calls, or the older encoder's code.
+threads=()
+if [ -n "$(comm -12 <(nm -gUj "$mac/threads.o" | sort) <(nm -uj "$linked" "$mac/shim.o" ${entry:+"$entry"} ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"} 2>/dev/null | sort -u))" ]; then
+  threads=("$mac/threads.o")
+fi
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" "$mac/shim.o" "$mac/threads.o" ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
+  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" "$mac/shim.o" ${threads[@]+"${threads[@]}"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
@@ -749,7 +754,7 @@ else
   help=$({ "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1)
   case $help in *--entry*) is_new=1 ;; esac
   # P5.1's writer reads relocatable Mach-O objects only, so the staticlib's members are handed over one by one.
-  natives=("$mac/shim.o" "$mac/threads.o" ${c_objects[@]+"${c_objects[@]}"})
+  natives=("$mac/shim.o" ${threads[@]+"${threads[@]}"} ${c_objects[@]+"${c_objects[@]}"})
   if [ -n "$foreign_a" ]; then
     rm -rf "$work/members"
     python3 "$here/crates.py" unar "$foreign_a" "$work/members" > "$work/members.txt" || die "could not read $foreign_a"
