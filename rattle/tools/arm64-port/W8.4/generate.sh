@@ -13,7 +13,7 @@ source bootstrap/mac-env.sh
 export LC_ALL=C PATH=$PWD/build/cargo-mac/release:$PWD/build/cargo/release:$PATH
 eval "$(sed -n '/^assembler() {/,/^}/p; /^name() {/,/^}/p; /^root() {/,/^}/p; /^dependencies() {/,/^}/p; /^crates() (/,/^)/p;
   /^hash_compiler() {/,/^}/p; /^model_header() {/,/^}/p; /^model_body() {/,/^}/p; /^write_call_table() {/,/^}/p;
-  /^hash_logic() {/,/^}/p; /^generate_sources() {/,/^}/p' bootstrap/steps.sh)"
+  /^hash_logic() {/,/^}/p; /^hash_macos_logic() {/,/^}/p; /^generate_sources() {/,/^}/p' bootstrap/steps.sh)"
 generate_sources
 wc -c build/compiler/backend/abi/tables/listings/src/lib.rt build/compiler/proving/logic-hashes/src/lib.rt \
   build/compiler/cli/source-hash/src/lib.rt

@@ -8,7 +8,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/m5.XXXXXXXX")
 echo "Output $work"
 runtime=$root/compiler/backend/runtime/darwin
 "${ANTT:-$root/build/cargo-mac/release/antt}" check -j 1 --no-cache src
-for test in wide vectors scalar-test table counts words calls memory constant; do
+for test in wide vectors scalar-test table counts words calls memory constant compare narrow; do
     for mode in baseline quick; do
         out="$work/$test-$mode"
         set --
@@ -101,9 +101,39 @@ for name, pattern in (
 # Force a spilled value as each comparison operand. This function has a frame.
 slots = re.search(r"^app::compare_slots:\n((?:[0-9a-f]+[ \t]+[^\n]+\n)+)", assembly, re.M)
 load_slot = r"ldr\s+x16, \[sp[^\]]*\]\n[0-9a-f]+\s+"
-for tail in (r"cmp\s+x\d+, x16", r"mov\s+x17, #0x4\n[0-9a-f]+\s+cmp\s+x16, x17"):
+for tail in (r"cmp\s+x\d+, x16", r"cmp\s+x16, #0x4"):
     if not slots or not re.search(load_slot + tail, slots[1]):
         raise SystemExit("missing Quick comparison with a spill slot")
+PY
+# A constant that fits is part of the comparison, and a narrow one takes one MOVZ.
+python3 - "$work/compare-quick.o" <<'PY'
+import re
+import subprocess
+import sys
+assembly = subprocess.check_output(["otool", "-tv", sys.argv[1]], text=True)
+for name, pattern in (
+    ("u8_2", r"mov\s+x17, #0x[0-9a-f]+\n[0-9a-f]+\s+cmn\s+w17, w\d+, lsl #24"),
+    ("i16_3", r"cmn\s+w\d+, #0x1\n"),
+    ("u32_1", r"cmp\s+w\d+, #0x1\n"),
+    ("i32_7", r"cmn\s+w\d+, #0x1\n"),
+    ("u64_5", r"cmp\s+x\d+, #0xfff, lsl #12"),
+    ("i64_7", r"cmn\s+x\d+, #0x1\n"),
+):
+    body, = re.findall(rf"^app::{name}:\n((?:[0-9a-f]+[ \t]+[^\n]+\n)+)", assembly, re.M)
+    if "stp\tx29" in body or not re.search(pattern, body):
+        raise SystemExit(f"missing Quick comparison with a constant in {name}")
+PY
+# A 32-bit operation writes a W register, which clears the high half by itself.
+python3 - "$work/narrow-quick.o" <<'PY'
+import re
+import subprocess
+import sys
+assembly = subprocess.check_output(["otool", "-tv", sys.argv[1]], text=True)
+for name, op in (("add", "add"), ("sub", "sub"), ("and", "and"), ("or", "orr"), ("xor", "eor"),
+                 ("mul", "mul"), ("more", "add"), ("less", "sub"), ("mask", "and"), ("low", "mov"), ("flip", "mvn")):
+    body, = re.findall(rf"^app::{name}:\n((?:[0-9a-f]+[ \t]+[^\n]+\n)+)", assembly, re.M)
+    if "stp\tx29" in body or not re.search(rf"\s{op}\s+w\d+, ", body) or "ubfx" in body or "tst" in body:
+        raise SystemExit(f"unexpected 32-bit operation in {name}")
 PY
 python3 -B check-frames.py "$work"
 python3 - "$work/scalar-test-quick.o" <<'PY'

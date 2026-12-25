@@ -83,8 +83,13 @@ impl Encoder {
             && let Some(rd) = leaf_register(to)
             && let Some(rs) = leaf_register(from.base)
         {
-            self.native.emit(Instruction::Mov(rd, Source::Reg(rs)));
-            self.narrow(rd, width);
+            if width == 8 {
+                if to != from.base { self.native.emit(Instruction::Mov(rd, Source::Reg(rs))); }
+            } else if width == 4 {
+                self.native.quick_extend(rd, rs, Width::Bits32, false);
+            } else {
+                self.decline("unsupported narrow operands");
+            }
         } else if width == 4 || width == 8 {
             self.access_word(true, width, from, to);
         } else {
@@ -149,6 +154,16 @@ impl Encoder {
             self.compared = true;
             return;
         }
+        if width == 4 && (op == ADD || op == SUB || op == OR || op == AND || op == XOR)
+            && let Some(rd) = leaf_register(to)
+        {
+            match src {
+                Source::Reg(rs) => self.native.quick_arithmetic32(op, rd, rs),
+                Source::Imm(n) => self.native.quick_constant32(op, rd, n),
+                Source::Mem(_) => self.decline("unsupported arithmetic operands"),
+            }
+            return;
+        }
         let kind = match op {
             ADD => Some(AluOp::Add),
             OR => Some(AluOp::Or),
@@ -158,7 +173,11 @@ impl Encoder {
             _ => None,
         };
         if let Some(rd) = leaf_register(to) && let Some(k) = kind {
-            self.native.emit(Instruction::Alu(k, rd, src));
+            if op == OR || op == XOR {
+                self.native.quick_logic(op == XOR, rd, src);
+            } else {
+                self.native.emit(Instruction::Alu(k, rd, src));
+            }
             self.narrow(rd, width);
         } else {
             self.decline("unsupported arithmetic operands");
@@ -178,16 +197,16 @@ impl Encoder {
     fn extend_word(&mut self, to: u8, from: Rm, width: u8, signed: bool) {
         if let Some(rd) = leaf_register(to) && let Some(w) = memory_width(width) {
             if from.scale == DIRECT {
-                self.copy_word(8, to, from);
-            } else {
-                self.access_word(true, width, from, to);
-                if !signed { return; }
+                if let Some(rs) = leaf_register(from.base) {
+                    self.native.quick_extend(rd, rs, w, signed);
+                } else {
+                    self.decline("unsupported extend_word operands");
+                }
+                return;
             }
-            if signed {
-                self.native.emit(Instruction::SignExtend(rd, w));
-            } else {
-                self.native.emit(Instruction::ZeroExtend(rd, w));
-            }
+            self.access_word(true, width, from, to);
+            if !signed { return; }
+            self.native.emit(Instruction::SignExtend(rd, w));
         } else {
             self.decline("unsupported extend_word operands");
         }
@@ -198,8 +217,12 @@ impl Encoder {
         if from.scale == DIRECT && let Some(rd) = leaf_register(to)
             && let Some(rs) = leaf_register(from.base)
         {
-            self.native.emit(Instruction::Imul(rd, Source::Reg(rs)));
-            self.narrow(rd, width);
+            if width == 4 {
+                self.native.quick_multiply32(rd, rs);
+            } else {
+                self.native.emit(Instruction::Imul(rd, Source::Reg(rs)));
+                self.narrow(rd, width);
+            }
         } else if width == 8 && let Some(address) = leaf_address(from) && let Some(rd) = leaf_register(to) {
             self.native.emit(Instruction::Imul(rd, Source::Mem(address)));
         } else if width == 4 && let Some(address) = leaf_address(from) && let Some(rd) = leaf_register(to) {

@@ -73,8 +73,8 @@ options:
   --sliced                  let a verdict take only what it reaches; the crates below need it too.
                             The typing step then writes only that it passed
   --mir                     make a verdict write the MIR that it verified, in place of an executable;
-                            `verified compile` reads that file. A verdict for aarch64-macos needs it,
-                            since no ARM64 backend is proved yet
+                            `verified compile` reads that file. For aarch64-macos, a verdict takes this
+                            or `--baseline --executable`
   --checked-logic FOLDER    the output of the logic step
   --contracts FILE          the contracts of a crate below; given its own, a theorem reuses them
   --antt NAME=FILE          a file of specs/ or proofs/, like Lib.antt=specs/Lib.antt;
@@ -229,6 +229,12 @@ pub struct Arguments<'a> {
     pub is_trial: bool,
     pub skips_callees: bool,
     pub writes_mir: bool,
+    /// Whose calls the program names: macOS's for aarch64-macos, and Linux's else. `--system` is left out of the usage
+    /// text, since it can only say what the target says already.
+    pub names_macos_calls: bool,
+    given_system_is_macos: Option<bool>,
+    /// For `link`: the file of MIR that the program's verdict wrote, whose system has to be the link's.
+    pub verdict_mir: Option<&'a str>,
     pub refuses_fallback: bool,
     asks_for_notes: bool,
     pub checked_logic: Option<&'a str>,
@@ -296,6 +302,9 @@ impl<'a> Arguments<'a> {
             is_trial: false,
             skips_callees: false,
             writes_mir: false,
+            names_macos_calls: false,
+            given_system_is_macos: None,
+            verdict_mir: None,
             refuses_fallback: false,
             asks_for_notes: false,
             checked_logic: None,
@@ -403,6 +412,7 @@ impl<'a> Arguments<'a> {
         arguments.check_executable()?;
         arguments.check_processor()?;
         arguments.check_mir()?;
+        arguments.check_system()?;
         arguments.check_verdict_target()?;
         if arguments.is_trial && !matches!(arguments.step, Step::Theorem) {
             return Err(String::from("error: only the `theorem` step takes `--trial`"));
@@ -508,14 +518,34 @@ impl<'a> Arguments<'a> {
         Ok(())
     }
 
-    /// A verdict compiles with the proved backend, and that only writes x86-64 Linux code.
+    /// A program for aarch64-macos names macOS's calls, built with a proof or without, so that one source doesn't have
+    /// two meanings. `--system` may say so, and nothing else.
+    fn check_system(&mut self) -> Result<(), String> {
+        let is_link = matches!(self.step, Step::Link) && self.target == BuildTarget::Arm64Macos;
+        if self.verdict_mir.is_some() && !is_link {
+            return Err(String::from("error: only `link` for aarch64-macos takes `--verdict`"));
+        }
+        self.names_macos_calls = self.target == BuildTarget::Arm64Macos;
+        match self.given_system_is_macos {
+            Some(false) if self.names_macos_calls => Err(String::from(
+                "error: a program for aarch64-macos names macOS's calls; `--system linux` is for x86_64-linux",
+            )),
+            Some(true) if !self.names_macos_calls => {
+                Err(String::from("error: `--system macos` is only for aarch64-macos"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// For aarch64-macos, only the baseline generator has a promise about the objects of a whole program.
     fn check_verdict_target(&self) -> Result<(), String> {
         if matches!(self.step, Step::Verdict)
             && !self.writes_mir
             && self.target == BuildTarget::Arm64Macos
+            && !(matches!(self.level(), Level::Baseline) && self.writes_executable && self.image.is_none())
         {
             return Err(String::from(
-                "error: `verdict` can't write a program for aarch64-macos, since no ARM64 backend is proved yet. Use `--mir` to check the proofs and write the MIR that they verified, tools/prove/rattle-prove to also compile the same sources, or `rattle build --unproved` for a program with no proof.",
+                "error: for aarch64-macos, `verdict` writes a program with `--baseline --executable` and a `--native-object` for each half of the runtime in C, and takes no `--image`. tools/prove/rattle-prove gives it these. Use `--mir` to check the proofs and only write the MIR that they verified, or `rattle build --unproved` for a program with no proof.",
             ));
         }
         Ok(())
@@ -604,10 +634,12 @@ impl<'a> Arguments<'a> {
     }
 
     fn check_executable(&self) -> Result<(), String> {
-        let is_mach_link = matches!(self.step, Step::Link) && self.target == BuildTarget::Arm64Macos;
+        let is_mach_link = matches!(self.step, Step::Link | Step::Verdict)
+            && !self.writes_mir
+            && self.target == BuildTarget::Arm64Macos;
         if (self.writes_executable || !self.native_objects.is_empty()) && !is_mach_link {
             return Err(String::from(
-                "error: only `link` for aarch64-macos takes `--executable` or `--native-object`",
+                "error: only `link` and `verdict` for aarch64-macos take `--executable` or `--native-object`",
             ));
         }
         if !self.native_objects.is_empty() && !self.writes_executable {
@@ -753,6 +785,8 @@ impl<'a> Arguments<'a> {
             "--stack-size" => self.stack_size = parse_stack_size(value)?,
             "--table-space" => self.table_space = parse_size(value)?,
             "--processor" => self.uses_avx512 = parse_processor(value)?,
+            "--system" => self.given_system_is_macos = Some(parse_system(value)?),
+            "--verdict" => self.verdict_mir = Some(value),
             "--foreign-stack" => self.foreign_stack = parse_size(value)?,
             "--panic-function" => self.panic_function = Some(value),
             "--threads" => self.threads = Some(parse_count(value)?),
@@ -982,6 +1016,14 @@ fn parse_stack_size(word: &str) -> Result<u64, String> {
         return Err(format!("error: `--stack-size` can be at most {most} bytes"));
     }
     Ok(size)
+}
+
+fn parse_system(word: &str) -> Result<bool, String> {
+    match word {
+        "linux" => Ok(false),
+        "macos" => Ok(true),
+        _ => Err(String::from("error: `--system` is `linux` or `macos`")),
+    }
 }
 
 fn parse_target(word: &str) -> Result<BuildTarget, String> {

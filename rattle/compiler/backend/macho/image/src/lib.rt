@@ -22,7 +22,7 @@ mod plan;
 pub mod sign;
 
 use link::{Layout, MACOS_PAGE_BYTES};
-use object::{Object, Runtime, Symbol};
+use object::{Contents, Object, Runtime, Symbol};
 use plan::Plan;
 use pool::Pool;
 
@@ -33,12 +33,19 @@ const MAX_IMPORTS: usize = PAGE / 8;
 
 const MAX_NAME_BYTES: usize = 1023;
 
+/// The most bytes of thread locals that the theorem covers. A thread's copy starts where the system puts it, at a
+/// multiple of 4096 here, and the widest local may want 16 KiB: up to 12 KiB of the area are then skipped, and what
+/// is left of one page holds 4096 bytes.
+pub const MAX_LOCALS_BYTES: u64 = 4096;
+
 #[derive(Debug, Drop)]
 pub enum Error {
     /// `link` refuses the program.
     Link(link::Error),
     /// An item is aligned to more than a page, and macOS may load the file at any page.
     TooAligned,
+    /// The thread locals take this many bytes, more than `MAX_LOCALS_BYTES`.
+    ThreadLocals(u64),
     /// There is no function to import, or there are more than 2048. macOS starts no program here
     /// without `_exit`.
     ImportCount,
@@ -63,6 +70,7 @@ pub fn write(
     ensures { IfOk result (IsLinked objects.now (names_of imports.now)) }
 {
     check_imports(imports)?;
+    check_words(objects)?;
     if identifier.len() > MAX_NAME_BYTES {
         return Err(Error::LongIdentifier);
     }
@@ -72,6 +80,9 @@ pub fn write(
     };
     if layout.sizes().align() > MACOS_PAGE_BYTES {
         return Err(Error::TooAligned);
+    }
+    if layout.sizes().thread_locals() > MAX_LOCALS_BYTES {
+        return Err(Error::ThreadLocals(layout.sizes().thread_locals()));
     }
     let body = match link::body(objects, &layout, pool) {
         Ok(body) => body,
@@ -94,6 +105,23 @@ pub fn write(
     signature.resize(plan.signature_size as usize, 0);
     file.extend_from_slice(signature.as_slice());
     Ok(file)
+}
+
+/// Refuses a relocation that doesn't find an instruction of its kind, before anything is filled in.
+fn check_words(objects: &[Object]) -> Result<(), Error> {
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                if let Contents::Code(code) = definition.contents() {
+                    if let Some(at) = object::misfit(code) {
+                        let name = definition.declaration().name().clone();
+                        return Err(Error::Link(link::Error::Misfit(name, at)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_imports(imports: &[&[u8]]) -> Result<(), Error>

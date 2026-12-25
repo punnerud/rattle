@@ -15,14 +15,15 @@ for old, new in [
         let is_used = self.is_used(label);"""),
     ("        aim(&mut self.labels, label, here);", """        self.target_word(label, true, ALWAYS);
         aim(&mut self.labels, label, here);"""),
-    ("pub struct Encoder {", "pub struct Encoder {\n    native: assembler::Assembler,\n    declined: bool,\n    pub(crate) reason: &'static str,\n    returned: bool,\n    floating: bool,\n    framed: bool,\n    compared: bool,\n    open: usize,\n    targets: Vec<Option<Target>>,"),
-    ("            bytes: Vec::new(),", """            native: assembler::Assembler::new(),
+    ("pub struct Encoder {", "pub struct Encoder {\n    native: assembler::Assembler,\n    declined: bool,\n    pub(crate) reason: &'static str,\n    returned: bool,\n    floating: bool,\n    framed: bool,\n    compared: bool,\n    limit: Option<assembler::Unbound>,\n    open: usize,\n    targets: Vec<Option<Target>>,"),
+    ("            bytes: Vec::new(),", """            native: assembler::Assembler::new_compact(),
             declined: false,
             reason: "code exceeds assembler limits",
             returned: false,
             floating: false,
             framed: false,
             compared: false,
+            limit: None,
             targets: Vec::new(),
             open: 0,
             bytes: Vec::new(),"""),
@@ -33,6 +34,7 @@ for old, new in [
         self.floating = false;
         self.framed = false;
         self.compared = false;
+        self.limit = None;
         self.open = 0;
         self.targets.clear();
         self.bytes.clear();"""),
@@ -48,6 +50,7 @@ text = text[:start] + """        if !self.returned { self.decline("no native ret
         if self.declined {
             return None;
         }
+        self.overflow_native();
         match self.native.finish() {
             Ok(code) => Some(code),
             Err(_) => None,

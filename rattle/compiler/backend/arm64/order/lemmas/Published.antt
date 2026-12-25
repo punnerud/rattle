@@ -1,0 +1,264 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A started thread does nothing of its code before the turn that opened its gate.** For any code, the threads of `awaiting` and any
+-- order of turns: where a thread with a gate is past it, a turn that stored to the gate was done before. What the thread that made that
+-- turn did before it, it did earlier still. So a run in turns orders what `pthread_create_starts` of `Graph` orders, and more: what the
+-- parent stored before the start comes before all that the new thread's code does. No premise is taken on who stores to a gate
+-- (`Starting.antt` says that only the turns that open do).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Starting use awaiting, opened, opened_low, opened_same
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Code, History, State, begins, gave_below, gives_here, giving, memory_after, not_new, now_after, or_else, run, slot_here, slot_there,
+    stays_done, step, time_before, time_here, writes_before
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev is_nothing : Option ℕ → Type 0
+is_nothing o = elim o [ | none ↦ Unit | some _ ↦ ⊥ ]
+
+abbrev number_in : Option ℕ → ℕ
+number_in o = elim o [ | none ↦ 0 | some k ↦ k ]
+
+pub nothing_seen_there : (reads : Bool) (byte : ℕ) → byte ≡ 0 → cond reads byte 0 ≡ 0
+nothing_seen_there false _ _ = refl
+nothing_seen_there true _ is = is
+
+pub kept_none : (old : ℕ) → or_else none old ≡ old
+unfolding or_else
+kept_none _ = refl
+
+mod _ (gates : (thread : ℕ) → Option ℕ) (code : Code) (first : (address : ℕ) → ℕ)
+    -- A gate is shut at first.
+    (shut : (t gate : ℕ) → gates t ≡ some gate → first gate ≡ 0) where
+  abbrev the_code : Code
+  the_code = awaiting gates code
+
+  -- A turn that was done before `before`, and stored to the gate.
+  pub record Opener (gate before : ℕ) (s : State) : Type 0 where
+    pub thread : ℕ
+    pub slot : ℕ
+    pub done : slot < s.slot thread
+    pub stored : ℕ
+    pub writes : the_code.writes thread slot (s.gave thread) gate ≡ some stored
+    pub earlier : s.time thread slot < before
+
+  bounded : {gate low high : ℕ} {s : State} → Opener gate low s → low ≤ high → Opener gate high s
+  bounded it more = record {
+    thread = it.thread;
+    slot = it.slot;
+    done = it.done;
+    stored = it.stored;
+    writes = it.writes;
+    earlier = omega only (it.earlier, more);
+  }
+
+  -- What holds after any turns.
+  pub record Holds (s : State) : Type 0 where
+    pub past : (t j : ℕ) → j < s.slot t → s.time t j < s.now
+    pub in_order : (t i j : ℕ) → i < j → j < s.slot t → s.time t i < s.time t j
+    pub open_one : (t gate : ℕ) → gates t ≡ some gate → ¬ (s.memory gate ≡ 0) → Opener gate s.now s
+    pub seen_open : (t gate k : ℕ) → gates t ≡ some gate → opened gate (s.gave t) (s.slot t) ≡ some k → Opener gate (s.time t k) s
+
+  mod _ (v : ℕ) (s : State) where
+    abbrev after : State
+    after = step the_code first v s
+
+    time_old : (t j : ℕ) → j < s.slot t → after.time t j ≡ s.time t j
+    time_old t j done = time_before the_code first v s t j (not_new the_code first v s t j done)
+
+    time_new : after.time v (s.slot v) ≡ s.now
+    time_new = time_here the_code first v s
+
+    later : after.now ≡ suc s.now
+    later = now_after the_code first v s
+
+    -- An opener stays one.
+    stays : {gate before : ℕ} → Opener gate before s → Opener gate before after
+    stays {gate} {before} it = record {
+      thread = it.thread;
+      slot = it.slot;
+      done = stays_done the_code first v s it.thread it.slot it.done;
+      stored = it.stored;
+      writes = writes_before the_code first v s it.thread it.slot gate it.done ∙ it.writes;
+      earlier = subst (λ time. time < before) (sym (time_old it.thread it.slot it.done)) it.earlier;
+    }
+
+    past_after : Holds s → (t j : ℕ) → j < after.slot t → after.time t j < after.now
+    past_after holds t j done = go (ℕ_discrete t v) (dec_lt j (s.slot t))
+      where
+        go : Dec (t ≡ v) → Dec (j < s.slot t) → after.time t j < after.now
+        go _ (yes old) =
+            let same : after.time t j ≡ s.time t j = time_old t j old in
+            omega only (same, later, holds.past t j old)
+        go (no other) (no new) =
+            let slot_same : after.slot t ≡ s.slot t = slot_there the_code first v s t other in
+            absurd (omega only (done, slot_same, new))
+        go (yes same) (no new) =
+            let next : after.slot t ≡ suc (s.slot t) = subst (λ t. after.slot t ≡ suc (s.slot t)) (sym same)
+                (slot_here the_code first v s) in
+            let is_it : j ≡ s.slot t = omega only (done, next, new) in
+            let at_v : j ≡ s.slot v = is_it ∙ ap s.slot same in
+            let time : after.time t j ≡ s.now =
+              ap (λ t. after.time t j) same ∙ ap (λ j. after.time v j) at_v ∙ time_new in
+            omega only (time, later)
+
+    in_order_after : Holds s → (t i j : ℕ) → i < j → j < after.slot t → after.time t i < after.time t j
+    in_order_after holds t i j less done = go (ℕ_discrete t v) (dec_lt j (s.slot t))
+      where
+        go : Dec (t ≡ v) → Dec (j < s.slot t) → after.time t i < after.time t j
+        go _ (yes old) =
+            let earlier_old : i < s.slot t = omega only (less, old) in
+            let one : after.time t i ≡ s.time t i = time_old t i earlier_old in
+            let two : after.time t j ≡ s.time t j = time_old t j old in
+            omega only (one, two, holds.in_order t i j less old)
+        go (no other) (no new) =
+            let slot_same : after.slot t ≡ s.slot t = slot_there the_code first v s t other in
+            absurd (omega only (done, slot_same, new))
+        go (yes same) (no new) =
+            let next : after.slot t ≡ suc (s.slot t) = subst (λ t. after.slot t ≡ suc (s.slot t)) (sym same)
+                (slot_here the_code first v s) in
+            let is_it : j ≡ s.slot t = omega only (done, next, new) in
+            let at_v : j ≡ s.slot v = is_it ∙ ap s.slot same in
+            let time : after.time t j ≡ s.now =
+              ap (λ t. after.time t j) same ∙ ap (λ j. after.time v j) at_v ∙ time_new in
+            let earlier_old : i < s.slot t = omega only (less, is_it) in
+            let one : after.time t i ≡ s.time t i = time_old t i earlier_old in
+            omega only (one, time, holds.past t i earlier_old)
+
+    open_after : Holds s → (t gate : ℕ) → gates t ≡ some gate → ¬ (after.memory gate ≡ 0) → Opener gate after.now after
+    open_after holds t gate has is_open = go (the_code.writes v (s.slot v) (after.gave v) gate) refl
+      where
+        go : (put : Option ℕ) → the_code.writes v (s.slot v) (after.gave v) gate ≡ put → Opener gate after.now after
+        go (some n) says = record {
+          thread = v;
+          slot = s.slot v;
+          done = subst (λ slot. s.slot v < slot) (sym (slot_here the_code first v s)) (omega);
+          stored = n;
+          writes = says;
+          earlier = omega only (time_new, later);
+        }
+        go none says =
+            let same : after.memory gate ≡ s.memory gate =
+              memory_after the_code first v s gate ∙ ap (λ put. or_else put (s.memory gate)) says ∙ kept_none (s.memory gate) in
+            bounded (stays (holds.open_one t gate has (λ zero_before. is_open (same ∙ zero_before)))) (omega only later)
+    seen_after : Holds s → (t gate k : ℕ) → gates t ≡ some gate → opened gate (after.gave t) (after.slot t) ≡ some k
+        → Opener gate (after.time t k) after
+    unfolding opened giving
+    seen_after holds t gate k has says = go (ℕ_discrete t v)
+      where
+        same_below : opened gate (after.gave t) (s.slot t) ≡ opened gate (s.gave t) (s.slot t)
+        same_below = opened_same gate (after.gave t) (s.gave t) (s.slot t)
+            (gave_below the_code first v s t (s.slot t) (omega))
+
+        -- What the thread had seen before this turn.
+        old : opened gate (s.gave t) (s.slot t) ≡ some k → Opener gate (after.time t k) after
+        old said =
+            let low : k < s.slot t = opened_low gate (s.gave t) (s.slot t) k said in
+            let same : s.time t k ≡ after.time t k = sym (time_old t k low) in
+            bounded (stays (holds.seen_open t gate k has said)) (omega only same)
+
+        go : Dec (t ≡ v) → Opener gate (after.time t k) after
+        go (no other) =
+            let slot_same : after.slot t ≡ s.slot t = slot_there the_code first v s t other in
+            old (sym same_below ∙ sym (ap (λ slot. opened gate (after.gave t) slot) slot_same) ∙ says)
+        go (yes same) = turned (opened gate (after.gave t) (s.slot t)) refl
+          where
+            next : after.slot t ≡ suc (s.slot t)
+            next = subst (λ t. after.slot t ≡ suc (s.slot t)) (sym same) (slot_here the_code first v s)
+
+            says_next : opened gate (after.gave t) (suc (s.slot t)) ≡ some k
+            says_next = sym (ap (λ slot. opened gate (after.gave t) slot) next) ∙ says
+
+            turned : (was : Option ℕ) → opened gate (after.gave t) (s.slot t) ≡ was → Opener gate (after.time t k) after
+            turned (some j) is =
+                let still : opened gate (after.gave t) (suc (s.slot t)) ≡ some j = rw is refl in
+                old (sym same_below ∙ is ∙ sym still ∙ says_next)
+            turned none is = found (ℕ_discrete (after.gave t (s.slot t) gate) 0) refl
+              where
+                found : (d : Dec (after.gave t (s.slot t) gate ≡ 0)) → ℕ_discrete (after.gave t (s.slot t) gate) 0 ≡ d
+                    → Opener gate (after.time t k) after
+                found (yes _) decided =
+                    let nothing : opened gate (after.gave t) (suc (s.slot t)) ≡ none = rw (is, decided) refl in
+                    absurd (subst is_nothing (sym nothing ∙ says_next) tt)
+                found (no nonzero) decided =
+                    let new : opened gate (after.gave t) (suc (s.slot t)) ≡ some (s.slot t) = rw (is, decided) refl in
+                    let same_k : s.slot t ≡ k = ap number_in (sym new ∙ says_next) in
+                    let is_open : ¬ (s.memory gate ≡ 0) = λ zero_before. nonzero (saw zero_before) in
+                    let time : after.time t k ≡ s.now =
+                      ap (λ k. after.time t k) (sym same_k) ∙ ap (λ t. after.time t (s.slot t)) same
+                      ∙ time_new in
+                    bounded (stays (holds.open_one t gate has is_open)) (omega only time)
+                  where
+                    saw : s.memory gate ≡ 0 → after.gave t (s.slot t) gate ≡ 0
+                    saw zero_before = subst (λ t. after.gave t (s.slot t) gate ≡ 0) (sym same)
+                        (gives_here the_code first v s gate
+                          ∙ nothing_seen_there (the_code.reads v (s.slot v) (s.gave v) gate) (s.memory gate) zero_before)
+
+    keeps : Holds s → Holds after
+    keeps holds = record {
+      past = past_after holds;
+      in_order = in_order_after holds;
+      open_one = open_after holds;
+      seen_open = seen_after holds;
+    }
+
+  pub holds_after : (turns : List ℕ) → Holds (run the_code first turns)
+  unfolding run begins opened
+  holds_after [] = record {
+    past = λ _ _ wrong. absurd (omega only wrong);
+    in_order = λ _ _ _ _ wrong. absurd (omega only wrong);
+    open_one = λ t gate has is_open. absurd (is_open (shut t gate has));
+    seen_open = λ _ gate k _ wrong. absurd (none_isn't_some k gate (λ _ _. 0) wrong);
+  }
+    where
+      none_isn't_some : (k gate : ℕ) (h : History) → opened gate h 0 ≡ some k → ⊥
+      none_isn't_some _ _ _ wrong = subst is_nothing wrong tt
+  holds_after (v ∷ turns) = keeps v (run the_code first turns) (holds_after turns)
+
+  -- Once found open, a gate stays so for the thread that found it.
+  still_opened : (gate : ℕ) (h : History) (k j n : ℕ) → j ≤ n → opened gate h j ≡ some k → opened gate h n ≡ some k
+  unfolding opened
+  still_opened gate h k j zero low found =
+      let same : j ≡ 0 = omega only low in
+      sym (ap (λ j. opened gate h j) same) ∙ found
+  still_opened gate h k j (suc n) low found = go (λ less. still_opened gate h k j n less found) (dec_lt n j)
+    where
+      go : (j ≤ n → opened gate h n ≡ some k) → Dec (n < j) → opened gate h (suc n) ≡ some k
+      go _ (yes top) =
+          let same : j ≡ suc n = omega only (low, top) in
+          sym (ap (λ j. opened gate h j) same) ∙ found
+      go earlier (no lower) =
+          let before : opened gate h n ≡ some k = earlier (omega only lower) in
+          rw before refl
+
+  -- **A turn of the thread's code comes after a turn that stored to its gate**, and so after all that the one who made that turn did
+  -- before it. `found` says that the thread is past its gate at turn `j`: it found another value than 0 there at turn `k`, before `j`.
+  pub opened_before : (turns : List ℕ) (t gate j k : ℕ) → gates t ≡ some gate
+      → j < (run the_code first turns).slot t
+      → opened gate ((run the_code first turns).gave t) j ≡ some k
+      → Opener gate ((run the_code first turns).time t j) (run the_code first turns)
+  opened_before turns t gate j k has done found =
+      let s = run the_code first turns in
+      let holds = holds_after turns in
+      let now : opened gate (s.gave t) (s.slot t) ≡ some k =
+        still_opened gate (s.gave t) k j (s.slot t) (omega only done) found in
+      let low : k < j = opened_low gate (s.gave t) j k found in
+      let order : s.time t k < s.time t j = holds.in_order t k j low done in
+      bounded (holds.seen_open t gate k has now) (omega only order)
+
+  pub published : (turns : List ℕ) (t gate j k : ℕ) → gates t ≡ some gate
+      → j < (run the_code first turns).slot t
+      → opened gate ((run the_code first turns).gave t) j ≡ some k
+      → (opener : Opener gate ((run the_code first turns).time t j) (run the_code first turns))
+      → (earlier : ℕ) → earlier < opener.slot
+      → (run the_code first turns).time opener.thread earlier < (run the_code first turns).time t j
+  published turns t gate j k has done found opener earlier before =
+      let s = run the_code first turns in
+      let order : s.time opener.thread earlier < s.time opener.thread opener.slot =
+        (holds_after turns).in_order opener.thread earlier opener.slot before opener.done in
+      omega only (order, opener.earlier)

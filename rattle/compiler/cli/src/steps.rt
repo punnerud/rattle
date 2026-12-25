@@ -20,6 +20,7 @@ use macho::{MachImport, MachInput};
 use mir_library::{Foreign, Layouts};
 use object::{Object, Rope};
 use pool::Pool;
+use runtime::macos_arm64::stubs;
 use resolve::{BuildTarget, Interface};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -238,13 +239,16 @@ pub fn link_inputs(
         // On x86-64 Linux a program whose C code only calls it still comes with an image, and the
         // image's stubs define its exports. A Mach-O object has no image to say that C is there, so
         // an export alone makes it hosted: only `hosted::mach_exports` defines `_NAME` for `ld`.
-        if is_mach_object
-            && (adapters::needs_image(&crossings).is_some()
-                || !adapters::exports(&crossings).is_empty())
-        {
-            return link_hosted_mach_object(arguments, stored::load_whole(inputs, pool)?, pool);
+        if is_mach_object {
+            // On a Mac a declaration of foreign code that nothing refers to asks for nothing.
+            if !adapters::exports(&crossings).is_empty()
+                || (adapters::needs_image(&crossings).is_some() && calls_foreign(arguments, &inputs, &crossings, pool)?)
+            {
+                return link_hosted_mach_object(arguments, stored::load_whole(inputs, pool)?, pool);
+            }
+        } else {
+            check_needs_no_image(&crossings)?;
         }
-        check_needs_no_image(&crossings)?;
     }
     if arguments.panic_function.is_some() {
         return Err("error: `--panic-function` is for aarch64-macos, and a program that C calls or that calls C".to_string());
@@ -267,6 +271,35 @@ pub fn link_inputs(
     outcome
 }
 
+/// Whether what `main` reaches calls foreign code.
+#[unconfined]
+fn calls_foreign(
+    arguments: &Arguments<'_>,
+    inputs: &[Input],
+    crossings: &[Object],
+    pool: &Pool,
+) -> Result<bool, String> {
+    let main = ItemId::root(arguments.crate_name).child("main");
+    let reached = stored::load_reached(inputs, main, pool)?;
+    Ok(adapters::calls_foreign(&reached, crossings))
+}
+
+/// A program proved with one system's calls isn't linked with the other's.
+#[unconfined]
+fn check_system_of_verdict(arguments: &Arguments<'_>) -> Result<(), String> {
+    let Some(path) = arguments.verdict_mir else {
+        return Ok(());
+    };
+    let is_macos = disk::read(path)?.starts_with(crate::mir_file::MACOS_MARK);
+    if is_macos == arguments.names_macos_calls {
+        return Ok(());
+    }
+    let (proved, linked) = if is_macos { ("macos", "linux") } else { ("linux", "macos") };
+    Err(format!(
+        "error: {path} was proved with --system {proved}, and this link is --system {linked}"
+    ))
+}
+
 /// Writes the whole Mach-O object, on each link: a patch would break the executable's signature.
 #[unconfined]
 fn link_mach_object(
@@ -274,9 +307,28 @@ fn link_mach_object(
     needed: Vec<Object>,
     pool: &Pool,
 ) -> Result<(), String> {
+    check_system_of_verdict(arguments)?;
     let (limits, config) = (arguments.limits, arguments.runtime());
     let objects = codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
         .map_err(|error| link_error(arguments, &error))?;
+    write_mach_program(arguments, objects, false, pool)
+}
+
+/// Writes a program's objects, which have its runtime, as an object for `ld` or as the executable.
+#[unconfined]
+pub fn write_mach_program(
+    arguments: &Arguments<'_>,
+    mut objects: Vec<Object>,
+    is_verified: bool,
+    pool: &Pool,
+) -> Result<(), String> {
+    // With nothing but the program's own objects to link, our writer of executables does it: the one with a theorem.
+    if arguments.writes_executable && arguments.native_objects.is_empty() && arguments.entry.is_none() {
+        match write_mach_image(arguments, objects, is_verified, pool)? {
+            Some(others) => objects = others,
+            None => return Ok(()),
+        }
+    }
     let file = mach_object(arguments, objects, pool)?;
     if arguments.writes_executable {
         return write_mach_executable(arguments, file, pool);
@@ -286,6 +338,67 @@ fn link_mach_object(
     let outcome = disk::write_executable(arguments.output, &file);
     parallel::leave(pool, file.into_runs());
     outcome
+}
+
+/// A program without C, as a signed executable: the program's objects, and a stub for each function of libSystem.
+///
+/// A program with more thread locals than that writer's theorem covers is refused if it is verified. Without a
+/// proof, this gives the objects back for the writer through `ld`, which has no such bound.
+#[unconfined]
+fn write_mach_image(
+    arguments: &Arguments<'_>,
+    mut objects: Vec<Object>,
+    is_verified: bool,
+    pool: &Pool,
+) -> Result<Option<Vec<Object>>, String> {
+    objects = stubs::without_unused(objects);
+    let needed = stubs::needed(objects.as_slice());
+    if needed.len() > stubs::MOST {
+        return Err(format!("error: the program uses {} functions of libSystem, and at most {} fit", needed.len(), stubs::MOST));
+    }
+    let (definitions, names) = stubs::reached(needed.as_slice());
+    let mut table = Vec::with_capacity(names.len());
+    let mut wanted = Vec::with_capacity(names.len());
+    for name in names.iter() {
+        table.push(name.as_slice());
+        wanted.push(MachImport { name: name.clone(), object: String::from("the program"), is_weak: false });
+    }
+    if !arguments.allows_missing_imports {
+        check_imports(wanted.as_slice())?;
+    }
+    drop(needed);
+    objects.push(Object::new(definitions, Vec::new()));
+    let written = macho_image::write(objects.as_slice(), table.as_slice(), arguments.crate_name.as_bytes(), pool);
+    let file = match written {
+        Ok(file) => file,
+        Err(macho_image::Error::ThreadLocals(_)) if !is_verified => {
+            // The stubs are for our writer alone.
+            drop(objects.pop());
+            return Ok(Some(objects));
+        }
+        Err(error) => {
+            return Err(format!("error: can't write the executable: {}", image_reason(arguments, &error)));
+        }
+    };
+    // As in `interface`.
+    std::mem::forget(objects);
+    disk::write_executable(arguments.output, &Rope::from_vec(file))?;
+    Ok(None)
+}
+
+fn image_reason(arguments: &Arguments<'_>, error: &macho_image::Error) -> String {
+    match error {
+        macho_image::Error::Link(error) => messages::link_error(error, &format!("{}::main", arguments.crate_name)),
+        macho_image::Error::TooAligned => String::from("an item is aligned to more than a page of 16 KiB"),
+        macho_image::Error::ThreadLocals(size) => format!(
+            "its thread locals take {size} bytes, and a verified program for aarch64-macos may have at most {}",
+            macho_image::MAX_LOCALS_BYTES
+        ),
+        macho_image::Error::ImportCount => String::from("it uses no function of libSystem, or more than 2048"),
+        macho_image::Error::ImportName(_) => String::from("a function of libSystem has a name that the file can't hold"),
+        macho_image::Error::LongIdentifier => String::from("the crate's name has 1024 bytes or more"),
+        macho_image::Error::TooLarge => String::from("the file would have 4 GiB or more"),
+    }
 }
 
 #[unconfined]
@@ -389,6 +502,7 @@ fn link_hosted_mach_object(
     needed.push(exports);
 
     let (limits, config) = (arguments.limits, arguments.runtime());
+    check_system_of_verdict(arguments)?;
     let objects = codegen::with_hosted_macos_runtime(
         needed,
         arguments.crate_name,

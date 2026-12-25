@@ -12,7 +12,7 @@ ghost { from native.List use length };
 ghost { from std.List use ◌++◌ };
 
 use base::Name;
-use object::{Code, Contents, Declaration, Definition, Field, Marker, Relocation, Symbol, foreign_id};
+use object::{Code, Contents, Declaration, Definition, Field, Marker, Object, Relocation, Symbol, foreign_id};
 
 /// The offset, 8 bytes for each, has to fit in MOVZ's 16 bits, and 4096 is more than any program needs.
 pub const MOST: usize = 4096;
@@ -56,4 +56,80 @@ pub fn stubs(names: &[&str]) -> Vec<Definition>
         all.push(Definition::new(declaration, Contents::Code(stub(index as u32))));
     }
     all
+}
+
+/// The foreign functions that the objects declare and none of them defines, each once: what libSystem has to give.
+pub fn needed(objects: &[Object]) -> Vec<&str> {
+    let mut defined: Vec<&str> = Vec::new();
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                if definition.declaration().is_foreign() {
+                    defined.push(definition.declaration().name().as_str());
+                }
+            }
+        }
+    }
+    let mut needed: Vec<&str> = Vec::new();
+    for object in objects {
+        for import in object.imports() {
+            let name = import.name().as_str();
+            if let Symbol::Function(_) = import.symbol()
+                && import.is_foreign()
+                && !defined.contains(&name)
+                && !needed.contains(&name)
+            {
+                needed.push(name);
+            }
+        }
+    }
+    needed
+}
+
+/// The objects without their imports of foreign functions that nothing in them refers to and none of them defines. A
+/// crate keeps the declarations of what its dependencies need, referred to or not, and the linker wants each import
+/// met: of libSystem, nothing is asked for them.
+pub fn without_unused(objects: Vec<Object>) -> Vec<Object> {
+    let mut used: Vec<Symbol> = Vec::new();
+    for object in &objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                for relocation in definition.contents().relocations() {
+                    if let Symbol::Function(_) = relocation.target() {
+                        used.push(relocation.target());
+                    }
+                }
+                if definition.declaration().is_foreign() {
+                    used.push(definition.symbol());
+                }
+            }
+        }
+    }
+    let mut kept = Vec::with_capacity(objects.len());
+    for object in objects {
+        let mut imports = Vec::new();
+        for import in object.imports() {
+            if !import.is_foreign() || used.contains(&import.symbol()) {
+                imports.push(import.clone());
+            }
+        }
+        kept.push(Object::from_batches(object.into_batches(), imports));
+    }
+    kept
+}
+
+/// The stubs of these functions, and their names as the linker's table takes them, with C's underscore. Both are made
+/// here, so that they have one order.
+pub fn reached(names: &[&str]) -> (Vec<Definition>, Vec<Vec<u8>>)
+    requires { length names.now ≤ 4096 }
+{
+    let definitions = stubs(names);
+    let mut table = Vec::with_capacity(names.len());
+    for index in 0..names.len() {
+        let mut name = Vec::new();
+        name.push(b'_');
+        name.extend_from_slice(names[index].as_bytes());
+        table.push(name);
+    }
+    (definitions, table)
 }

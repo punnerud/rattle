@@ -1,0 +1,60 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the runtime's `report` takes for granted of macOS: the message of one of `core`'s panics. NO THEOREM USES THIS
+-- YET: `Quiet.antt` still refuses a program that can reach such a panic.
+--
+-- The routine (`runtime/src/macos_arm64/syscalls.rt`) calls `write$NOCANCEL` with descriptor 2. MIR's event for it is
+-- `report` with the message's size and bytes, and no descriptor, which is what Linux's observation makes of the
+-- `pwritev2` that the routine for Linux does (`as_report` in `refinement/linux/specs/Observe.antt`). So the assumption
+-- names a call of this function with descriptor 2 `report`: `std` writes with `write`, which is another function, and
+-- its event stays `write`. `write$NOCANCEL` is libSystem's name for the call that isn't a cancellation point: exported,
+-- and documented nowhere. What it does is what `write` does.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use Returns, argument
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+use RattleDarwin.Write
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Options use only_if
+from RattleThreads.Kernel use Kernel, Service, finds_transfer
+from native.Bool use eqb
+from std.Bool use Bool, true
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- `_write$NOCANCEL`, with C's underscore.
+abbrev pub report_symbol : Name
+report_symbol = [ 95, 119, 114, 105, 116, 101, 36, 78, 79, 67, 65, 78, 67, 69, 76 ]
+
+-- The descriptor is an `int` in W0, the message's address in X1 and its size in X2.
+abbrev pub report_service : (x : ℕ → ℕ) → Option Service
+report_service x = only_if (eqb (x 0 % 2 ^ 32) 2) (
+    finds_transfer λ _. some (record {
+      name = "report";
+      arguments = [ x 2 ];
+      sent = [ Write.reads (x 1) (x 2) ];
+      unshown = 0;
+      filled = [];
+      lent = none;
+    }))
+
+-- Beside `IsDarwin`, for a program that reports.
+pub record IsReporting {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
+    (kernel : Kernel (processor_of (darwin_chip quiet) abi)) (address_of : Name → ℕ)
+    (may_call : Name → (sp : ℕ) → Bool) : Type 0 where
+  pub serves : (registers : Registers) (service : Service)
+      → registers.pc ≡ address_of report_symbol
+      → may_call report_symbol registers.sp ≡ true
+      → report_service (argument registers) ≡ some service
+      → kernel.service_at registers ≡ some service
+  pub resumes : (before after : Registers) (service : Service) (result : ℤ)
+      → before.pc ≡ address_of report_symbol
+      → report_service (argument before) ≡ some service
+      → kernel.Resumes before result after
+      → Returns service before result after

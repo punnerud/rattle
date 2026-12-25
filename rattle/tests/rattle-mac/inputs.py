@@ -4,7 +4,9 @@
 
 dyld takes the variables whose names begin with `DYLD_` out of the environment of a program that is signed with the
 hardened runtime, which notarization asks for. It moves the pointers and leaves the strings, so the strings that are
-left don't lie one after another. A caller may also give no arguments at all.
+left don't lie one after another. A caller may also give no arguments at all. Some Macs keep the variables all the
+same, such as GitHub's, which may be for System Integrity Protection being off there. So a small C program, signed in
+the same way, says first what this system does, and ours is held to that. The output says which it was.
 
 RATTLE_BIN, STORE and JOBS are those of run.sh. PROGRAM is a program that is built already, to try instead."""
 import ctypes, os, shutil, subprocess, sys
@@ -18,8 +20,22 @@ else:
     store = ["--store", os.environ["STORE"]] if os.environ.get("STORE") else []
     subprocess.run(["bash", here + "/../../tools/rattle-mac/build.sh", here + "/inputs.crates", "-o", plain,
                     "--jobs", os.environ.get("JOBS", "2"), *store], stdin=subprocess.DEVNULL, check=True)
+
+
+def harden(path):
+    subprocess.run(["codesign", "-f", "-s", "-", "--options", "runtime", path], check=True, capture_output=True)
+
+
 shutil.copy(plain, hardened)
-subprocess.run(["codesign", "-f", "-s", "-", "--options", "runtime", hardened], check=True, capture_output=True)
+harden(hardened)
+# Prints each variable that it gets.
+probe = os.path.join(work, "probe")
+with open(probe + ".c", "w") as file:
+    file.write("""#include <stdio.h>
+int main(int argc, char **argv, char **envp) { for (; *envp; envp++) puts(*envp); return 0; }
+""")
+subprocess.run(["cc", "-o", probe, probe + ".c"], stdin=subprocess.DEVNULL, check=True)
+harden(probe)
 
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -62,10 +78,15 @@ trials = {
     "nothing at all": ([], []),
     "many": ([b"inputs"] + [b"a%d" % it for it in range(2000)], [x for it in range(500) for x in (b"V%d=%d" % (it, it), b"DYLD_V%d=%d" % (it, it))]),
 }
+status, text = start(probe, [b"probe"], [one, gone])
+removes = text == one.decode() + "\n"
+if status != 0 or not (removes or text == f"{one.decode()}\n{gone.decode()}\n"):
+    sys.exit(f"the C program got neither all its variables nor all but DYLD_'s: status {status}, {text!r}")
+print(f"this system {'removes' if removes else 'keeps'} the DYLD_ variables of a hardened program", flush=True)
 wrong = 0
 for name, (arguments, variables) in trials.items():
     for path in (plain, hardened):
-        kept = [it for it in variables if path == plain or not it.startswith(b"DYLD_")]
+        kept = [it for it in variables if path == plain or not (removes and it.startswith(b"DYLD_"))]
         status, text = start(path, arguments, variables)
         good = (status, text) == (0, expected(arguments, kept)); wrong += not good
         print("ok   " if good else "WRONG", os.path.basename(path), name, flush=True)

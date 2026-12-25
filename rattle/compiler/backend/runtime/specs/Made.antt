@@ -4,10 +4,11 @@
 -- What the macOS runtime's code is made of: words of `runtime_words`, which `arm64_runtime_words` proves to have a
 -- meaning, and what the proved encoder writes. It says which words each routine has, too.
 
-from Prim.Native.Nat use ℕ, ◌^◌, ◌≤◌
+from Prim.Native.Nat use max, min, ℕ, ◌*◌, ◌/◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use Contains, Fragment, Meets, RefersToSymbol, ◌▹◌
 from Rattle.assembler.types use Call
 from Rattle.base.specs.Item use item_id
+from Prim.Native.String use String
 from Rattle.base.specs.Text use Text
 from Rattle.object.specs.Code use Code
 from Rattle.object.specs.Object use Definition, Object, symbol_of
@@ -17,8 +18,11 @@ from Rattle.object.types use
 from Rattle.runtime.specs.Darwin use c_function
 use Rattle.runtime.specs.Begin as begin
 use Rattle.runtime.specs.Darwin as parts
+use Rattle.runtime.specs.Syscalls as calls
+from Rattle.runtime.types use macos_arm64-PUSHES, macos_arm64-syscalls-Answer as Answer
+from Rattle.runtime.specs.NamedRows use named_rows
 from Rattle.runtime.specs.Inputs use IsInputBounds
-from Rattle.runtime.specs.Object use IsSettings, call_named, ignore_action, routine_for
+from Rattle.runtime.specs.Object use IsSettings, call_named, ignore_action
 from Rattle.runtime.specs.Routines use FillsTables, Hole
 from Rattle.runtime.specs.Words use View
 from Rattle.runtime.specs.Written use code_in
@@ -26,16 +30,20 @@ from Rattle.runtime_words.specs.Words use AreWords
 from RattleBehavior.Budget use RuntimeConfig
 from RattleLemmas.Quantifiers use All, Any
 from RattleLemmas.Text use codes
-from RattleLinux.SystemCalls use allowed
 from native.Bool use ltb
 from std.Bool use Bool, cond, true
 from std.Logic use ◌⊎◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], map, ◌∷◌
 from std.Path use ◌≡◌
 
 -- The space for tables, for the size that the program's config asks for: at least a page, and no more than there are addresses.
 abbrev pub tables_for : (asked : ℕ) → ℕ
 tables_for asked = let least = cond (ltb asked 4096) 4096 asked in cond (ltb (2 ^ 47) least) (2 ^ 47) least
+
+-- The room for C on a thread of a program that calls C or that C calls: what was asked for, at least the 512 KiB that
+-- macOS gives a thread by default and at most 2 GiB, in whole units of 16 bytes.
+abbrev pub foreign_room : (asked : ℕ) → ℕ
+foreign_room asked = min (max asked 524288) 2147483648 / 16 * 16
 
 -- The start is the parts of `begin.rt`, each made of words, with the original's words for the inputs between them, the
 -- tables and the call of `main` (`begin.starts`). The settings have 128 bytes before the tables.
@@ -77,19 +85,32 @@ pub record IsStartOf (ids : List ℕ) (holes : List Hole) (main : Symbol) (stack
 abbrev pub IsAction : Definition → Type 0
 IsAction it = (symbol_of it ≡ Symbols.Runtime IgnoreAction) × (it.contents ≡ Kinds.Code ignore_action)
 
--- The code of one system call: its number, and which arguments are narrow.
-abbrev pub IsMacCall : (main : Symbol) → Text × ℕ × ℕ → Definition → Type 0
-IsMacCall main call = IsOfWords (call_named call.0) (code_in (parts.system_call call.1 call.2) main)
+-- The routines of a program of the macOS system: each calls libSystem's function by name.
+abbrev pub IsNamedCall : (main : Symbol) → Text × Text × Answer → Definition → Type 0
+IsNamedCall main call =
+    IsOfWords (call_named call.0) (code_in (calls.by_name (c_function call.1) call.2) main)
 
-abbrev pub HasMacCall : (wanted : ℕ → Bool) (main : Symbol) → List Definition → Text × ℕ × ℕ → Type 0
-HasMacCall wanted main definitions call = wanted (item_id [ call.0 ]) ≡ true → Any (IsMacCall main call) definitions
+abbrev pub HasNamedCall : (wanted : ℕ → Bool) (main : Symbol) → List Definition → Text × Text × Answer → Type 0
+HasNamedCall wanted main definitions call =
+    wanted (item_id [ call.0 ]) ≡ true → Any (IsNamedCall main call) definitions
 
-abbrev pub HasMacCalls : (wanted : ℕ → Bool) (main : Symbol) → List Definition → Type 0
-HasMacCalls wanted main definitions = All (λ it. HasMacCall wanted main definitions (routine_for it)) allowed
+abbrev pub HasNamedCalls
+    : (wanted : ℕ → Bool) (main : Symbol) → List (Text × Text × Answer) → List Definition → Type 0
+HasNamedCalls wanted main list definitions = All (HasNamedCall wanted main definitions) list
+
+abbrev pub named_triple : String × String × Answer → Text × Text × Answer
+named_triple row = (codes row.0, codes row.1, row.2)
+
+-- The rows of macOS's table. It has a name of its own since a record below has a field that is called `map`.
+abbrev pub exit_row : Text × Text × Answer
+exit_row = (codes "exit", codes "_exit", Answer.Int)
+
+abbrev pub named_list : List (Text × Text × Answer)
+named_list = map named_triple named_rows
 
 abbrev pub IsMacReport : (main : Symbol) → Definition → Type 0
 IsMacReport main =
-    IsOfWords (call_named (codes "report")) (code_in (parts.calling_pushed (c_function (codes "rattle_darwin_report"))) main)
+    IsOfWords (call_named (codes "report")) (code_in calls.report main)
 
 abbrev pub HasMacReport : (wanted : ℕ → Bool) (main : Symbol) → List Definition → Type 0
 HasMacReport wanted main definitions =
@@ -113,7 +134,11 @@ pub record IsMacRuntime (ids : List ℕ) (holes : List Hole) (wanted : ℕ → B
   pub wake : Any (IsOfWords Wake (code_in parts.wakes main)) object.definitions
   pub action : Any IsAction object.definitions
   pub report : HasMacReport wanted main object.definitions
-  pub calls : HasMacCalls wanted main object.definitions
+  -- `exit`, which like `report` the runtime makes itself: the table of rows hasn't got it.
+  pub exit : HasNamedCall wanted main object.definitions exit_row
+  -- The routines of the calls are only made for code whose calls push, and a link for macOS fails for other code.
+  pub pushes : macos_arm64-PUSHES ≡ true
+  pub calls : HasNamedCalls wanted main named_list object.definitions
   pub settings : Any (IsSettings tables) object.definitions
   pub input_bounds : Any IsInputBounds object.definitions
   pub made : All (IsMade ids holes main defaults.stack_size tables reserve) object.definitions

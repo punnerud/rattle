@@ -1,0 +1,184 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Which turns open which gate, in a run of words.** A thread that comes to a call which starts a thread has in its registers what the
+-- system will answer. If the start is granted, the first turn of that step opens the new thread's gate, the byte `parts.limit` and four
+-- times the new thread's number and one up. If it is refused, if the number isn't under `bound`, or at any other turn,
+-- no gate is opened. That the number in the registers is the one that the
+-- process gives the new thread is for whoever runs the process beside the turns: here it may be any number.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, call_of_others
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Reach use apart_above
+from Rattle.arm64_order.specs.Lemmas.Starting use awaiting, awaiting_laws, opening
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, at_slot, code, laws, same_at
+from Rattle.arm64_order.specs.Lemmas.Threads use Code, History, SameBelow
+from Rattle.arm64_order.specs.Lemmas.Weak use Laws
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev is_nothing : Option ℕ → Type 0
+is_nothing o = elim o [ | none ↦ Unit | some _ ↦ ⊥ ]
+
+none_isn't : (n : ℕ) → none ≡ some n → ⊥
+none_isn't n wrong = subst is_nothing wrong tt
+
+abbrev number_in : Option ℕ → ℕ
+number_in o = elim o [ | none ↦ 0 | some k ↦ k ]
+
+mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) (start : (thread : ℕ) → Registers) (parts : Parts) (bound : ℕ) where
+  -- The threads from `bound` on share a gate that no call opens, so that all gates are below `top`.
+  abbrev pub capped : (thread : ℕ) → ℕ
+  capped t = cond (ltb t bound) t bound
+
+  abbrev pub top : ℕ
+  top = parts.limit + 4 * bound + 4
+
+  abbrev pub gate_of : (thread : ℕ) → ℕ
+  gate_of t = parts.limit + (4 * t + 1)
+
+  -- Thread 0 is there from the start. Every other has a gate, which no address of the code's reaches.
+  abbrev pub gates : (thread : ℕ) → Option ℕ
+  gates t = cond (eqb t 0) none (some (gate_of (capped t)))
+
+  -- The gate that the call opens where a thread is. An answer of 0 is `pthread_create`'s for a thread that it started.
+  abbrev pub granting : Registers → Option ℕ
+  granting s = cond (is_spawn s.pc && eqb (word_at s.pc) call_of_others)
+      (cond (eqb (answer s 0) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none
+
+  abbrev pub where_is : (thread slot : ℕ) → History → Registers
+  where_is t j h = at_slot (arm64 word_at) start parts t j h
+
+  -- A step may have several turns. Only its first opens.
+  abbrev pub at_first : (thread slot : ℕ) → Bool
+  at_first t j = eqb j (parts.first t (parts.number t j))
+
+  abbrev pub opens : (thread slot : ℕ) → History → Option ℕ
+  opens t j h = cond (at_first t j) (granting (where_is t j h)) none
+
+  pub same_opens : (t j : ℕ) (one other : History) → SameBelow one other j → opens t j one ≡ opens t j other
+  same_opens t j one other same =
+      ap (λ s. cond (at_first t j) (granting s) none) (same_at (arm64 word_at) start parts t j j one other omega same)
+
+  -- The code of a run in which threads are started: each started thread waits at its gate, and each granted start opens one.
+  abbrev pub started : Code
+  started = awaiting gates (opening opens (code (arm64 word_at) start parts) same_opens)
+
+  pub granted : (t j : ℕ) (h : History) → at_first t j ≡ true
+      → is_spawn (where_is t j h).pc && eqb (word_at (where_is t j h).pc) call_of_others ≡ true
+      → eqb (answer (where_is t j h) 0) 0 ≡ true → ltb (answer (where_is t j h) 71) bound ≡ true
+      → opens t j h ≡ some (gate_of (answer (where_is t j h) 71))
+  granted t j h first spawns grants under = rw (first, spawns, grants, under) refl
+
+  pub refused : (t j : ℕ) (h : History) → eqb (answer (where_is t j h) 0) 0 ≡ false → opens t j h ≡ none
+  refused t j h refuses = by_turn (at_first t j)
+    where
+      by_call : (spawn : Bool)
+          → cond spawn (cond (eqb (answer (where_is t j h) 0) 0 && ltb (answer (where_is t j h) 71) bound)
+              (some (gate_of (answer (where_is t j h) 71))) none) none ≡ none
+      by_call false = refl
+      by_call true = rw refuses refl
+
+      by_turn : (first : Bool) → cond first (granting (where_is t j h)) none ≡ none
+      by_turn false = refl
+      by_turn true = by_call (is_spawn (where_is t j h).pc && eqb (word_at (where_is t j h).pc) call_of_others)
+
+  -- What grants a start in the run's words is what opens a gate here.
+  pub grants : (s : Registers) (k : ℕ) → spawns_at word_at is_spawn s ≡ some k → k < bound → granting s ≡ some (gate_of k)
+  grants s k it under = go (is_spawn s.pc && eqb (word_at s.pc) call_of_others && eqb (answer s 0) 0) refl
+    where
+      go : (b : Bool) → is_spawn s.pc && eqb (word_at s.pc) call_of_others && eqb (answer s 0) 0 ≡ b → granting s ≡ some (gate_of k)
+      go false is =
+          let nothing : spawns_at word_at is_spawn s ≡ none = rw is refl in
+          absurd (none_isn't k (sym nothing ∙ it))
+      go true is =
+          let number : spawns_at word_at is_spawn s ≡ some (answer s 71) = rw is refl in
+          let same : answer s 71 ≡ k = ap number_in (sym number ∙ it) in
+          let all : (is_spawn s.pc ≡ true) × (eqb (word_at s.pc) call_of_others ≡ true) × (eqb (answer s 0) 0 ≡ true) =
+            (grind only is, grind only is, grind only is) in
+          let low : ltb (answer s 71) bound ≡ true =
+            let l : answer s 71 < bound = omega only (same, under) in
+            grind_qf only l in
+          rw (all.0, all.1, all.2, low) (ap some (ap gate_of same))
+
+  pub grants_nothing : (s : Registers) → spawns_at word_at is_spawn s ≡ none → granting s ≡ none
+  grants_nothing s it = go (is_spawn s.pc) refl (eqb (word_at s.pc) call_of_others) refl (eqb (answer s 0) 0) refl
+    where
+      go : (a : Bool) → is_spawn s.pc ≡ a → (b : Bool) → eqb (word_at s.pc) call_of_others ≡ b → (c : Bool) → eqb (answer s 0) 0 ≡ c
+          → granting s ≡ none
+      go false one _ _ _ _ = rw one refl
+      go true one false two _ _ = rw (one, two) refl
+      go true one true two false three = rw (one, two, three) refl
+      go true one true two true three =
+          let number : spawns_at word_at is_spawn s ≡ some (answer s 71) = rw (one, two, three) refl in
+          absurd (none_isn't (answer s 71) (sym it ∙ number))
+
+  pub once : (t j : ℕ) (h : History) → at_first t j ≡ false → opens t j h ≡ none
+  once t j h later = rw later refl
+
+  -- What is opened is the gate of a number under `bound`.
+  pub opened_gate : (t j gate : ℕ) (h : History) → opens t j h ≡ some gate
+      → (number : ℕ) × (number < bound) × (gate ≡ gate_of number)
+  opened_gate t j gate h says = by_turn (at_first t j) says
+    where
+      Is : Type 0
+      Is = (number : ℕ) × (number < bound) × (gate ≡ gate_of number)
+
+      by_answer : (granted : Bool) → eqb (answer (where_is t j h) 0) 0 && ltb (answer (where_is t j h) 71) bound ≡ granted
+          → cond granted (some (gate_of (answer (where_is t j h) 71))) none ≡ some gate → Is
+      by_answer false _ wrong = absurd (none_isn't gate wrong)
+      by_answer true is same =
+          let under : ltb (answer (where_is t j h) 71) bound ≡ true = grind only is in
+          (answer (where_is t j h) 71, grind_qf only under, sym (ap number_in same))
+
+      by_call : (spawn : Bool)
+          → cond spawn (cond (eqb (answer (where_is t j h) 0) 0 && ltb (answer (where_is t j h) 71) bound)
+              (some (gate_of (answer (where_is t j h) 71))) none) none ≡ some gate → Is
+      by_call false wrong = absurd (none_isn't gate wrong)
+      by_call true it = by_answer (eqb (answer (where_is t j h) 0) 0 && ltb (answer (where_is t j h) 71) bound) refl it
+
+      by_turn : (first : Bool) → cond first (granting (where_is t j h)) none ≡ some gate → Is
+      by_turn false wrong = absurd (none_isn't gate wrong)
+      by_turn true it = by_call (is_spawn (where_is t j h).pc && eqb (word_at (where_is t j h).pc) call_of_others) it
+
+  capped_low : (t : ℕ) → capped t ≤ bound
+  capped_low t = go (ltb t bound) refl
+    where
+      go : (b : Bool) → ltb t bound ≡ b → cond b t bound ≤ bound
+      go true is =
+          let low : t < bound = grind_qf only is in
+          omega only low
+      go false _ = omega
+
+  -- A thread's gate, if it has one.
+  pub its_gate : (t gate : ℕ) → gates t ≡ some gate → gate ≡ gate_of (capped t)
+  its_gate t gate has = go (eqb t 0) has
+    where
+      go : (first : Bool) → cond first none (some (gate_of (capped t))) ≡ some gate → gate ≡ gate_of (capped t)
+      go true wrong = absurd (none_isn't gate wrong)
+      go false is = sym (ap number_in is)
+
+  -- No access of the code's is at a gate.
+  pub apart : (t gate : ℕ) → gates t ≡ some gate → (u j : ℕ) (h : History)
+      → (code (arm64 word_at) start parts).covers u j h gate ≡ false
+  apart t gate has u j h =
+      let is : gate ≡ gate_of (capped t) = its_gate t gate has in
+      apart_above (arm64 word_at) start parts u j h gate (omega only is)
+
+  -- All that the code with the gates touches is below `top`.
+  pub its_laws : Laws started top
+  its_laws =
+      awaiting_laws gates opens (code (arm64 word_at) start parts) same_opens parts.limit top (laws (arm64 word_at) start parts)
+        omega
+        (λ t gate has.
+          let is : gate ≡ gate_of (capped t) = its_gate t gate has in
+          let low = capped_low t in
+          omega only (is, low))
+        (λ t j gate h says.
+          let it = opened_gate t j gate h says in
+          let is : gate ≡ gate_of it.0 = it.2 in
+          let low : it.0 < bound = it.1 in
+          omega only (is, low))

@@ -1,0 +1,52 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the routines of `src/macos_arm64/syscalls.rt` write, word by word. What the function that they call does is
+-- macOS's, and nothing here says it.
+
+from Rattle.runtime.types use
+    BCond, Cbz, Int, Long, Unsigned, Zero, macos_arm64-syscalls-Answer as Answer, macos_arm64-words-Target as Target
+from Rattle.runtime.specs.Darwin use c_function, close_pushed, keep, open_pushed, put_back
+from Rattle.runtime.specs.Named use add_imm, cmp_reg, ldur_x, mov_reg, mov_w, movk, movz, str_x, sub_imm, sub_reg
+from Rattle.runtime.specs.Words use View, bind, call, finish, fresh, jump, last_label, make_label, put, puts
+from RattleIntegers.Integer use pos
+from RattleLemmas.Text use codes
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+
+-- x17 is 0 exactly when the function failed.
+abbrev pub failure_test : Answer → ℕ
+failure_test Int = 0x11000411  -- `ADD W17, W0, #1`
+failure_test Long = add_imm 17 0 1
+failure_test Unsigned = movz 17 1 0
+failure_test Zero = 0x11000011  -- `ADD W17, W0, #0`
+
+abbrev pub extension : Answer → ℕ
+extension Int = 0x93407C00  -- `SXTW X0, W0`
+extension Long = mov_reg 0 0
+extension Unsigned = 0xD3407C00  -- `UBFM X0, X0, #0, #31`
+extension Zero = 0x93407C00
+
+-- `write$NOCANCEL(2, text, size)`, and minus 5 if it gives a negative number.
+abbrev pub report : View
+report =
+    let made = make_label fresh in
+    let done = last_label made in
+    let written = call (c_function (codes "write$NOCANCEL")) (
+          puts [ mov_reg 2 1, mov_reg 1 0, movz 0 2 0 ] (open_pushed made)) in
+    let failed = puts [ movz 8 5 0, sub_reg 0 31 8 ] (jump (BCond 10) done (put (cmp_reg 0 31) written)) in
+    finish (close_pushed (bind done failed))
+
+-- MIR's call of one of macOS's functions: the 40 words of `arm64/darwin/lemmas/Named.antt`, which says what they do. The
+-- target is the function, under the name that libSystem has for it.
+abbrev pub by_name : Target → Answer → View
+by_name target answer =
+    let made = make_label fresh in
+    let failed = last_label made in
+    let ready = puts [ mov_reg 3 1, mov_reg 0 7, mov_reg 1 6, mov_reg 4 8, mov_reg 5 9 ] (keep made) in
+    let tested = jump (Cbz 17) failed (put (failure_test answer) (call target ready)) in
+    let good = put_back (put (extension answer) tested) in
+    let asked = call (c_function (codes "__error")) (bind failed good) in
+    let read = call (c_function (codes "OSAtomicAdd32")) (puts [ mov_reg 1 0, movz 0 0 0 ] asked) in
+    finish (put_back (puts [ 0xD3407C00, sub_reg 0 31 0 ] read))

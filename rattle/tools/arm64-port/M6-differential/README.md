@@ -1,5 +1,7 @@
 # Compare native integer results with Rust
 
+**Partly retired.** The M6 experimental builds (`--m6-mir-arm64`, `--m6-native-arm64`) patched the compiler before it had `-O3` for ARM64. It has had it since 5d8158263, so the scripts no longer mean anything and are not checked. Of what is below, `--backend mir` and `--backend native` need such a build.
+
 On Apple Silicon, point RATTLE_BIN at an experimental Quick build and run
 `python3 -B check.py` in this directory. Use `--backend baseline` with
 the regular compiler or `--backend mir` with a build made with

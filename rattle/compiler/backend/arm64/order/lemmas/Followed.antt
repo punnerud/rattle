@@ -8,6 +8,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Graph use Graph, IsAllowed, IsFormed, fence
 from Rattle.arm64_order.specs.Lemmas.Drawn use
+    Follows,
     Depends, Drawing, IsDrawn, P, by_another, by_dependency, by_fence, by_order, by_parted, by_update, drawn_weak, found, own_store_before,
     own_store_wrote
 from Rattle.arm64_order.specs.Lemmas.InTurns use InTurns
@@ -25,7 +26,7 @@ from Rattle.arm64_order.specs.Lemmas.Whole use KeepsTo, Ordered, does_as_in_turn
 from native.Decide use dec_lt, ℕ_discrete
 from std.Bool use Bool, false, true
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some
+from std.Option use Option, some
 from std.Path use refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
 
 -- What comes just before a step at the table, in one call, is a store to a page, and that loads nothing.
@@ -47,7 +48,7 @@ not_both_ways (remakes _ _) (remakes _ _) _ wrong _ _ _ = grind only wrong
 
 mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
     (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
-    (has : HasEvents (arm64 word_at) start parts g r first)
+    {spawns : Registers → Option ℕ} (has : HasEvents (arm64 word_at) start parts g r first spawns)
     (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run first has t j)) where
   abbrev pub its_drawing : Drawing g (code (arm64 word_at) start parts)
   its_drawing = drawing (arm64 word_at) start parts g r is_run first has is_known
@@ -256,32 +257,38 @@ mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers)
         go (inr before) (inl other) = subst (λ j. Pl t i < Pl t j) other (omega only (before, across))
         go (inr before) (inr after) = omega only (before, across, after)
 
+    -- What the drawing keeps to, whatever is known of turns.
+    pub follows_any : HasDependencies
+        → Follows its_drawing first is_its_drawing formed allowed ordered.at ordered.event_at ordered.is_at parts.limit
+            (laws (arm64 word_at) start parts).covers_low its_needs
+    unfolding drawn_weak
+    follows_any asks = record {
+      can_do = λ t j is_j. it_can (arm64 word_at) start parts g r is_run t j is_j.0 is_j.1;
+      needed = λ t i j is_j writes needs less.
+          let reads = it_reads word_at start parts gives Keeps needs in
+          elim (goes asks t i j is_j writes reads (way_of word_at start parts gives Keeps Finds Another owns t i j reads writes needs)) [
+            | inl one ↦ absurd (omega only (one, less))
+            | inr it ↦ it
+          ];
+      needs_before = λ t i j needs. no_later word_at start parts gives Keeps Finds Another owns t i j needs;
+      needs_through = λ t l k i j a is_j needs reads from first_needs.
+          let is_l = its_drawing.from_the_start t j l is_j (no_later word_at start parts gives Keeps Finds Another owns t l j needs) in
+          passed l k needs (is_l.0, (a, reads)) (is_l, (a, reads, from)) first_needs;
+      settled = λ t j is_j _ other alike.
+          let it = settled word_at start parts gives Keeps t j is_j.0 other (λ i a reads how. alike i a (elim how [
+            | inl needs ↦ directly needs reads
+            | inr one ↦ itself one reads
+          ])) in
+          (λ k low.
+              let same = it.0 k (parts.numbers_rise t k j low) in
+              (same.0, same.1, same.2, same.3, same.4 ∙ it_can (arm64 word_at) start parts g r is_run t k (its_drawing.from_the_start t j k is_j low).0 (its_drawing.from_the_start t j k is_j low).1, same.5),
+            it.1);
+    }
+
     mod _ (no_races : NoRaces (code (arm64 word_at) start parts) first) (barriers : KeepsBarriers (code (arm64 word_at) start parts) first) where
       pub follows : HasDependencies
           → KeepsTo its_drawing first is_its_drawing formed allowed parts.limit (laws (arm64 word_at) start parts) no_races barriers its_needs ordered
-      unfolding drawn_weak
-      follows asks = record {
-        can_do = λ t j is_j. it_can (arm64 word_at) start parts g r is_run t j is_j.0 is_j.1;
-        needed = λ t i j is_j writes needs less.
-            let reads = it_reads word_at start parts gives Keeps needs in
-            elim (goes asks t i j is_j writes reads (way_of word_at start parts gives Keeps Finds Another owns t i j reads writes needs)) [
-              | inl one ↦ absurd (omega only (one, less))
-              | inr it ↦ it
-            ];
-        needs_before = λ t i j needs. no_later word_at start parts gives Keeps Finds Another owns t i j needs;
-        needs_through = λ t l k i j a is_j needs reads from first_needs.
-            let is_l = its_drawing.from_the_start t j l is_j (no_later word_at start parts gives Keeps Finds Another owns t l j needs) in
-            passed l k needs (is_l.0, (a, reads)) (is_l, (a, reads, from)) first_needs;
-        settled = λ t j is_j _ other alike.
-            let it = settled word_at start parts gives Keeps t j is_j.0 other (λ i a reads how. alike i a (elim how [
-              | inl needs ↦ directly needs reads
-              | inr one ↦ itself one reads
-            ])) in
-            (λ k low.
-                let same = it.0 k (parts.numbers_rise t k j low) in
-                (same.0, same.1, same.2, same.3, same.4 ∙ it_can (arm64 word_at) start parts g r is_run t k (its_drawing.from_the_start t j k is_j low).0 (its_drawing.from_the_start t j k is_j low).1, same.5),
-              it.1);
-      }
+      follows asks = follows_any asks
 
       -- **The theorem of `Whole`, for the ARM64 model.**
       pub model_in_turns : HasDependencies

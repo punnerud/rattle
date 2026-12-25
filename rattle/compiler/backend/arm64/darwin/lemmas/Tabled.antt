@@ -23,7 +23,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Image use HasSmallLocals
 from Rattle.arm64_darwin.specs.Lemmas.Joined use
     all_joined, has_thread_routines, is_for_threads, is_small_joined, joined, number_joined,
     they_have_no_locals, they_have_no_pointers, thread_object
-from Rattle.arm64_darwin.specs.Lemmas.Linked use
+from Rattle.arm64_darwin.specs.Lemmas.Linked use small_locals,
     library_is_apart, library_is_past, linked_at, no_byte_outside
 from Rattle.arm64_darwin.specs.Lemmas.Opening use opening_code
 from Rattle.arm64_darwin.specs.Lemmas.Placed use Fits
@@ -83,6 +83,7 @@ from Rattle.x64_refinement.specs.Internal.Statics use tables_in
 from Rattle.x64_refinement.specs.Linking use Linking, abi_of
 use RattleBehavior.Behavior
 from RattleDenotation.Program use Program
+from RattleInstances.Behavior use IsSafe as IsSafeHere
 from RattleFunction.Processor use Image as Seen, Processor
 from RattleInstances.Declaring use declaring
 from RattleInstances.Program use no_instances
@@ -592,6 +593,15 @@ mod _ (case : Case) where
     has_stack = omega only;
   }
 
+  pub uses_are : suits_there.uses ≡ case.uses
+  unfolding suits_there
+  uses_are = refl
+
+  -- The program as MIR runs it, with the generics that it uses written out, is safe too.
+  pub safe_there : IsSafeHere (declaring the_source suits_there.choices.tables.copies)
+  unfolding suits_there
+  safe_there = was_safe the_source case.is_safe
+
   pub are_names_there : HasNames suits_there.uses case.called case.names
   unfolding suits_there
   are_names_there = case.has_names
@@ -601,7 +611,7 @@ mod _ (case : Case) where
   mod _ {file : Bytes} {process : Process} (linked : IsLinked objects case.names file)
       (loaded : IsLoaded (file_of file) process) where
     pub small : HasSmallLocals linked.layout all_items
-    small k d inside is_local = absurd (cc only (is_local, no_locals k d inside))
+    small = small_locals linked
 
     pub covers : Covers suits_there.uses linked.layout the_source.config
     unfolding address_of suits_there
@@ -722,7 +732,7 @@ mod _ (case : Case) where
           (abi_of (darwin_chip quiet) the_linking)
 
     -- Nothing of the program is where a function of libSystem is.
-    no_byte : (name : Name) → its_code.bytes (process.address_of name) ≡ none
+    pub no_byte : (name : Name) → its_code.bytes (process.address_of name) ≡ none
     no_byte name =
         let bounds = the_image.program.has_bounds in
         let no_space =
@@ -831,33 +841,78 @@ mod _ (case : Case) where
         grind_qf only low in
       rw above refl
 
-  are_distinct_there : AreDistinct a_process.address_of
+  -- And it gets that stack, whatever `may_call` says.
+  pub is_above_there : (gives : Gives is_linked is_loaded)
+      → (may_call : Name → (stack_pointer : ℕ) → Bool)
+      → Correct.is_above the_source suits_there is_linked is_loaded
+          (small is_linked is_loaded)
+          (covers is_linked is_loaded)
+          are_names_there gives.0 gives.1 may_call
+        ≡ true
+  unfolding address_of suits_there
+  is_above_there gives may_call =
+      let ends = linked_at is_linked is_loaded (small is_linked is_loaded) (Marker LocalsEnd) 0 in
+      let low : address_in (the_image is_linked is_loaded gives may_call) (Marker LocalsEnd)
+          ≤ a_process.registers.sp - 65536 =
+        omega only (ends, is_linked.layout.sizes.fits, is_linked.has_pages) in
+      grind_qf only low
+
+  -- Nothing of the program is past the addresses that there are. So a place that stands 2^64 on from another has nothing.
+  pub no_byte_high : (gives : Gives is_linked is_loaded)
+      → (may_call : Name → (stack_pointer : ℕ) → Bool)
+      → (a : ℕ) → 2 ^ 64 ≤ a
+      → (its_code is_linked is_loaded gives may_call).bytes a ≡ none
+  unfolding address_of suits_there
+  no_byte_high gives may_call a high =
+      let there = the_image is_linked is_loaded gives may_call in
+      let above = is_above_there gives may_call in
+      let stack = is_loaded.has_stack in
+      let low : address_in there (Marker LocalsEnd) ≤ a_process.registers.sp - 65536 =
+        grind_qf only above in
+      let bounds = there.program.has_bounds in
+      let no_space =
+        Correct.no_space the_source suits_there is_linked is_loaded (small is_linked is_loaded)
+          (covers is_linked is_loaded) are_names_there gives.0 gives.1 may_call
+          (floor is_linked is_loaded gives may_call) (floor_fits is_linked is_loaded gives may_call) in
+      no_byte_outside (the_items is_linked is_loaded gives may_call) no_space
+        (Hosted.symbol_for (quiet is_linked is_loaded gives may_call) the_source
+          (the_items is_linked is_loaded gives may_call) no_space
+          (Correct.no_space_is the_source suits_there is_linked is_loaded (small is_linked is_loaded)
+            (covers is_linked is_loaded) are_names_there gives.0 gives.1 may_call
+            (floor is_linked is_loaded gives may_call) (floor_fits is_linked is_loaded gives may_call))
+          (Correct.compiled the_source suits_there is_linked is_loaded (small is_linked is_loaded)
+            (covers is_linked is_loaded) are_names_there gives.0 gives.1 may_call
+            (floor is_linked is_loaded gives may_call) (floor_fits is_linked is_loaded gives may_call)))
+        a (inr (omega only (high, low, stack)))
+        (grind_qf only (high, low, stack, bounds.last (Marker PointersEnd) refl))
+
+  pub are_distinct_there : AreDistinct a_process.address_of
   are_distinct_there = record {
     among = λ a b same. are_distinct.among a b (omega only same);
     no_silent = λ call which same. are_distinct.no_silent call which (omega only same);
     silent = λ a b same. are_distinct.silent a b (omega only same);
   }
 
-  threads_distinct_there : (gives : Gives is_linked is_loaded)
-      → ThreadsAreDistinct a_process.address_of
-          (its_code is_linked is_loaded gives (on_stack a_process.stack))
-  threads_distinct_there gives = record {
+  pub threads_distinct_there : (gives : Gives is_linked is_loaded)
+      → (may_call : Name → (stack_pointer : ℕ) → Bool)
+      → ThreadsAreDistinct a_process.address_of (its_code is_linked is_loaded gives may_call)
+  threads_distinct_there gives may_call = record {
     among = λ a b same. threads_are_distinct.among a b (omega only same);
     no_call = λ one call same. threads_are_distinct.no_call one call (omega only same);
     no_silent = λ one which same. threads_are_distinct.no_silent one which (omega only same);
-    outside = is_outside_too is_linked is_loaded gives (on_stack a_process.stack);
+    outside = is_outside_too is_linked is_loaded gives may_call;
   }
 
   pub are_apart_there : AreApart a_process.address_of case.called
   are_apart_there = case.apart a_process.address_of λ _ _ same. omega only same
 
-  others_there : (it : Called)
+  pub others_there : (it : Called)
       → Table.IsIn it case.called
       → (call : Call)
       → ¬ (a_process.address_of (symbol_for_call call) ≡ a_process.address_of it.name)
   others_there it inside call same = case.serves_none it inside call (omega only same)
 
-  spared_there : ThreadsAreBeside a_process.address_of case.called
+  pub spared_there : ThreadsAreBeside a_process.address_of case.called
   spared_there it inside one same = case.spares_threads it inside one (omega only same)
 
   -- Every premise holds of these.
@@ -867,4 +922,4 @@ mod _ (case : Case) where
           (a_kernel is_linked is_loaded gives (on_stack a_process.stack))
   it_runs gives =
       follows_there is_linked is_loaded gives (on_stack a_process.stack) are_distinct_there
-        (threads_distinct_there gives) others_there spared_there λ _ _ is. is
+        (threads_distinct_there gives (on_stack a_process.stack)) others_there spared_there λ _ _ is. is

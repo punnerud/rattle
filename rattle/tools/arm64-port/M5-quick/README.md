@@ -21,7 +21,7 @@ For an ARM64 Quick archive run
     ./regression.sh /absolute/path/to/dist/rattle-aarch64-macos
 
 The regression command runs check.sh and both standard-library comparisons.
-It fails on any reported fallback. Use check.sh alone for the nine core
+It fails on any reported fallback. Use check.sh alone for the core
 programs. Apple clang assembles the extra packed operations once when
 building the compiler. Tests also require Python 3, otool and AnTT.
 
@@ -46,6 +46,8 @@ a shifted add with a reserved temporary.
 Integer comparisons and zero tests enable conditional moves, byte results and
 branches. Binding a label invalidates the remembered comparison. A forward
 reference owns one binding token per target. Back edges reuse the bound label.
+A conditional branch is one instruction. If its target is 1 MiB away or more,
+the function falls back to baseline.
 The tests check generated instructions as well as results, including a backward
 conditional branch, signed overflow boundaries and adjacent memory guards.
 Each generated program has a 30-second execution limit in check.sh.
@@ -75,7 +77,8 @@ saved registers, disjoint save slots, the frame bound and the incoming
 argument equation. It does not prove that the compiler implements the model.
 
 The archive reserves x29 for the frame pointer. A framed function checks its
-full depth against x27 before writing the stack. The saved x29/x30 pair sits
+full depth against x27 before writing the stack. The branch for too little
+room goes to a B to _overflow after the last return. The saved x29/x30 pair sits
 above the aligned local area, including any saves of x19, x20 and x21.
 The incoming stack argument at index i is at new SP + total size + 8*i.
 Outgoing stack arguments start at the current SP. Both direct calls and
@@ -96,6 +99,16 @@ condition codes for register and immediate comparisons. Quick can widen
 these inputs before comparing them. The 17-crate object also contains
 direct narrow byte comparisons. Direct halfword lowering still needs a
 fixture that bypasses widening.
+
+A constant that CMP or CMN can hold needs no register. The others go
+through x17. compare.rt compares registers with constants around each
+limit, with junk above the operands, against two registers.
+
+## 32-bit results
+
+A 32-bit operation on registers uses W registers, which clears the high
+half without an extension. narrow.rt checks each one with junk in the high
+halves. Operations with a memory operand and 32-bit addresses still extend.
 
 ## Wide integer operations
 

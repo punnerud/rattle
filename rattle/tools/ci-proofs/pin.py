@@ -9,7 +9,7 @@
 
 pin.json has the sums of the three programs, the commit they were built from, and the run from nothing that they checked it in.
 `seed_step` is only for a run that didn't note how it ran its steps: the sum of the one_step.py that counts as that. The verdict says so.
-`red` is only for a run that ended red in jobs with wrong variants: each such job by its name, and why. No other job of the run may be red.
+`red` is only for a run that ended red in jobs that no run takes from, those with wrong variants and the second checks (`recheck`): each such job by its name, and why. No other job of the run may be red.
 README.md says when the pin has to move."""
 import json, os, re, shutil, subprocess, sys
 
@@ -82,10 +82,10 @@ def red_jobs(run, repo):
 
 
 def same_red():
-    """The pin's run is green, but for the jobs that pin.json names. Those may only be jobs with wrong variants: nothing is taken from them, and they always run again."""
+    """The pin's run is green, but for the jobs that pin.json names. Those may only be jobs with wrong variants and second checks: nothing is taken from them, and they always run again."""
     said, repo = pin().get("red", {}), os.environ.get("GITHUB_REPOSITORY", "")
-    if more := [n for n, why in said.items() if not re.fullmatch(r"(arm64|o3|quick)-wrong-\d+", n) or not why.strip()]:
-        raise SystemExit(f"::error::pin.json may name only jobs with wrong variants as red, each with a reason, and not {', '.join(more)}")
+    if more := [n for n, why in said.items() if not re.fullmatch(r"(arm64|o3|quick)-wrong-\d+|((o3|quick)-)?recheck", n) or not why.strip()]:
+        raise SystemExit(f"::error::pin.json may name only jobs with wrong variants and second checks as red, each with a reason, and not {', '.join(more)}")
     if not repo: raise SystemExit("::error::GITHUB_REPOSITORY isn't set, so nobody can tell how the pin's run ended")
     if (its := red_jobs(pin()["run"], repo)) != set(said):
         raise SystemExit(f"::error::run {pin()['run']}, the pin's, is red in {', '.join(sorted(its)) or 'no job'}, and pin.json names {', '.join(sorted(said)) or 'none'}")
