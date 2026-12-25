@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
+# Taken from roscopeco/rattle eaa7067 and changed.
 """generate.py ANTT [--check]: writes signatures/src/Shapes.antt, what crates assume of each function of macOS's.
 
 It comes from `open_shapes` in host/src/Proofs.antt, which proves each against the table, so it isn't trusted. Run it
@@ -26,6 +27,7 @@ for name, shape in entries:
     one = f'  ("{name}", {shape}),'
     lines.append(one if len(one) <= 110 else f'  ("{name}",\n      {shape}),')
 wanted = f"""-- SPDX-License-Identifier: Apache-2.0
+-- Taken from roscopeco/rattle eaa7067 and changed.
 
 -- What a crate assumes of each function of macOS's. `host/` proves each against the table, which crates don't import.
 
