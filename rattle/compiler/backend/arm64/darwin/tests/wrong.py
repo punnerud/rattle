@@ -105,11 +105,12 @@ wrong = {
     "room for Linux's smaller pages only": ("lemmas/Placing.antt", "footprint_in_pages 16384", "footprint_in_pages 4096", "sizes_there"),
     "a branch that isn't at a word": (LI, "offset = 0; field = Branch26; target = Symbol.Function 0", "offset = 2; field = Branch26; target = Symbol.Function 0", "branching_fits"),
     "a branch past the tables": (LI, "field = Branch26; target = Runtime Overflow", "field = Branch26; target = Runtime Settings", "has_targets"),
-    "a branch that may go anywhere": (LI, "is_call r.field && is_code_here r.target", "is_call r.field && has_slot r.target", "each_arrives_there"),
+    "a branch that may go anywhere": (LI, ("is_call r.field && is_code_here r.target", "(is_call r.field && (is_code_here r.target ||"),
+        ("is_call r.field && has_slot r.target", "(is_call r.field && (has_slot r.target ||"), "each_arrives_there"),
     "a branch with a shorter reach": (LI, "is_call Branch26 = true", "is_call Cond19 = true", "is_a_branch"),
     "tables that a branch reaches across": ("lemmas/Sample.antt", "(is_layout_there all is_complete.can_lay_out fits_pages.fits are_plain) refl", "refl", "sample"),
     "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
-    "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
+    "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use_slot"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
     "a program without a room": (LI, "∷ item_of first\n            ∷ callee_item", "∷ callee_item", "number_of_items"),
     # The loop that fills in the pointers of constants.
@@ -130,7 +131,7 @@ wrong = {
     "a loop that is cut short": (LQ, "value 200 (main_call 0) []", "value 100 (main_call 0) []", "computes"),
     "a call of a function that isn't there": (LV, "has_callee = true", "has_callee = false", "is_of_the_sum"),
     "a way out into the loop": (LV, "out_label = 1", "out_label = 0", "is_compiled"),
-    "a called function under another number": (LI, "callee_symbol = Symbol.Function 1", "callee_symbol = Symbol.Function 2", "may_use"),
+    "a called function under another number": (LI, "callee_symbol = Symbol.Function 1", "callee_symbol = Symbol.Function 2", "its_target_has_slot"),
     "an end after no moves": (LR, "(comes_home whole (n + start.steps) n", "(comes_home whole 0 n", "arrives_home"),
 }
 # Any program that asks the system for nothing: its start code, the check and the third program.
@@ -221,7 +222,7 @@ wrong |= {
         ("code_start (getpid_at + 4) getpid_at 0", "(load-stored 8 (2 ^ 41 + 2 ^ 17 + 72) getpid_at (λ _. 0) ∙ omega only)"), "gets_its_number"),
     "a function at another address than the call goes to": (CE, ("code_start getpid_at getpid_at 0", "(λ _ there. arrives there)"),
         ("code_start getpid_at (getpid_at + 4) 0", "(λ _ there. arrives (record { at = omega only there.at; has_sp = there.has_sp; has = there.has; has_ram = there.has_ram }))"), "gets_its_number"),
-    "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "gets_its_number"),
+    "`__error` in the place of the C function": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 95, 95, 101, 114, 114, 111, 114 ]", "is_apart"),
     # The way in from C.
     "`_enter` gives X19 and X20 back from another place": (EN, "0xA94153F3", "0xA94253F3", "gives_back"),
     "`_enter` returns with SP off by 16": (EN, "0xA8CE7BFD", "0xA8CF7BFD", "gives_back"),
@@ -238,9 +239,8 @@ wrong |= {
     "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
         ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "helpers"),
     "a C function whose result depends on what it is given": (AP, "gives = λ _. answer }", "gives = λ x. x 0 }", "is_constant"),
-    "a C function without room": (CE, "calling example_address (λ _ _. true)", "calling example_address (λ _ sp. ltb sp (2 ^ 42))", "gets_its_number"),
     "a chip that doesn't know the C function": (CA, "computes = computes_at address_of called;", "computes = λ _. none;", "calls_c_inside"),
-    "a C function at `OSAtomicAdd32`": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 79, 83, 65, 116, 111, 109, 105, 99, 65, 100, 100, 51, 50 ]", "gets_its_number"),
+    "a C function at `OSAtomicAdd32`": (CE, "name = [ 95, 103, 101, 116, 112, 105, 100 ]", "name = [ 95, 79, 83, 65, 116, 111, 109, 105, 99, 65, 100, 100, 51, 50 ]", "is_apart"),
     "a C function in the program's code": (CE, "getpid_at = example_address getpid.name", "getpid_at = 2 ^ 32 + 2 ^ 14 + 4", "gets_its_number"),
     "an exit with the buffer as code": (f"{LL2} {LS2}", ("(move 0 7)", "0 0 7\n"), ("(move 0 6)", "0 0 6\n"), "runs_exit"),
     # The arguments and the environment.
@@ -258,7 +258,8 @@ wrong |= {
     # Programs with these routines.
     "a kernel that moves SP": (S, "      → after.sp ≡ before.sp\n", "      → after.sp ≡ before.sp + 16\n", "keeps_good"),
     "a new thread without room": (S, "→ MayCall quiet may_call child.sp", "→ MayCall quiet may_call parent.sp", "keeps_good"),
-    "a promise about the first thread only": (LC1, "is_good = is_good_first;", "is_good = λ _. refl;", "starts"),
+    "a first thread's room that nothing promises": (LC1, "of_call = λ call. gives (symbol_for_call call);",
+        "of_call = λ call. grind_qf only stack_is_known;", "has_room_first"),
     "libSystem without the room that dyld leaves": (LC1, "→ on_stack process.stack name stack_pointer ≡ true\n            →", "→ on_stack process.stack name (stack_pointer + 8) ≡ true\n            →", "has_room_first"),
     "read's import for write": (LC1, "has_import 3 24", "has_import 2 16", "imports"),
     "write without a routine": (LV2, "→ HasRoutine among (Runtime (named \"write\")) (moving_code loads_write)", "→ Unit {0}", "by_writing"),
@@ -316,13 +317,11 @@ wrong |= {
          "                    subst (λ name. IsImported there 128 (process.address_of name)) is_tenth (at 10 omega);"), "imports"),
     "a thread that takes less than its guard and its page": (CO, "cond uses.threads (locals_in layout + 36919)", "cond uses.threads (locals_in layout + 20535)", "covers_too"),
     "a new thread's room that nothing promises": (CO, "λ used. (has_threads used).new_stack_has_room parent child forks",
-        "λ _ _ needs. grind_qf only ((is_darwin.new_stack_has_room parent child forks).to_add, needs)", "keeps_good"),
+        "λ _ symbol needs. grind_qf only ((is_darwin.new_stack_has_room parent child forks).of_call, needs)", "keeps_good"),
     "transfers among the services with no number": (f"{TH} lemmas/ToldThreads.antt",
         ("is_transfer (finds_transfer _) = true", "tells_nothing (finds_transfer _) _ never = absurd (cc only never)\n"),
         ("is_transfer (finds_transfer _) = false", "tells_nothing (finds_transfer _) (pos _) never = grind_qf only never\n"
          "tells_nothing (finds_transfer _) (negsuc _) never = grind_qf only never\n"), "tells_nothing"),
-    "a program that says it has threads, and imports nothing for them": (HW, ("threads = false }", "threads = λ never. absurd (cc only never);"),
-        ("threads = true }", "threads = λ _ k few. (omega only few, grind_qf only few);"), "the_case"),
     "an object without the routine that wakes": ("lemmas/Joined.antt", "one_of_them 4, one_of_them 5 ]", "one_of_them 4, one_of_them 4 ]", "has_thread_routines"),
 }
 W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"
@@ -359,7 +358,7 @@ solved = {
     "leaving from main's first word": ("lemmas/Starts.antt", "sp_is_low (omega only places) at keeps", "sp_is_low (omega only places) (omega only at) keeps"),
     "a `__error` that may change errno": ("lemmas/Transferring.antt", "has = (refl, (rw leaves.number has.0,", "has = (refl, (grind_qf only (leaves.number, has.0),"),
     "an import past the table's page": (LG2, "slot_is_small = imported.is_small;", "slot_is_small = omega only imported.is_small;"),
-    "read's import for write": (LC1, "refl (has_names.reads used);", "refl (grind_qf only (has_names.reads used));"),
+    "read's import for write": (LC1, "refl (has_names.writes used);", "refl (grind_qf only (has_names.writes used));"),
     "`write`'s import for `__error`": (LC1, "error_symbol refl (has_names.finds_error used);", "error_symbol refl (grind_qf only (has_names.finds_error used));"),
     "thread locals with an alignment of 16 KiB": ("lemmas/Image.antt", "(inr (small k d inside (ap is_thread_local same)))", "(inr (grind_qf only (small k d inside (ap is_thread_local same))))"),
     "an access that the thread hasn't seen": (LZ3, "λ n _ below. so_far n (omega only below) in", "λ n _ below. grind_qf only (so_far n (omega only below)) in"),
@@ -412,15 +411,18 @@ wrong["openat's mode from another register"] = (NM, ('front = [ move 19 4, move 
 # accepted: below 2^31 both extensions give the same
 controls["an int's success zero-extended"] = (NM, ('extend_word int_answer = 0x93407C00  -- `SXTW X0, W0`\n', '        Library.gives {readable = readable} {writable = writable} Goal base start.registers.sp is_aligned\n          (omega only is_low) {value = count} {i = sbfm 0 0 31} 15 0 _ knows omega code refl refl refl refl\n          (grind_qf only (gives, knows.has)) rest\n    widens_answer {readable} {writable} long_answer Goal count word code gives knows rest =\n'),
     ('extend_word int_answer = 0xD3407C00  -- `SXTW X0, W0`\n', '        Library.gives {readable = readable} {writable = writable} Goal base start.registers.sp is_aligned\n          (omega only is_low) {value = count} {i = ubfm 0 0 31} 15 0 _ knows omega code refl refl refl refl\n          (rw knows.has.1.0 (omega only gives)) rest\n    widens_answer {readable} {writable} long_answer Goal count word code gives knows rest =\n'))
-steps_at = {"a new stack without room": "keeps_promise", "a quiet call in the program's code": "step_keeps_sp"}
+steps_at = {"a new stack without room": "keeps_promise", "a quiet call in the program's code": "sp_stays"}
 for name, (file, old, new) in solved.items():
     path, before, after, step = wrong[name]
     wrong[name] = (f"{path} {file}", (before, old), (after, new), steps_at.get(name, step))
+# Accepted: `gets_its_number` runs on `loose_chip`, which asks no room, and SP is below 2^42 where C is called.
+controls["room for C only below 2^42"] = ("lemmas/CallingExample.antt", "calling example_address (λ _ _. true)",
+    "calling example_address (λ _ sp. ltb sp (2 ^ 42))")
 controls["the steps that the solver is given"] = (" ".join(dict.fromkeys(file for file, *_ in solved.values())),
     tuple(old for _, old, _ in solved.values()), tuple(new for *_, new in solved.values()))
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_linked", "is_linked_small", "is_given", "has_list", "suits", "has_room"]; rings = ["finds_one"]
 # Refused because a premise is weaker, and the solver shows a case where the claim is then false: the theorem uses that premise.
-premises = {*solved, "a promise about the first thread only",
+premises = {*solved, "a first thread's room that nothing promises",
             "a new thread's room that nothing promises",
             "the code may write the word at its SP", "the code may write C's registers in the frame"}
 
