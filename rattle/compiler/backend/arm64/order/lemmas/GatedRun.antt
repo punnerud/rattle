@@ -9,7 +9,7 @@
 -- What is asked besides is in `FromRun`, of the run and the program alone. That control comes to a form's words from the word before
 -- (`ComesFrom`) is the premise that the calls which map pages have too (`Fenced`).
 
-from Prim.Native.Nat use ◌-◌, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ◌-◌, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
 from Arm64.Decode use decode, decode_more, richer
 use Arm64.Richer
 from Arm64.State use Registers
@@ -22,7 +22,7 @@ from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, does_here,
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use spawns_at, arm64, barrier_is_quiet, barrier_of, does
 from Rattle.arm64_order.specs.Lemmas.Places use is
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, quiet
-from Rattle.arm64_order.specs.Lemmas.Calls use answer, call_of_others, op_of
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, op_of, to_create
 from native.Bool use ltb, eqb
 from native.Decide use ℕ_discrete
 from std.Bool use cond, ◌&&◌, Bool, false, false≢true, true
@@ -34,35 +34,32 @@ abbrev pub some_at : Option ℕ → Bool
 some_at none = false
 some_at (some _) = true
 
-mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
     (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
-    (has : HasEvents (arm64 word_at) start parts g r first (spawns_at word_at is_spawn)) (formed : IsFormed g)
+    (has : HasEvents (arm64 word_at) start parts g r first (spawns_at word_at)) (formed : IsFormed g)
     (size : ℕ) (is_size : g.size ≡ up_to size) where
   abbrev pub spawns : Registers → Option ℕ
-  spawns s = spawns_at word_at is_spawn s
+  spawns s = spawns_at word_at s
 
   -- What a granted call is, by the registers where it is made.
   is_call : (s : Registers) (k : ℕ) → spawns s ≡ some k
-      → (is_spawn s.pc ≡ true) × (word_at s.pc ≡ call_of_others) × (answer s 71 ≡ k)
-  is_call s k it = go (is_spawn s.pc) refl (eqb (word_at s.pc) call_of_others) refl (eqb (answer s 0) 0) refl
+      → (word_at s.pc ≡ to_create) × (answer s 71 ≡ k)
+  is_call s k it = go (eqb (word_at s.pc) to_create) refl (eqb (answer s 0 % 2 ^ 32) 0) refl
     where
       Is : Type 0
-      Is = (is_spawn s.pc ≡ true) × (word_at s.pc ≡ call_of_others) × (answer s 71 ≡ k)
+      Is = (word_at s.pc ≡ to_create) × (answer s 71 ≡ k)
 
-      not_one : (a b c : Bool) → is_spawn s.pc ≡ a → eqb (word_at s.pc) call_of_others ≡ b → eqb (answer s 0) 0 ≡ c
-          → a && b && c ≡ false → Is
-      not_one a b c one two three wrong =
-          let none_there : spawns s ≡ none = rw (one, two, three, wrong) refl in
+      not_one : (a c : Bool) → eqb (word_at s.pc) to_create ≡ a → eqb (answer s 0 % 2 ^ 32) 0 ≡ c → a && c ≡ false → Is
+      not_one a c one three wrong =
+          let none_there : spawns s ≡ none = rw (one, three, wrong) refl in
           absurd (grind only (sym none_there ∙ it))
 
-      go : (a : Bool) → is_spawn s.pc ≡ a → (b : Bool) → eqb (word_at s.pc) call_of_others ≡ b
-          → (c : Bool) → eqb (answer s 0) 0 ≡ c → Is
-      go true one true two true three =
-          let found : spawns s ≡ some (answer s 71) = rw (one, two, three) refl in
-          (one, grind only two, some-injective _ _ (sym found ∙ it))
-      go false one b two c three = not_one false b c one two three refl
-      go true one false two c three = not_one true false c one two three refl
-      go true one true two false three = not_one true true false one two three refl
+      go : (a : Bool) → eqb (word_at s.pc) to_create ≡ a → (c : Bool) → eqb (answer s 0 % 2 ^ 32) 0 ≡ c → Is
+      go true one true three =
+          let found : spawns s ≡ some (answer s 71) = rw (one, three) refl in
+          (grind only one, some-injective _ _ (sym found ∙ it))
+      go false one c three = not_one false c one three refl
+      go true one false three = not_one true false one three refl
 
   -- No two calls of the run give the same number, or no graph would have both starts. The number is the run's own, one for each
   -- start: it isn't a `pthread_t`, which the system may use again after a join.
@@ -165,12 +162,15 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
   pub record FromRun : Type 0 where
     -- No call gives a new thread the number of the first.
     pub never_first : (t n : ℕ) → r.ran t n → spawns (r.before t n) ≡ some 0 → ⊥
+    -- Each call of `pthread_create` that the run makes passes no attributes: X1 is null (see `Calls`). The runtime's words make it so:
+    -- `start_pthread` passes NULL.
+    pub no_attributes : (t n : ℕ) → r.ran t n → word_at (r.before t n).pc ≡ to_create → (r.before t n).x 1 ≡ 0
     -- A thread comes to a place that stands for the call over `DMB ISH` and BL.
     pub barrier_at : (place : ℕ) → ℕ
-    pub is_form : (place : ℕ) → is_spawn place ≡ true → word_at place ≡ call_of_others → IsBarredCall word_at (barrier_at place)
-    pub to_call : (place : ℕ) → is_spawn place ≡ true → word_at place ≡ call_of_others
+    pub is_form : (place : ℕ) → word_at place ≡ to_create → IsBarredCall word_at (barrier_at place)
+    pub to_call : (place : ℕ) → word_at place ≡ to_create
         → ComesFrom {word_at = word_at} r is_run place (barrier_at place + 4)
-    pub to_link : (place : ℕ) → is_spawn place ≡ true → word_at place ≡ call_of_others
+    pub to_link : (place : ℕ) → word_at place ≡ to_create
         → ComesFrom {word_at = word_at} r is_run (barrier_at place + 4) (barrier_at place)
     -- A started thread begins at `DMB ISH`.
     pub child_begins : (t n k : ℕ) → r.ran t n → spawns (r.before t n) ≡ some k → ¬ (k ≡ 0) → word_at (start k).pc ≡ 0xD5033BBF
@@ -194,16 +194,16 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
         let ran = it.ran_call in
         let place = called_at k in
         let at_place = is_call (r.before t n) k it.spawns_there in
-        let back = asked.to_call place at_place.0 at_place.1 t n ran refl in
+        let back = asked.to_call place at_place.0 t n ran refl in
         let b = back.0 in
         let ran_b = is_run.from_the_start t n b ran (omega only back.1) in
-        let further = asked.to_link place at_place.0 at_place.1 t b ran_b back.2 in
+        let further = asked.to_link place at_place.0 t b ran_b back.2 in
         let m = further.0 in
         let ran_m = is_run.from_the_start t n m ran (omega only (back.1, further.1)) in
         record {
           before_it = m;
           is_call = omega only (back.1, further.1);
-          its_form = asked.is_form place at_place.0 at_place.1;
+          its_form = asked.is_form place at_place.0;
           ran_barrier = ran_m;
           at_barrier = further.2;
           ran_link = subst (r.ran t) further.1 ran_b;
@@ -378,7 +378,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
         let number : number_at f ≡ k =
           ap (λ u. answer (r.before u (g.slot f + 2)) 71) thread
           ∙ ap (λ n. answer (r.before (parent k) n) 71) slot
-          ∙ at_call.2 in
+          ∙ at_call.1 in
         omega only (under, number)
 
     pub is_starting : IsStarting g starts
@@ -509,7 +509,7 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
         → (started k ≡ true) × (parent k ≡ t) × (step k ≡ n)
     call_starts t n k ran calls =
         let at_call = is_call (r.before t n) k calls in
-        let back = asked.to_call (r.before t n).pc at_call.0 at_call.1 t n ran refl in
+        let back = asked.to_call (r.before t n).pc at_call.0 t n ran refl in
         let graph_says = has.starts_it t n k ran calls in
         let late : 0 < g.started_at (suc k) =
           let late_n : 0 < n = omega only (back.1) in
@@ -522,13 +522,13 @@ mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) 
     pub starting_is_quiet : (state : Registers) (k : ℕ) → spawns state ≡ some k → (arm64 word_at).does state ≡ quiet
     starting_is_quiet state k calls =
         let at_call = is_call state k calls in
-        ap (λ w. does (op_of w) state) at_call.1
+        ap (λ w. does (op_of w) state) at_call.0
 
     -- A call that starts a thread touches nothing.
     pub call_is_quiet : (t n k : ℕ) → spawns (r.before t n) ≡ some k → (arm64 word_at).does (r.before t n) ≡ quiet
     call_is_quiet t n k calls =
         let at_call = is_call (r.before t n) k calls in
-        ap (λ w. does (op_of w) (r.before t n)) at_call.1
+        ap (λ w. does (op_of w) (r.before t n)) at_call.0
 
     -- A call that ran is under `reach`.
     call_under : (t n k : ℕ) → r.ran t n → spawns (r.before t n) ≡ some k → n < reach
