@@ -1188,6 +1188,8 @@ WRONG_STEPS = [
     (MACOS, "macos_arm64-named_calls", "Runtime::SystemCall(ItemId::root(call.0));",
      "Runtime::SystemCall(ItemId::root(match call.0 { \"getpid\" => \"getuid\", \"getuid\" => \"getpid\", other => other }));"),
     (MACOS, "macos_arm64-code_of", "words::Field::Branch26 => Field::Branch26,", "words::Field::Branch26 => Field::AdrpAdd,"),
+    # `exit` by libSystem's `exit`, which runs `atexit` handlers, and not its `_exit`.
+    (MACOS, "macos_arm64-exit_if_wanted", 'syscalls::by_name("_exit", answer)', 'syscalls::by_name("exit", answer)'),
     (MACOS, "macos_arm64-report_if_wanted", "&reporting(), main)",
      "&wake(), main)"),
     ("../runtime/src/macos_arm64/syscalls.rt", "macos_arm64-syscalls-report", "w.put(runtime_words::movz(0, 2, 0));",
