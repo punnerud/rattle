@@ -1,6 +1,9 @@
 #!/opt/homebrew/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
+# Kept as a record: no workflow runs this, and build-native.sh refuses the option. The compiler has had -O3 for
+# ARM64 since 5d8158263, so these scripts no longer mean anything.
+#
 # stage-check.sh [COMMIT]: applies the scripts of `build-native.sh --m6-native-arm64` to an archive of COMMIT
 # (default HEAD) and builds nothing. They patch the compiler's sources by their text and stop where it has
 # changed. No workflow builds that compiler, so this is what finds it.
