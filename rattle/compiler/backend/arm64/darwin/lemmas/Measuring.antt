@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- The start measures the arguments and the environment with the encoder's code (`inputs::measure_strings`). It is
--- proved by `runtime_theory`'s lemma about it, followed on the processor.
+-- The start measures and copies the arguments and the environment with the encoder's code (`inputs::measure_strings`
+-- and `copy_lists`). It is proved by `runtime_theory`'s lemmas about it, followed on the processor.
 
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
@@ -11,19 +11,32 @@ from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
 from Rattle.assembler.specs.Assembler use Fragment, Placement
 from Rattle.assembler.specs.Follows use HasCode, Runs, core_of
 from Rattle.assembler.specs.Machine use Core
-from Rattle.assembler.types use R12, R13, Rbx, Rsi, Rsp
-from Rattle.runtime.specs.Inputs use MeasuresStrings
+from Rattle.assembler.types use R10, R12, R13, R14, R15, R8, R9, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp
+from Rattle.runtime.specs.Inputs use CopiesLists, MeasuresStrings
 from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
 from Rattle.runtime_theory.specs.Lemmas.Copying use
-    Agrees, AreTexts, HasList, copy_bytes, list_bytes, measures, variables_at
+    Apart, HasList, copies, copy_bytes, list_bytes, measures, text_bytes, variables_at, with_copy
 from Rattle.runtime_theory.specs.Lemmas.Runs use Site, Task, stops
 from Rattle.runtime_theory.specs.Lemmas.Showing use shows_itself
 from RattleFunction.Processor use Cpu, Image, plain
-from std.Bool use Bool, false, false≢true, true
+from native.Bool use leb, ltb
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List
+from std.Logic use ◌⊎◌
 from std.Option use some
 from X86.Std.List use length
 from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The addresses from `low` to `high`.
+abbrev pub within : (low high : ℕ) → ℕ → Bool
+within low high address = leb low address && ltb address high
+
+within_is : (low high address : ℕ) → low ≤ address → address < high → within low high address ≡ true
+within_is low high address above below = grind_qf only (leb low address, ltb address high, above, below)
+
+within_not : (low high address : ℕ) → (address < low) ⊎ (high ≤ address)
+    → within low high address ≡ false
+within_not low high address outside = grind_qf only (leb low address, ltb address high, outside)
 
 mod _ (image : Image) (readable : ℕ → Bool)
     (image_bytes : (address n : ℕ) → image.bytes address ≡ some n → n < 256)
@@ -107,3 +120,103 @@ mod _ (image : Image) (readable : ℕ → Bool)
                 ap (λ f. f R13) shown.register ∙ done.2.2,
                 ap (λ f. f Rbx) shown.register ∙ done.2.3,
                 ap (λ f. f Rsp) shown.register ∙ done.2.4))
+
+  -- ## The copy
+
+  -- To the new memory at x0, of which nothing is copied from, and where the image isn't. The registers that have main's
+  -- locals (x14) and its stack limit (x15) stay.
+  pub copies_strings :
+      {Does : Cpu Registers → Type 0} {from to new : ℕ} {now : Cpu Registers}
+      → CopiesLists at from to
+      → new + copy_bytes arguments variables < 2 ^ 47
+      → Apart source ram new (new + copy_bytes arguments variables)
+      → ((address n : ℕ) → image.bytes address ≡ some n
+          → (address < new) ⊎ (new + copy_bytes arguments variables ≤ address))
+      → AreBytes ram
+      → ((address n : ℕ) → image.bytes address ≡ some n → ram address ≡ n)
+      → now.registers.pc ≡ from
+      → now.bytes ≡ ram
+      → (now.registers.x 0 % 2 ^ 64 ≡ new)
+        × (now.registers.x 12 % 2 ^ 64 ≡ list_bytes arguments variables)
+        × (now.registers.x 13 % 2 ^ 64 ≡ variables_at rsp (length arguments) envp)
+        × (now.registers.x 3 % 2 ^ 64 ≡ rsp)
+      → ((last : Cpu Registers)
+          → last.registers.pc ≡ to
+          → last.bytes ≡ with_copy arguments variables new ram
+          → last.registers.sp ≡ now.registers.sp
+          → let start = new + list_bytes arguments variables in
+            (last.registers.x 2 % 2 ^ 64 ≡ start)
+              × (last.registers.x 1 % 2 ^ 64 ≡ start + text_bytes arguments)
+              × (last.registers.x 8 % 2 ^ 64
+                  ≡ start + text_bytes arguments + text_bytes variables)
+              × (last.registers.x 9 % 2 ^ 64 ≡ new)
+              × (last.registers.x 10 % 2 ^ 64 ≡ new + 8 * length arguments + 8)
+              × (last.registers.x 7 % 2 ^ 64 ≡ start)
+              × (last.registers.x 4 % 2 ^ 64 ≡ now.registers.x 4 % 2 ^ 64)
+              × (last.registers.x 14 % 2 ^ 64 ≡ now.registers.x 14 % 2 ^ 64)
+              × (last.registers.x 15 % 2 ^ 64 ≡ now.registers.x 15 % 2 ^ 64)
+          → Runs arm64_chip image
+              (plain readable (within new (new + copy_bytes arguments variables))) Does last)
+      → Runs arm64_chip image
+          (plain readable (within new (new + copy_bytes arguments variables))) Does now
+  copies_strings {Does} {from} {to} {new} {now = record { registers = registers; bytes = bytes }}
+        code is_low apart image_outside are_bytes has_image is_at same has rest =
+      let high = new + copy_bytes arguments variables in
+      let s : Core = record (core_of arm64_chip
+          (record { registers = registers; bytes = bytes })) { bytes = ram } in
+      let writable : ℕ → Bool = within new high in
+      let start = new + list_bytes arguments variables in
+      let Facts : Core → Type 0 = λ last.
+        (last.register Rdx ≡ start)
+          × (last.register Rcx ≡ start + text_bytes arguments)
+          × (last.register R8 ≡ start + text_bytes arguments + text_bytes variables)
+          × (last.register R9 ≡ new)
+          × (last.register R10 ≡ new + 8 * length arguments + 8)
+          × (last.register Rdi ≡ start)
+          × (last.register Rsp ≡ s.register Rsp)
+          × (last.register R14 ≡ s.register R14)
+          × (last.register R15 ≡ s.register R15) in
+      let task : Task = record {
+        site = record { image = image; at = at; has_code = has_code };
+        readable = readable;
+        writable = writable;
+        Then = λ pc last.
+          (pc ≡ to) × (last.bytes ≡ with_copy arguments variables new ram) × Facts last;
+      } in
+      let Ends : Fragment = λ _ start _. start ≡ to in
+      let performed =
+        copies task source ram may_read arguments variables rsp envp has_arguments has_variables
+          are_low {Rest = Ends} new s is_low apart
+          (λ address above below. within_is new high address above below) has (λ _ _. refl)
+          λ last facts kept.
+            record { from = λ done. stops (done, kept, facts) } in
+      let fixed : (address n : ℕ) → image.bytes address ≡ some n → writable address ≡ false =
+        λ address n found.
+          within_not new high address (image_outside address n found) in
+      subst⁻¹
+        (λ (memory : ℕ → ℕ). Runs arm64_chip image (plain readable writable) Does
+            (record { registers = registers; bytes = memory }))
+        same
+        (followed image readable writable image_bytes image_is_read fixed Does
+          (performed.from {from = from} {to = to}
+            (record { middle = to; first = code; rest = refl }))
+          (record {
+            is_at = is_at;
+            register = refl;
+            xmm = refl;
+            wide = refl;
+            flags = arm64_follows.has_unknown_flags registers;
+          })
+          are_bytes has_image
+          λ end last there done shown stays _.
+            rest (record { registers = there; bytes = last.bytes })
+              (shown.is_at ∙ done.0) done.1 stays
+              (ap (λ f. f Rdx) shown.register ∙ done.2.0,
+                ap (λ f. f Rcx) shown.register ∙ done.2.1,
+                ap (λ f. f R8) shown.register ∙ done.2.2,
+                ap (λ f. f R9) shown.register ∙ done.2.3,
+                ap (λ f. f R10) shown.register ∙ done.2.4,
+                ap (λ f. f Rdi) shown.register ∙ done.2.5,
+                ap (λ f. f Rsp) shown.register ∙ done.2.6,
+                ap (λ f. f R14) shown.register ∙ done.2.7,
+                ap (λ f. f R15) shown.register ∙ done.2.8))
