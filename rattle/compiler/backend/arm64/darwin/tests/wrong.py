@@ -535,11 +535,14 @@ for name, (path, old, *_) in {**wrong, **controls}.items():
     for file in path.split():
         if old not in read(file): sys.exit(f"{name}: not found in {file}: {old!r}")
 bad = 0
+# What the last line counts. A row whose refusal only its reason explains counts as a control, not as a refusal.
+sum_of = {"refused": 0, "premise": 0, "accepted": 0, "kept": 0}
 for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not names else [])]:
     path, old, new, *step = controls.get(name) or wrong[name]
     texts = {file: changed(read(file), old, new) for file in path.split()}
     code, said, found = check(texts)
     os.makedirs(f"{prove.OUT}/said", exist_ok=True); open(f"{prove.OUT}/said/{name.replace('/', '-')}.txt", "w").write(said)
+    kept = False
     if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
     else:
         # A change that can't even be read shows nothing, as where it names what no `use` line brings in.
@@ -551,10 +554,11 @@ for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not na
         # A row where the judge can't tell brings its reason, after the name of what refuses it.
         it = shown(said, texts)
         if code and not it.shown:
-            if len(step) > 1: text += f" (read: {step[1]})"
+            if len(step) > 1: kept, text = True, f"held as a control, {text} (read: {step[1]})"
             else: good, text = False, f"SHOWS NOTHING at {it.place}: {it.reason[:160]}; " + text
         if name in premises:
             good = good and "the goal fails" in said; text += " (the premise is used)"
+    if good: sum_of["accepted" if name in controls else "kept" if kept else "refused"] += 1; sum_of["premise"] += name in premises and not kept
     bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
 if not names or "alarms" in names:
     code, said, found = check({"lemmas/Alarm.antt": read("tests/Alarm.antt"), "specs/Lemmas.antt": read("specs/Lemmas.antt") + "pub mod Alarm\n"})
@@ -566,5 +570,6 @@ if not names or "alarms" in names:
     for name in rings: print(f"{'BROKEN' if name in found else 'rings'}: {name}")
     if not good: print(f"{len(errors)} errors", *([e for e in errors if "`grind`" not in e] or [said[:6000]]), sep="\n"); bad += 1
 restore(); proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
-print(f"{'FAILED' if bad else 'passed'}: {bad} surprises")
+print(f"{'FAILED' if bad else 'passed'}: {bad} surprises; {sum_of['refused']} refusals that show something ({sum_of['premise']} with the premise used); "
+      f"controls: {sum_of['accepted']} accepted, {sum_of['kept']} refused where only the row's reason tells what that shows")
 sys.exit(bad > 0)
