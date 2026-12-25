@@ -196,3 +196,29 @@ The files in `specs/Lemmas/`, for other crates' proofs. `specs/System/Lemmas/Net
 | `Streams` | For code that reads and writes |
 | `StreamsKnown` | For a stream whose bytes are a function of its state |
 | `Threadless` | For the goals of `Send` and `Sync`: one lemma for each formula that is shut or defined by cases |
+
+## One std, a layer for each system
+
+std is one library for x86_64-linux and arm64 macOS. What differs stands under the same names in a layer of each
+system's, and shared files name the system only through it:
+
+| | Linux | macOS |
+| --- | --- | --- |
+| Code: constants, error numbers, layouts, calls | `src/sys.rs` and `src/sys/linux.rt` | `macos/src/sys.rt` |
+| Contracts' words for a call | `specs/System/Sys.antt` (`specs.sys`) | `macos/specs/System/Sys.antt` |
+| Proofs' names for the calls' signatures | `proofs/System/Sys.antt` | `macos/proofs/System/Sys.antt` |
+
+`tools/rattle-mac/lay_std.py` lays a Mac's std: this folder with `macos/` in front of it, without what `macos/absent`
+names.
+
+What belongs in the layer: a number, a struct's layout, a call, or one call made of another system's two. A public
+contract in a shared file says what is true on every system, in the words of `specs.sys`: on Linux those are by
+definition what it said before. What a system alone has stays in its own module (`os::linux`, `os::macos`).
+
+To add a system, give it the three files of the table and a layer folder that `lay_std.py` puts in front.
+
+Upstream's std is Linux's. A change of a shared file merges as any other; where it adds a call or a number, it names it
+through `sys`, and each system's layer gets the name. A shared file here differs from upstream's only in such names.
+
+Not all has moved yet: `macos/copies` lists the files that are still copies, and `tools/rattle-mac/std_layer.py` fails
+on a new one. `src/sys/macos*`, the older layer that gives Linux's numbers over libSystem, goes when the last has moved.

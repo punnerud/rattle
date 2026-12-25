@@ -391,3 +391,5 @@ failure tests, reserved symbols and the limits of this evidence.
 (which calls each function may make). The last one finds paths in the source by name, so part of the list is only
 compared with Linux's (`std_allows.txt` has that part, by reason). std's theorem refuses a call that isn't allowed, and
 says nothing of a name too many: once the proofs are accepted, such a name is still only a wider permission.
+A fourth, `std_layer.py`, keeps std one library: no new copy of a shared file under `std/macos`, and no system's name
+in a shared file that has moved into the layer (`library/std/README.md`).
