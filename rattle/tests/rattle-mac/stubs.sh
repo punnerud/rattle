@@ -22,3 +22,13 @@ status=0
 bash -c 'echo $(($$ % 256)) > "$1"; exec "$2"' _ "$work/expected" "$work/many_rows" || status=$?
 [ "$status" = "$(cat "$work/expected")" ] || { echo "FAIL: exited with $status, expected $(cat "$work/expected")" >&2; exit 1; }
 echo "ok: $imports imports"
+
+# More thread locals than our writer takes: without a proof `ld` writes the program, and nobody loses it.
+"$rattle" object --baseline --target aarch64-macos --library-crates $libs --crate-name large_locals \
+  --output "$work/large_locals.rto" "$here/stubs/large_locals.rt"
+"$rattle" link --unproved --target aarch64-macos --library-crates $libs --crate-name large_locals --executable \
+  --output "$work/large_locals" "$work/large_locals.rto"
+status=0
+"$work/large_locals" || status=$?
+[ "$status" = 7 ] || { echo "FAIL: large_locals exited with $status, expected 7" >&2; exit 1; }
+echo "ok: large thread locals go through ld"

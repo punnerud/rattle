@@ -25,15 +25,17 @@
 #   ffi  tests/ffi/rust/handles with its Rust crate (handles.crates), whose own crate calls Rust: a verdict for
 #        aarch64-macos takes no foreign code, so the prover refuses it, build.sh exits 5 and writes no OUT. (If
 #        a later prover takes it, OUT must link the driver's objects and exit 42.)
+#   locals  a program without std with 8192 bytes of thread locals (stubs/large_locals.rt): the verdict holds, and
+#        the writer of executables refuses it by name, with its size and the limit.
 #
 # RATTLE_BIN, STORE and JOBS go to build.sh, and RATTLE_PROVE_ARGS to the driver (e.g. "--threads 4 --cache DIR").
 # The first --prove with a new rattle proves the library into the driver's cache: about an hour on 4 threads.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../../tools/rattle-mac/build.sh
-[ $# -ge 1 ] || { sed -n '5,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || { sed -n '5,38p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 work=$1; shift
-cases=${*:-changed std io c ffi}
+cases=${*:-changed std io c ffi locals}
 mkdir -p "$work" && work=$(cd "$work" && pwd)
 RATTLE_BIN=${RATTLE_BIN:-$(command -v rattle || true)}
 [ -x "$RATTLE_BIN" ] || { echo "prove.sh: no rattle (set RATTLE_BIN)" >&2; exit 2; }
@@ -73,6 +75,18 @@ answers() {
 
 for c in $cases; do
   case $c in
+  locals)
+    d=$work/locals driver=${RATTLE_PROVE:-$here/../../tools/prove/rattle-prove}
+    rm -rf "$d"; mkdir -p "$d"
+    cp "$here/stubs/large_locals.rt" "$d/app.rt"
+    # shellcheck disable=SC2086
+    "$driver" --rattle "$RATTLE_BIN" --work "$d/work" --library-crates core,global ${RATTLE_PROVE_ARGS:-} \
+      --output "$d/app" app="$d/app.rt" > "$d/prove.log" 2>&1
+    st=$?
+    [ $st != 0 ] && [ ! -e "$d/app" ] &&
+      grep -q 'thread locals take 8192 bytes, and a verified program for aarch64-macos may have at most 4096' "$d/prove.log"
+    check locals/refused $? "exit $st, refused by name, and no program ($d/prove.log)"
+    ;;
   changed)
     d=$work/changed driver=${RATTLE_PROVE:-$here/../../tools/prove/rattle-prove}
     rm -rf "$d"; mkdir -p "$d"
