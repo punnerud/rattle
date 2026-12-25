@@ -1,0 +1,176 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Taken from roscopeco/rattle eaa7067 and changed.
+
+-- macOS's functions, as MIR sees them. **This file is trusted**, as `Calls` is.
+
+from Prim.Native.Nat use bit_and, eq, ℕ, ◌+◌, ◌-◌
+from Prim.Native.String use String, compare
+from RattleDenotation.Platform use Buffer, Footprint, SystemCall
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Options use all, any, only_if, ◌>>=◌
+from RattleLanguage.Syntax use u32
+from RattleLanguage.Value use Pointer, Value, int, ptr
+from RattleLinux.SystemCalls use exit_group, has_flag, report, starts_with
+from RattleLinux.Translation use Kind, call_with, is_unbounded
+from RattleLinux.Vectored use at_cursor, at_offset, list_footprint, may_list, vectored
+from RattleMacos.Calls use Row, Test, rows
+from RattleCallTable.Linux.External.Signature use Result
+from RattleLinux.Messages use field_at, header_at, header_in, message
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or
+from std.Bool use Bool, cond, false, not, or-true, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl
+
+abbrev pub has_only_the_bits : (mask flags : ℕ) → Bool
+has_only_the_bits mask flags = eqb (bit_and flags (0xffff_ffff - bit_and mask 0xffff_ffff)) 0
+
+-- O_NOCTTY has to be there, or the process could gain a terminal and its signals. O_ASYNC asks for
+-- signals. O_SHLOCK and O_EXLOCK are for `flock`. O_EVTONLY and the like aren't needed.
+-- Only O_CREAT takes a mode.
+abbrev pub may_open : (flags mode : ℕ) → Bool
+may_open flags mode =
+    has_flag flags 0x2_0000
+    && has_only_the_bits 0x0152_0f8f flags
+    && (has_flag flags 0x200 || eqb mode 0)
+
+-- AF_UNIX, AF_INET or AF_INET6, with a stream or datagrams and that protocol. macOS has no flags in
+-- a socket's type.
+abbrev pub is_plain_socket : List ℕ → Bool
+is_plain_socket (family ∷ kind ∷ protocol ∷ _) =
+    any (eqb family) [ 1, 2, 30 ]
+    && ((eqb kind 1 && any (eqb protocol) [ 0, 6 ])
+      || (eqb kind 2 && any (eqb protocol) [ 0, 17 ]))
+is_plain_socket _ = false
+
+abbrev pub passes : Test → (arguments : List ℕ) → Bool
+passes Test.anything _ = true
+passes (Test.opens index) arguments =
+    may_open (get_or arguments index 0) (get_or arguments (index + 1) 0)
+passes Test.plain_socket arguments = is_plain_socket arguments
+passes (Test.has_command index command) arguments = starts_with command (drop index arguments)
+passes (Test.has_only_bits index mask) arguments =
+    has_only_the_bits mask (get_or arguments index 0)
+passes (Test.at_least index least) arguments = leb least (get_or arguments index 0)
+passes (Test.at_most index most) arguments = leb (get_or arguments index 0) most
+passes (Test.both one other) arguments = passes one arguments && passes other arguments
+
+-- A row's test sees the first six arguments, and 0 for any that the call doesn't take, as Linux's rows' tests do. No
+-- function here takes more than six.
+abbrev pub test_for : Row → (argument : ℕ → ℕ) → Bool
+test_for row argument = passes row.test (map argument [ 0, 1, 2, 3, 4, 5 ])
+
+-- **A success is never 2^64 - 1.** A call of macOS's answers -1 when it fails, and the routine that calls it takes that
+-- word for a failure. Only `lseek` and `sysconf` answer with a word that nothing else limits, and POSIX gives neither of
+-- them -1 as a success: no position is negative, and every Mac has a number of processors. `sysconf` also answers -1,
+-- with `errno` as it was, for a name that has no limit, which the one name that the table allows isn't.
+abbrev pub is_success_word : ℤ → Bool
+is_success_word (pos count) = not (eqb count 0xffff_ffff_ffff_ffff)
+is_success_word (negsuc _) = true
+
+-- `call_with`, without that one word.
+abbrev pub call_answering : (may_pass : List ℕ → Bool) → Result → List Kind → SystemCall
+call_answering may_pass result kinds =
+    record (call_with may_pass result kinds) {
+      allows = λ earlier call.
+          is_success_word call.result && (call_with may_pass result kinds).allows earlier call;
+      can_answer = λ _ _. (negsuc 0, refl, or-true (is_unbounded result kinds));
+    }
+
+abbrev pub meaning : Row → SystemCall
+meaning row = call_answering (λ arguments. test_for row λ index. get_or arguments index 0) row.result row.kinds
+
+abbrev pub same_name : String → String → Bool
+same_name a b = elim (compare a b) [ eq ↦ true | _ ↦ false ]
+
+abbrev pub find_row : (name : String) → List Row → Option SystemCall
+find_row _ [] = none
+find_row name (row ∷ rest) = cond (same_name row.name name) (some (meaning row)) (find_row name rest)
+
+abbrev pub sending_flags : (flags : ℕ) → Bool
+sending_flags = has_only_the_bits 0x8_0080
+
+abbrev pub receiving_flags : (flags : ℕ) → Bool
+receiving_flags = has_only_the_bits 0xc2
+
+-- What macOS's `recvmsg` writes of its header. XNU's `recvmsg_nocancel` (bsd/kern/uipc_syscalls.c, xnu-12377.1.9)
+-- copies the header in, and after a success copies all of it out again, `copyout(msghdrp, uap->msg, size_of_msghdr)`,
+-- which for a 64-bit process is the 48 bytes of `struct user64_msghdr`: `msg_flags` at 44 to 47 is the last field. Linux
+-- writes only the fields that it changes. So on macOS every byte from 0 to 47 may change, also one that another thread
+-- writes while the call waits. Nothing past 47 does. A program that received on a Mac, with a thread that filled a
+-- 64-byte header with 0xEE while the call waited, found 0 to 47 written back.
+mod _ (header : Pointer) where
+  abbrev pub besides_received : (flags : ℕ) (address : Option Buffer) → Footprint
+  besides_received flags none = record {
+    arguments = [ flags, 0, 0, 0, 0, 1, 1 ];
+    sent = [];
+    filled = [ field_at header 0 48 ];
+  }
+  besides_received flags (some it) = record {
+    arguments = [ flags, 1, 1, 0, 0, 1, 1 ];
+    sent = [ field_at header 8 4 ];
+    filled = [ it, field_at header 0 48 ];
+  }
+
+-- Linux's `message_footprint`, with that in place of Linux's fields.
+abbrev pub received_footprint : (header list : Bytes) → List Value → Option Footprint
+received_footprint header list [ int u32 (pos descriptor), ptr start, int u32 (pos flags) ] = do
+  it ← header_in header
+  let more = besides_received start flags it.address
+  own ← list_footprint true descriptor it.list it.count more.arguments list
+  only_if (receiving_flags flags && all (may_list true (header_at start)) own.filled)
+      (record own { sent = own.sent ++ more.sent; filled = own.filled ++ more.filled })
+received_footprint _ _ _ = none
+
+abbrev pub receive_message : SystemCall
+receive_message = record (message true receiving_flags) { footprint = received_footprint }
+
+-- **A limit of ours, and not macOS's rule:** a call of `kevent` here has its event list, which it fills, apart from what
+-- it sends, the change list and the timeout. kevent(2) lets a program pass one array as both lists. The kernel then
+-- reads each change after it has written what it says of the changes before it (XNU, bsd/kern/kern_event.c,
+-- `kevent_internal`), so what a request shows as sent may not be what the kernel reads. That call is undefined here.
+abbrev pub overlap : Buffer → Buffer → Bool
+overlap a b = ltb a.start.address (b.start.address + b.size) && ltb b.start.address (a.start.address + a.size)
+
+abbrev pub keep_sent_apart : Footprint → Option Footprint
+keep_sent_apart it =
+    only_if (all (λ (own : Buffer). all (λ (other : Buffer). not (overlap own other)) it.filled) it.sent) it
+
+abbrev pub sends_apart : Option SystemCall → Option SystemCall
+sends_apart none = none
+sends_apart (some call) = some (record call {
+  footprint = λ header list operands. call.footprint header list operands >>= keep_sent_apart;
+})
+
+-- A panic's message, which goes to the standard error as `write` would send it; those whose buffers are in a list;
+-- the one that never returns; and messages on a socket. Sending takes `MSG_DONTWAIT` and `MSG_NOSIGNAL`, and
+-- receiving `MSG_PEEK`, `MSG_WAITALL` and `MSG_DONTWAIT`.
+--
+-- A message's header is Linux's, which macOS's 48-byte `struct msghdr` lies in: the same fields at the same offsets.
+-- What `recvmsg` may change of it is macOS's own, `receive_message` below.
+-- macOS's list's length and control data's size are 32 bits, with 4 bytes after each, where its flags are after
+-- the second. Linux's reads each of those as 64 bits, so it is only ever stricter: the control data's word has to
+-- be 0, and a length that doesn't fit in 32 bits is more than 1024, which it refuses. It loads 56 bytes, 8 more
+-- than macOS's header has.
+abbrev pub macos_calls : (name : String) → Option SystemCall
+macos_calls name =
+    cond (same_name name "report") (some report) (
+    cond (same_name name "readv") (some (vectored true at_cursor))
+      (cond (same_name name "writev") (some (vectored false at_cursor))
+        (cond (same_name name "preadv") (some (vectored true at_offset))
+          (cond (same_name name "pwritev") (some (vectored false at_offset))
+            (cond (same_name name "exit") (some exit_group) (
+              cond (same_name name "sendmsg") (some (message false sending_flags)) (
+                cond (same_name name "recvmsg") (some receive_message) (
+                  cond (same_name name "kevent") (sends_apart (find_row name rows))
+                    (find_row name rows)))))))))
+
+-- The test of the row that has this name, for `RattleMacosSignatures`.
+abbrev pub row_test : (name : String) → (argument : ℕ → ℕ) → Bool
+row_test name = row_test_in name rows
+  where
+    row_test_in : String → List Row → (argument : ℕ → ℕ) → Bool
+    row_test_in _ [] = λ _. false
+    row_test_in name (row ∷ rest) = cond (same_name row.name name) (test_for row) (row_test_in name rest)

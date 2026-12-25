@@ -17,7 +17,7 @@ use crate::ids::Ids;
 use crate::{bodies, config, notes};
 use backend::{Built, Config, Program, Retry};
 use cli::arguments::Arguments;
-use cli::{disk, messages, mir_file};
+use cli::{disk, messages, mir_file, steps};
 use codegen::BuildError;
 use object::Rope;
 use pool::Pool;
@@ -92,6 +92,30 @@ pub fn write_mir(arguments: &Arguments<'_>, verdict: Verdict, ids: Ids) -> Resul
     let file = mir_file::to_bytes(verdict.into_crates(), &hints, main, limits);
     ids.with_own()?;
     disk::write(arguments.output, &file)
+}
+
+/// For arm64 macOS. It compiles the MIR that the verdict verified, and no source, with `mac_objects`: the objects that it
+/// hands to the writer hold the verified crates. It is the baseline generator, with no pass on the MIR. That the file has
+/// the objects, and that the process does as the MIR says, is trusted: the runtime's routines call C (runtime/darwin), and
+/// no theorem covers the writer.
+#[never_panics]
+#[unconfined]
+pub fn write_mach_program(
+    arguments: &Arguments<'_>,
+    verdict: &Verdict,
+    ids: Ids,
+    sizes: RuntimeConfig,
+    pool: &Pool,
+) -> Result<(), String> {
+    if !verdict.assembly().is_empty() {
+        return Err(String::from("error: an `asm fn` is x86-64 code, so a program for aarch64-macos can't have one"));
+    }
+    // The baseline generator takes no hints. Reading the files refuses those that were built with other limits, as the
+    // verdict for Linux does.
+    bodies::read_all(&arguments.bodies, verdict.limits())?;
+    let objects = mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, pool);
+    ids.with_own()?;
+    steps::write_mach_program(arguments, worded(arguments, objects)?, pool)
 }
 
 /// The second clause is for a verdict with an `asm fn`.

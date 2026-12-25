@@ -7,7 +7,7 @@ x86/assembler with those files. The older encoder stays for the options that bui
 takes it for RATTLE_TARGET=aarch64-macos-proved.
 Quick's encoder is among those files. It takes its words from arm64/performs, which has no build of its own in Bazel yet. A
 function with a form that has no words there is refused, and gets the baseline's code. `object -O3` takes the functions
-whose instructions all have words there."""
+whose instructions all have words there. Both also ask arm64/leaving whether the finished words keep X18 to X29."""
 import os, shutil, sys
 from pathlib import Path
 
@@ -26,13 +26,23 @@ rattle_library(
 )
 """
 
+LEAVING = """load("//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "arm64_leaving",
+    proves_on_build = False,
+    deps = ["//library/std"],
+)
+"""
+
 # The encoders of Quick and O3 take their words from arm64/performs, and what O3 refuses goes to Quick.
 # The compiler's own crate tells the assembler of `--far-calls`.
+ENCODERS = ["//compiler/backend/arm64/leaving:arm64_leaving", "//compiler/backend/arm64/performs:arm64_performs"]
 NEEDS = {
-    "codegen/quick": "//compiler/backend/arm64/performs:arm64_performs",
-    "codegen/optimizing/emit": "//compiler/backend/arm64/performs:arm64_performs",
-    "build": "//compiler/backend/codegen/quick:flat",
-    "../cli/rattle": "//compiler/backend/x86/assembler",
+    "codegen/quick": ENCODERS,
+    "codegen/optimizing/emit": ENCODERS,
+    "build": ["//compiler/backend/codegen/quick:flat"],
+    "../cli/rattle": ["//compiler/backend/x86/assembler"],
 }
 
 
@@ -46,15 +56,15 @@ def enable(rattle):
         to = rattle / name
         os.makedirs(to.parent, exist_ok=True)
         shutil.copyfile(at, to)
-    # The words of O3's instructions. Bazel doesn't build this crate yet, so its own BUILD.bazel names no library.
-    performs = rattle / "compiler/backend/arm64/performs/BUILD.bazel"
-    performs.write_text(PERFORMS)
+    # Bazel doesn't build these two crates yet, so their own BUILD.bazel names no library.
+    for crate, rule in (("performs", PERFORMS), ("leaving", LEAVING)):
+        (rattle / "compiler/backend/arm64" / crate / "BUILD.bazel").write_text(rule)
     # The files in over/ need crates that these don't on x86-64. A BUILD.bazel in over/ would name each crate twice.
     for crate, needs in NEEDS.items():
         build = rattle / "compiler/backend" / crate / "BUILD.bazel"
         text = build.read_text()
-        if text.count("    deps = [\n") != 1 or needs in text: sys.exit(f"{crate}/BUILD.bazel isn't as expected")
-        build.write_text(text.replace("    deps = [\n", f'    deps = [\n        "{needs}",\n'))
+        if text.count("    deps = [\n") != 1 or any(it in text for it in needs): sys.exit(f"{crate}/BUILD.bazel isn't as expected")
+        build.write_text(text.replace("    deps = [\n", "    deps = [\n" + "".join(f'        "{it}",\n' for it in needs)))
     # Its linker signs with our own SHA-256, so that nothing is taken for granted about Apple's.
     digest = rattle / "compiler/backend/macho/image/src/sign/digest.rs"
     text = digest.read_text()

@@ -5,6 +5,7 @@
 -- ARM64 `encode` has written those, so no byte of the code changes here.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_leaving.specs.Words use AreLow
 from Rattle.image_theory.specs.Image use Assembled
 from Rattle.image_theory.specs.Lemmas.Spots use found_below
 from Rattle.o3_bytes.specs.Lemmas.Kept use has_room, still_written
@@ -12,13 +13,19 @@ from Rattle.o3_bytes.specs.Lemmas.Linking use is_one_word
 from Rattle.o3_bytes.specs.Lemmas.Lists use get_elem?-append
 from Rattle.o3_bytes.specs.Lines use Line, Referent, pool, pool_byte, referent_of, symbol
 from Rattle.o3_bytes.specs.Relocated use Relocated, Waits, Written, field_of, reference
+from Rattle.o3_emit.specs.Checked use start_of
 from Rattle.o3_emit.specs.Internal use IsEncoded, line_of, pool_of
+from Rattle.o3_emit.specs.Leaving use AreLinesLow, is_entry, is_row
 from Rattle.o3_emit.types use line-Line as Source-Line
 from Rattle.object.specs.Code use AreInside, width
 from Rattle.object.types use
     relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.x64_asm.types use Item
+from RattleLemmas.Lists use slice
+from RattleLemmas.Proofs.Lists.Parts use get_or-slice, length-slice
 from native.Decide use dec_lt
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, length-map
+from std.Bool use false
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, none-ne-some, some, some-injective
@@ -161,11 +168,52 @@ mod _ {lines : List Line} {ends : List ℕ} {count : ℕ} where
 
 -- ## The lines that were encoded
 
+found_in_source : (source : List Source-Line) (i : ℕ) (line : Line)
+    → get_elem? (map line_of source) i ≡ some line
+    → (own : Source-Line) × (get_elem? source i ≡ some own) × (line_of own ≡ line)
+found_in_source [] _ line is_line = absurd (none-ne-some line is_line)
+found_in_source (first ∷ _) zero line is_line = (first, refl, some-injective _ line is_line)
+found_in_source (_ ∷ rest) (suc i) line is_line = found_in_source rest i line is_line
+
+same_row : (line : Source-Line) → is_entry line ≡ is_row (line_of line)
+same_row (Source-Line.Item (Item.Entry _ _)) = refl
+same_row (Source-Line.Item (Item.Inst _)) = refl
+same_row (Source-Line.Item (Item.Here _)) = refl
+same_row (Source-Line.Item (Item.Jmp _)) = refl
+same_row (Source-Line.Item (Item.Jcc _ _)) = refl
+same_row (Source-Line.Item (Item.Call _)) = refl
+same_row (Source-Line.Item (Item.CallVia _)) = refl
+same_row (Source-Line.Item (Item.Tail _)) = refl
+same_row (Source-Line.Item (Item.AddrOf _ _)) = refl
+same_row (Source-Line.Item (Item.Address _ _)) = refl
+same_row (Source-Line.CallTo _) = refl
+same_row (Source-Line.JumpTo _) = refl
+same_row (Source-Line.BranchTo _ _) = refl
+same_row (Source-Line.AddressOf _ _) = refl
+
+same_part : (before after : List ℕ) (start end : ℕ)
+    → end ≤ length before
+    → length before ≤ length after
+    → ((i : ℕ) → i < length before → get_or after i 0 ≡ get_or before i 0)
+    → AreLow (slice before start end)
+    → AreLow (slice after start end)
+same_part before after start end fits is_longer keeps are_low word inside =
+    let has_after = length-slice after start end (omega only (fits, is_longer)) in
+    let has_before = length-slice before start end fits in
+    let byte : (at : ℕ) → at < 4 * word + 4 → get_or (slice after start end) at 0
+          ≡ get_or (slice before start end) at 0 = λ at is_small.
+      let lies : start + at < end = omega only (inside, has_after, is_small) in
+      get_or-slice after start end at 0 lies
+      ∙ keeps (start + at) (omega only (lies, fits))
+      ∙ sym (get_or-slice before start end at 0 lies) in
+    rw (byte (4 * word) omega, byte (4 * word + 1) omega, byte (4 * word + 2) omega, byte (4 * word + 3) omega)
+      (are_low word (omega only (inside, has_after, has_before)))
+
 mod _ {source : List Source-Line} {encoded ends : List ℕ} (it : IsEncoded source encoded ends) where
   abbrev lines : List Line
   lines = map line_of source
 
-  is_index : (count : ℕ) (line : Line) → get_elem? lines count ≡ some line → count < length source
+  pub is_index : (count : ℕ) (line : Line) → get_elem? lines count ≡ some line → count < length source
   is_index count line is_line = omega only (found_below lines count line is_line, length-map source line_of)
 
   is_written : (count : ℕ) (line : Line) → get_elem? lines count ≡ some line
@@ -214,7 +262,7 @@ mod _ {source : List Source-Line} {encoded ends : List ℕ} (it : IsEncoded sour
   abbrev start : ℕ
   start = (length encoded + 15) / 16 * 16
 
-  stays_assembled : (after : List ℕ)
+  pub stays_assembled : (after : List ℕ)
       → ((i : ℕ) → i < length encoded → get_or after i 0 ≡ get_or encoded i 0)
       → Assembled it.piece after
   stays_assembled after keeps = record {
@@ -229,7 +277,7 @@ mod _ {source : List Source-Line} {encoded ends : List ℕ} (it : IsEncoded sour
   }
 
   -- `after` is the code with the constants after it.
-  pub is_relocated : (constants after : List ℕ) (relocations : List (Relocation Symbol))
+  abbrev pub is_relocated : (constants after : List ℕ) (relocations : List (Relocation Symbol))
       → length after ≡ start + 8 * length constants
       → length after < 2 ^ 31
       → ((i : ℕ) → i < length encoded → get_or after i 0 ≡ get_or encoded i 0)
@@ -255,3 +303,24 @@ mod _ {source : List Source-Line} {encoded ends : List ℕ} (it : IsEncoded sour
         let is_field : own.field ≡ field_of waiting.line = ap (λ r. r.field) same in
         (end, waits waiting is_field, same ∙ ap (λ field. reference own.target field end) (sym is_field));
   }
+
+  starts_at : (i : ℕ) → i < length source → start_of ends i ≡ it.piece.offset i
+  starts_at zero _ = sym (it.is_assembled.first ∙ it.starts)
+  starts_at (suc i) inside = it.has_ends.1 i (omega only inside)
+
+  pub stays_low : (after : List ℕ)
+      → length encoded ≤ length after
+      → ((i : ℕ) → i < length encoded → get_or after i 0 ≡ get_or encoded i 0)
+      → AreLinesLow source ends encoded
+      → (i : ℕ) (line : Line)
+      → get_elem? lines i ≡ some line
+      → is_row line ≡ false
+      → AreLow (slice after (it.piece.offset i) (it.piece.offset (suc i)))
+  stays_low after is_longer keeps are_low i line is_line not_row =
+      let (own, is_own, same) = found_in_source source i line is_line in
+      let inside = is_index i line is_line in
+      let not_entry : is_entry own ≡ false = same_row own ∙ ap is_row same ∙ not_row in
+      let own_low : AreLow (slice encoded (start_of ends i) (get_or ends i 0)) = are_low i own is_own not_entry in
+      let low = rw (starts_at i inside, it.has_ends.1 i inside) at own_low in
+      same_part encoded after _ _
+        (omega only (it.is_whole.0, it.is_assembled.inside (suc i))) is_longer keeps low

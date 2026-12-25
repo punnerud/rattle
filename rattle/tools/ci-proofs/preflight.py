@@ -10,6 +10,7 @@ compiler and the name of the log. Where HEAD has the same ids, the result holds.
 `old`. A text names a result by a link to its file.
 
 Besides that it looks at the lists: each wrong variant's text is found in its file, and the lemma, module, crate and step that have to refuse it exist;
+each name that a variant brings in stands in some source;
 the lists of theorems name crates that the scripts prove; Quick's entry points are those that enable.py was written for; targets.tsv and UNCHECKED.md are right;
 and the sources that a Python script below tools/arm64-port names are there, as far as its text gives the path.
 
@@ -20,6 +21,7 @@ sys.dont_write_bytecode = True
 A, HERE = "rattle/compiler/backend/arm64/", os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.realpath(HERE + "/../../..")
 faults, looked = [], {}
+brought = {}  # each wrong variant's row, with the names that its changed files have and didn't have, and their new texts
 
 
 def git(*words, **more): return subprocess.run(["git", "-C", ROOT, *words], capture_output=True, text=True, **more).stdout
@@ -100,6 +102,9 @@ def place(name):
 PROVE, VARIANTS = A + "prove.py", A + "variants.py"
 
 
+NAMED_IN = (".antt", ".rt", ".rs")
+
+
 def edit(script, name, file, pairs, once, changed=None):
     """Makes the edits one after another, as the scripts do. `changed` has the texts of the files after a row's earlier edits."""
     changed = {} if changed is None else changed
@@ -111,9 +116,56 @@ def edit(script, name, file, pairs, once, changed=None):
         if not n or (once and n > 1): fault(f"{row(script, name)}: {path} has {n} of: {old[:120]!r}")
         text = text.replace(old, new)
     changed[path] = text
+    if path.endswith(NAMED_IN):
+        new, texts = brought.setdefault((script, name), (set(), {}))
+        old_lines = set(text_of(path).split("\n"))  # only the lines that are new are read for names, as that is much faster
+        new |= names_in("\n".join(l for l in text.split("\n") if l not in old_lines)) - names_of(path); texts[path] = text
 
 
 NAMED = r"(?m)^\s*(?:(?:pub(?:\(crate\))?|abbrev|const|unsafe) )*(?:fn %s\b|%s :(?: |$))"
+
+
+NAME = r"(?<![\w'])[^\W\d][\w']*(?:-[^\W\d][\w']*)*"
+
+
+def names_in(text): return set(re.findall(NAME, re.sub(r"(//|--\s).*", "", text)))
+
+
+@functools.cache
+def names_of(path): return frozenset(names_in(text_of(path)))
+
+
+def declares(name, text):
+    """Whether the text declares or binds the name: a declaration or a signature, a function, a `let`, or a variable."""
+    it = re.escape(name)
+    return re.search(rf"(?m)^\s*(?:(?:pub(?:\(crate\))?|abbrev|unfoldable|opaque|const|unsafe) )*(?:fn {it}\b|{it}(?: \{{.*\}})?(?: :|$))|\b(?:let(?: mut)?|const|fn|struct|enum) {it}\b|[λ∀∃]\s*(?:[\w']+\s+)*{it}\b|[({{|]\s*(?:[\w']+\s+)*{it}\s*:|\bas {it}\b", text) is not None
+
+
+def of_names():
+    """Each name that a row brings into a file has to stand somewhere in the sources, or the row has to declare it. A row with a name
+    that nothing has is refused for that name, which shows nothing. It doesn't say that the name is in scope or has the right type.
+    A name with a hyphen may be one that AnTT makes itself, such as that of a goal, so those are left out."""
+    wanted = {}
+    for key, (new, texts) in brought.items():
+        for name in sorted(new):
+            if "-" in name: continue
+            count("names that wrong variants bring in")
+            if not any(declares(name, text) for text in texts.values()): wanted.setdefault(name, []).append(key)
+    # First in the crates of the files that the rows edit, where most of the names are. Only the rest is looked for in all sources, by git,
+    # which is slow with many names at once.
+    near = {re.sub(r"/(src|specs|lemmas|proofs)/.*", "", path) + "/" for _, texts in brought.values() for path in texts}
+    missing = set(wanted)
+    for path in files():
+        if missing and path.endswith(NAMED_IN) and any(path.startswith(folder) for folder in near) and os.path.isfile(f"{ROOT}/{path}"):
+            text = text_of(path)
+            if found := {name for name in missing if name in text}: missing -= found & set(re.findall(NAME, text))
+    if missing:
+        said = subprocess.run(["git", "-C", ROOT, "grep", "-h", "-w", "-F", *(w for name in sorted(missing) for w in ("-e", name)), "--", *("*" + end for end in NAMED_IN)], capture_output=True, text=True, errors="replace")
+        if said.returncode not in (0, 1): return fault(f"the sources couldn't be searched for names: {said.stderr[:500]}")
+        count("names looked for in all sources", len(missing))
+        missing -= set(re.findall(NAME, said.stdout))
+    for name in sorted(missing):
+        for script, it in wanted[name]: fault(f"{row(script, it)}: no source has the name {name}, which the row brings in")
 
 
 def of_theorem(prove, name, steps, edits, claim):
@@ -364,6 +416,7 @@ def by_itself(what, *words):
 
 def look():
     import importlib
+    brought.clear()
     sys.path.insert(0, f"{ROOT}/rattle/tools/ci-proofs")
     ci = importlib.import_module("ci_proofs")
     results()
@@ -377,7 +430,7 @@ def look():
         if part not in its: continue
         crates = set(its[part].prove.CRATES)
         of_script(its[part], part, crates); rows(f"{A}{folder}statements.tsv", crates)
-    of_darwin(); of_words(); entry_points(); of_port()
+    of_names(); of_darwin(); of_words(); entry_points(); of_port()
     by_itself("targets.tsv", A + "targets.py")
     if hasattr(ci, "same_unchecked"): by_itself("UNCHECKED.md", "rattle/tools/ci-proofs/ci_proofs.py", "unchecked")
     by_itself("original.tsv", "rattle/tools/ci-proofs/original.py")

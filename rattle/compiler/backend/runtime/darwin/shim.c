@@ -2400,10 +2400,13 @@ HANDLER(recvmsg) {
         if (got > 0) d.msg_flags |= MSG_TRUNC;
         if (!(flags & MSG_TRUNC)) got = 0;
     }
+    // Linux writes back three fields of the header, and nothing else: the address's size (if it has an address),
+    // the control data's size and the flags. The rest may be shared, and may have changed during the call.
+    char *header = PTR(a1);
     if (l.name) {
         uint32_t size = l.name_size;
         address_to_lx(&address, d.msg_namelen, (long)l.name, (long)&size);
-        l.name_size = size;
+        memcpy(header + offsetof(struct lx_msghdr, name_size), &size, sizeof size);
     }
     unsigned out_flags = message_flags_to_lx(d.msg_flags) & ~8u;
     size_t out = 0;
@@ -2444,9 +2447,10 @@ HANDLER(recvmsg) {
         }
     }
     if (d.msg_flags & MSG_CTRUNC) out_flags |= 8;
-    l.control_size = out;
-    l.flags = (int32_t)out_flags;
-    memcpy(PTR(a1), &l, sizeof l);
+    uint64_t control_size = out;
+    int32_t message_flags = (int32_t)out_flags;
+    memcpy(header + offsetof(struct lx_msghdr, control_size), &control_size, sizeof control_size);
+    memcpy(header + offsetof(struct lx_msghdr, flags), &message_flags, sizeof message_flags);
     return got;
 }
 

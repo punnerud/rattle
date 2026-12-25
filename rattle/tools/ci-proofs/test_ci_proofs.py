@@ -5,7 +5,7 @@
 It takes a stand-in for the compiler, so it needs no prover and checks no proof. The stand-in accepts every step, but for the
 wrong variants, which it refuses where prove.py asks for that. Then the commands of `prove.py OUT --slow` are compared
 with those of the jobs, word for word."""
-import collections, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, unittest, unittest.mock
+import collections, concurrent.futures, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, time, types, unittest, unittest.mock
 sys.dont_write_bytecode = True
 # The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
 for name in ("PUT_TOGETHER", "FROM_NOTHING", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
@@ -26,8 +26,13 @@ def put(path, text=""):
 
 def stand_in(prove, seen, out):
     """prove.py's `run`, without a compiler."""
+    now = {}  # what `differs` has found for the step at hand: `run` empties it, as only the script changes the tree
+    source = functools.cache(text_of)  # for the repository's own files, which nothing here changes
     def differs(tree, file):
         """The changed copy that is in the tree in place of a link, or nothing."""
+        if (tree, file) not in now: now[tree, file] = copy_of(tree, file)
+        return now[tree, file]
+    def copy_of(tree, file):
         at = os.path.normpath(f"{tree}/{file[5:] if file.startswith('over/') else prove.A + file}")
         return text_of(at) if os.path.exists(at) and os.path.realpath(at).startswith(os.path.realpath(tree) + "/") else ""
     def edited(file, pairs):
@@ -37,14 +42,16 @@ def stand_in(prove, seen, out):
     def has_steps(tree, edits):
         """Whether the tree has these edits, made one after another."""
         texts = {}
-        for file, old, new in edits: texts[file] = (texts.get(file) or text_of(f"{prove.HERE}/{file}")).replace(old, new)
+        if not all(differs(tree, file) for file, *_ in edits): return False
+        for file, old, new in edits: texts[file] = (texts.get(file) or source(f"{prove.HERE}/{file}")).replace(old, new)
         return all(differs(tree, file) == text for file, text in texts.items())
     def has_edits(tree, edits, count=-1):
         """Whether the tree has these edits, each with its file, and in all of those files no more."""
         texts = {}
+        if not all(differs(tree, "over/" + file) for file, *_ in edits): return False
         for file, old, new in edits:
             own = f"{prove.HERE}/over/{file}"
-            text = texts.get(file) or text_of(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
+            text = texts.get(file) or source(own if os.path.exists(own) else f"{prove.REPO}/rattle/{file}")
             texts[file] = text.replace(old, new, count)
         return all(differs(tree, "over/" + file) == text for file, text in texts.items())
     def in_lemma(tree, claim, edits, crate=None):
@@ -53,7 +60,9 @@ def stand_in(prove, seen, out):
         def at(path):
             text = text_of(path)
             for n in range(1, text.count("\n") + 2):
-                if its.named_at(text, n) == claim and not its.in_signature(text, n, claim): return f"error: the goal fails\n --> {os.path.relpath(path, tree)}:{n}:1"
+                # In a source file it counts a contract only by these words.
+                said = f"`{claim}` has goals that its tactic doesn't prove" if path.endswith(".rt") else "the goal fails"
+                if its.named_at(text, n) == claim and not its.in_signature(text, n, claim): return f"error: {said}\n --> {os.path.relpath(path, tree)}:{n}:1"
         changed = [os.path.normpath(f"{tree}/{file[5:] if file.startswith('over/') else prove.A + file}") for file in dict.fromkeys(f for f, *_ in edits)]
         # Else in another file of the same crate: its folders are src, specs, lemmas and proofs.
         crates = dict.fromkeys(re.sub(r"/(src|specs|lemmas|proofs)/.*", "", path) for path in changed)
@@ -111,8 +120,9 @@ def stand_in(prove, seen, out):
         if hasattr(prove, "WRONG_PROGRAMS") and crate == "codegen":
             for _, file, edits, module in prove.WRONG_PROGRAMS:
                 if step == "contracts" and module and differs(tree, file) == edited(file, edits): return f"--> x/codegen/lemmas/{module}.antt"
-            if step == "theorem" and all(differs(tree, file) for _, file, *_ in prove.WRONG_CODE):
-                return "".join(f"\nerror: the goal fails, {claim}\n --> x/another/Claim.antt:1:1" for *_, claim in prove.WRONG_CODE)
+            if step == "theorem":  # each row of the code alone
+                for _, file, old, new, _, claim in prove.WRONG_CODE:
+                    if differs(tree, file) == edited(file, [(old, new)]): return f"\nerror: the goal fails, {claim}\n --> x/another/Claim.antt:1:1"
         for _, its, file, old, new, why in getattr(prove, "WRONG_ROUTINES", ()):
             if why and (crate, step) == (its, "theorem") and differs(tree, file) == edited(file, [(old, new)]): return f"error: the goal fails, {why}\n --> x/another/Claim.antt:1:1"
         # One variant may hold all of another's changes, and more besides. So the one with most changes is meant, and it may be one that has to be accepted.
@@ -137,6 +147,7 @@ def stand_in(prove, seen, out):
     def run(words, cwd):
         step, crate = words[1], words[words.index("--crate-name") + 1]
         seen.append(tuple(w.replace(out, "OUT") for w in words[1:]))
+        now.clear()
         said = answer(cwd, crate, step)
         if said: return 1, said
         to = words[words.index("--output") + 1]
@@ -172,6 +183,10 @@ def play(what, out):
         for name, *_, where in prove.WRONG_ORDER: print(f"refused in {where}: {name}")
         return len(prove.WRONG_ORDER)
     if hasattr(prove, "WRONG_ORDER"): prove.order = order
+    def wrong_steps(tree, proof):  # it reads each function's own refusal, which a stand-in for the compiler can't give
+        for _, goal, *_ in prove.WRONG_STEPS: print(f"refused in runtime: a wrong step in {goal}")
+        return len(prove.WRONG_STEPS)
+    if hasattr(prove, "WRONG_STEPS"): prove.wrong_steps = wrong_steps
     with contextlib.redirect_stdout(said):
         if what == "whole":
             sys.argv = ["prove.py", out, "--slow"]
@@ -181,7 +196,10 @@ def play(what, out):
             (its if part == "o3" else its.performs).WORDS = ["prove.py", out, "--wrong"]
             its.main()
         else:
-            if what == MAC_ONLY: sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
+            if what == MAC_ONLY:
+                sys.platform = "darwin"; os.uname = lambda: type("Mac", (), {"machine": "arm64"})
+                own = ci_proofs.own_checks  # it needs cargo and a real Mac
+                own.run_memory = lambda result: [result.step(name) for name in (own.NUMBERS, own.MEMORY)]
             ci_proofs.run(what, out)
     lines = [l for l in said.getvalue().splitlines() if re.match(r"accepted: control|refused |the model agrees", l)]
     print(json.dumps([seen, lines]))
@@ -198,11 +216,16 @@ def stand_in_tools(at):
     """Files with the tools' names. AnTT is asked only for the text of the listings."""
     os.makedirs(at + "/generated/compiler")
     for n in ("rattle", "antt", "antt-core"):
-        put(f"{at}/{n}", f"#!/bin/sh\n# {n}\necho '\"COUNT\"'\n"); os.chmod(f"{at}/{n}", 0o755)
+        put(f"{at}/{n}", f"#!/bin/sh\n# {n}\n[ \"$1\" != check ] || {{ echo ' 1 declaration(s) admitted, 0 not'; exit; }}\necho '\"COUNT\"'\n"); os.chmod(f"{at}/{n}", 0o755)
     return {"RATTLE": at + "/rattle", "ANTT": at + "/antt", "GENERATED": at + "/generated"}
 
 
 def results_of(at): return [json.loads(text_of(f"{at}/{n}")) for n in sorted(os.listdir(at)) if n.endswith(".json") and n != "used.json"]
+
+
+# The original's lemmas_test.sh needs GNU's find. Apple's has no -printf. On Linux, where the job runs, nothing is skipped.
+GNU_FIND = "GNU" in subprocess.run(["find", "--version"], capture_output=True, text=True).stdout
+needs_gnu_find = unittest.skipUnless(GNU_FIND or sys.platform == "linux", "lemmas_test.sh needs GNU's find: put it first in PATH to run this")
 
 
 class Steps(unittest.TestCase):
@@ -298,12 +321,26 @@ class Steps(unittest.TestCase):
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in more if c[0] == "contracts"), ["fresh_pages", "o3_witness"])
             self.assertFalse([c for c in more if c[0] == "logic"])
             print(f"\nx86-all: theorems of {len(proved)} crates")
+            # The crates of part shared get their theorems from jobs of their own, on the same ground.
+            of_shared = [c for job in ci_proofs.jobs(["shared"]) for c in played(job, at + "/out-shared", **tools)[0] if job != "x86-ground"]
+            self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in of_shared if c[0] == "theorem"), sorted(ci_proofs.the_shared()))
+            print(f"shared: theorems of {len(ci_proofs.the_shared())} crates")
             # The compiler's own tests, each with `--tests` on its own steps alone, where the build has that.
             of_tests = [c for job in ci_proofs.jobs(["x86-tests"])[1:] for c in played(job, at + "/out", **tools)[0]]
             labels = ci_proofs.crates_of_tests()
             self.assertEqual(sorted(c[c.index("--crate-name") + 1] for c in of_tests if c[0] == "theorem"), sorted(l.split(":")[1].removesuffix(".tests") for l in labels))
             self.assertEqual({c[c.index("--crate-name") + 1] for c in of_tests if "--tests" in c}, {l.split(":")[1].removesuffix(".tests") for l in labels if l.endswith(".tests")})
             self.assertEqual({c[0] for c in of_tests if "--tests" in c}, {"interface", "codegen-interface", "contracts", "theorem", "typing"})
+            # Six of them ask for a logic with libraries of tests. It gets those of its layer, and is checked in the job that needs it, once.
+            said = {l: next(c for c in of_tests if c[0] == "theorem" and c[c.index("--crate-name") + 1] == l) for l in ("rewrite_tests", "linux_tests", "body_tests")}
+            for crate, layer, more in ("rewrite_tests", "whole", "RattlePruningTests"), ("linux_tests", "backend", "RattleFunctionTests"), ("body_tests", "front", "RattleMachineTests"):
+                self.assertEqual(said[crate].count("--checked-logic"), 1)
+                self.assertIn(f"OUT/proved/logic-{layer}-tests", said[crate])
+                libraries = [w.split("=")[0] for w in said[crate] if w.startswith("Rattle") and "=" in w]
+                self.assertIn(more, libraries); self.assertEqual(len(libraries), len(set(libraries)))
+                self.assertEqual("RattleRecursion" in libraries, layer == "whole")
+                self.assertTrue(text_of(f"{at}/out/proved/hashes-{layer}-tests").startswith(text_of(f"{at}/out/proved/hashes-{layer}")))
+            self.assertEqual(sum(c[0] == "logic" for c in of_tests), 3)
             print(f"x86-tests: theorems of {len(labels)} crates")
             job = "x86-all-3"
             steps = ci_proofs.fresh("steps", job).splitlines()
@@ -462,7 +499,8 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
                 return json.loads(text_of(out + "/arm64-ground.json")), len(text_of(at + "/ran").splitlines())
             first, ran = go(at + "/out", "1")
-            self.assertEqual((len(first["kept"]), len(first["commands"]), first["reused"]), (ran, ran, {}))
+            tables = len(ci_proofs.own_checks.mac_steps())  # AnTT runs them each time, so no later run takes them
+            self.assertEqual((len(first["kept"]), len(first["commands"]), first["reused"]), (ran, ran + tables, {}))
             put(at + "/out/result.json", json.dumps(first))
             again, count = go(at + "/again", "2", EARLIER=at + "/out")
             self.assertEqual((count, set(again["reused"].values()), len(again["reused"])), (0, {"1"}, ran))
@@ -504,14 +542,17 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 with contextlib.redirect_stdout(said), self.assertRaises(SystemExit) as end: ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
             finally: ci_proofs.faults = faults
             self.assertEqual(end.exception.code, 10)
-            self.assertIn(f"ACCEPTED, {ran} OF {ran} STEPS REUSED from runs 1, BUT THIS IS NO FULL CHECK FROM NOTHING", said.getvalue().splitlines()[0])
+            self.assertIn(f"ACCEPTED, {ran} OF {ran + tables} STEPS REUSED from runs 1, BUT THIS IS NO FULL CHECK FROM NOTHING", said.getvalue().splitlines()[0])
             print(f"\n{ran} steps of a ground job, all taken by a second run")
 
     def test_the_verdict_works_out_the_lists_of_the_logic(self):
         with tempfile.TemporaryDirectory() as at:
             read = lambda job: {"job": job, "kept": {"one contracts": {"reads": {"hashes-whole": "5"}}}}
             its = ci_proofs.lists_read([read("arm64-ground"), read("x86-theorems-1"), {"job": "recheck"}])
-            self.assertEqual({side: set(l) for side, l in its.items()}, {side: {f"hashes-{l}" for l in ("base", "front", "backend", "whole")} for side in ("arm64", "x86")})
+            self.assertEqual({side: {n for n in l if n.startswith("hashes-")} for side, l in its.items()}, {side: {f"hashes-{l}" for l in ("base", "front", "backend", "whole")} for side in ("arm64", "x86")})
+            # A module of a crate with modules left out is a changed copy, which the verdict writes too. Where none is left out, none is.
+            self.assertIn("linux.Lib.antt", its["arm64"])
+            self.assertNotIn("linux.Lib.antt", its["x86"])
             self.assertNotEqual(its["arm64"]["hashes-whole"], its["x86"]["hashes-whole"])  # only one has the ARM64 model
             self.assertEqual(its["arm64"]["hashes-base"], its["x86"]["hashes-base"])
             self.assertEqual(ci_proofs.lists_read([{"job": "arm64-ground", "kept": {"one contracts": {"reads": {"one.interface": "5"}}}}]), {})
@@ -539,7 +580,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         before = hardware.key("HEAD")
         with unittest.mock.patch.object(hardware, "files_of", lambda commit: (all | {there: "another"}, found)): self.assertNotEqual(hardware.key("HEAD"), before)
         with unittest.mock.patch.object(hardware, "files_of", lambda commit: (all | {"README.md": "another"}, found)): self.assertEqual(hardware.key("HEAD"), before)
-        steps, its = ci_proofs.steps_of("hardware"), hardware.pin.pin()
+        steps, its = ci_proofs.fresh("steps", "hardware").splitlines(), hardware.pin.pin()
         good = {"job": "hardware", "commit": its["commit"], "run": its["run"], "finished": True, "reused": {}, "steps": {s: "accepted" for s in steps}, "commands": [], "used": {}, "made": {}, "kept": {}}
         self.assertEqual(hardware.fault(good, steps), "")
         for what, more in {"another run": {"run": "1"}, "another commit": {"commit": "0"}, "not finished": {"finished": False}, "taken itself": {"reused": {"a": "1"}}, "a step less": {"steps": {s: "accepted" for s in steps[1:]}},
@@ -656,7 +697,8 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             self.assertIn("pin.json says", ci_proofs.broken([low, top], sums | {"rattle": "0"})[0])
             put(at + "/r.json", json.dumps(again | {"commands": [["one theorem (reused)", 0, 0, 0, 0], ["two theorem", 0, 1, 1, 1]]})); put(at + "/needs", "{}"); os.makedirs(at + "/results"); os.replace(at + "/r.json", at + "/results/r.json")
             heard = io.StringIO()
-            with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: []), contextlib.redirect_stdout(heard), self.assertRaises(SystemExit) as end:
+            # A pin at a run that didn't note how it ran its steps, as the first one's. A later pin has no `seed_step`, and says nothing of that.
+            with unittest.mock.patch.object(ci_proofs.pin, "pin", lambda: named), unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: []), contextlib.redirect_stdout(heard), self.assertRaises(SystemExit) as end:
                 ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
             self.assertEqual(end.exception.code, 0)
             self.assertIn("its steps saw the runner's whole environment", heard.getvalue())
@@ -723,6 +765,16 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                                     ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares calls_are_outside"),
                                     ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
             with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
+        # A name that no source has, as in the two rows that run 51665253872 didn't count. One that the row declares itself passes.
+        word = "pop_word = 0xF8408490"
+        def rows_with(new):
+            load = ci_proofs.load
+            def with_row(out="/none"):
+                its = load(out); its.WRONG_WORDS = [*its.WRONG_WORDS, ("a row of the test", word, new, "Words")]; return its
+            with unittest.mock.patch.object(ci_proofs, "load", with_row): return [f for f in told() if "a row of the test" in f or "brings in" in f]
+        self.assertEqual([f.split(": no source has the name ")[1] for f in rows_with(word + " given is_far_word")], ["is_far_word, which the row brings in"])
+        self.assertEqual(rows_with(word + " given is_far_word\n  is_far_word : ℕ"), [])
+        self.assertEqual(rows_with(word + " (λ is_far_word. is_far_word) -- and is_near_nothing"), [])
         load = ci_proofs.load
         def with_another(out="/none"): its = load(out); its.WRONG_ANOTHER = [("one", 2)]; return its
         with unittest.mock.patch.object(ci_proofs, "load", with_another): self.assertIn("doesn't know the shape of WRONG_ANOTHER", told()[0])
@@ -776,14 +828,43 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             return heard.getvalue()
         self.assertEqual(ended([], {}), "the pin's run is green\n")
         self.assertIn("but for arm64-wrong-3, o3-wrong-10", ended([("arm64-wrong (3)", "failure"), ("o3-wrong (10)", "cancelled")], {"arm64-wrong-3": "a", "o3-wrong-10": "b"}))
+        self.assertIn("but for quick-recheck, recheck", ended([("quick-recheck", "failure"), ("recheck", "failure")], {"quick-recheck": "a", "recheck": "b"}))
+        for job in ("quick-recheck", "recheck", "o3-recheck"): self.assertFalse(ci_proofs.may_keep(job))  # which is why they may be red
         for red, said, more, why in (([("arm64-wrong (3)", "failure")], {}, {}, "red in arm64-wrong-3, and pin.json names none"),
                                      ([], {"arm64-wrong-3": "a"}, {}, "red in no job, and pin.json names arm64-wrong-3"),
-                                     ([("arm64-theorems (1)", "failure")], {"arm64-theorems-1": "a"}, {}, "only jobs with wrong variants"),
-                                     ([("hardware", "cancelled")], {"hardware": "a"}, {}, "only jobs with wrong variants"),
+                                     ([("arm64-theorems (1)", "failure")], {"arm64-theorems-1": "a"}, {}, "only jobs with wrong variants and second checks"),
+                                     ([("hardware", "cancelled")], {"hardware": "a"}, {}, "only jobs with wrong variants and second checks"),
                                      ([("hardware", "cancelled")], {}, {}, "red in hardware, and"),
                                      ([("arm64-wrong (3)", "failure")], {"arm64-wrong-3": " "}, {}, "each with a reason"),
                                      ([], {}, {"status": "in_progress"}, "hasn't ended"), ([], {}, {"commit": "d"}, "is of commit d")):
             with self.subTest(why), self.assertRaisesRegex(SystemExit, why): ended(red, said, **more)
+
+    def test_a_job_with_wrong_variants_goes_on_after_a_bad_row(self):
+        class Surprise(Exception): pass
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/tree"); put(at + "/source", "right"); os.symlink(at + "/source", at + "/tree/file")
+            rows = [("first", "bad"), ("second", "good"), ("third", "bad"), ("fourth", "good")]
+            def wrong_theorems(tree, proof):  # as prove.py's: it stops at its first bad row, and leaves the tree changed
+                for name, kind in prove.WRONG_THEOREMS:
+                    self.assertTrue(os.path.islink(tree + "/file"), f"{name} sees the change of the row before")
+                    os.remove(tree + "/file"); put(tree + "/file", "wrong"); put(tree + "/more", name)
+                    if kind == "bad": raise Surprise(f"{name}: refused, but that shows nothing: x")
+                    print(f"refused in here: {name}"); os.remove(tree + "/file"); os.remove(tree + "/more"); os.symlink(at + "/source", tree + "/file")
+            def wrong_programs(tree, proof):  # its second list is built together
+                for name, *_ in prove.WRONG_PROGRAMS: print(f"refused in there: {name}")
+                raise Surprise("an error in the wrong code of codegen shows nothing: y")
+            prove = types.SimpleNamespace(OUT=at, Surprise=Surprise, Proof=lambda *_: None, WRONG_WORDS=[], WRONG_THEOREMS=list(rows), wrong_theorems=wrong_theorems,
+                                          wrong_programs=wrong_programs, WRONG_PROGRAMS=[("a program",)], WRONG_CODE=[("one code",), ("another",)])
+            steps, heard = [], io.StringIO()
+            with unittest.mock.patch.multiple(ci_proofs, of_order=lambda _: set(), measured=lambda *_: None,
+                                              group=lambda *_: [*(("theorem", n) for n, _ in rows), ("several", "wrong_programs")]), \
+                    contextlib.redirect_stdout(heard), self.assertRaises(Surprise) as end:
+                ci_proofs.wrong(prove, at + "/tree", "arm64-wrong-1", types.SimpleNamespace(step=lambda name, *_: steps.append(name)))
+            self.assertEqual(str(end.exception).split("in the log: ")[1], "first; third; wrong_programs: all of one code, another")
+            self.assertEqual(steps, ["arm64 wrong one refused: second", "arm64 wrong one refused: fourth", "arm64 wrong one refused: a program, a program"])
+            self.assertEqual(os.readlink(at + "/tree/file"), at + "/source"); self.assertFalse(os.path.exists(at + "/tree/more"))
+            self.assertEqual(text_of(at + "/source"), "right")
+            for name in ("first", "third"): self.assertIn(f"FAILED: {name}: refused", heard.getvalue())
 
     def test_no_step_of_a_job_that_failed(self):
         with tempfile.TemporaryDirectory() as at:
@@ -946,6 +1027,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         self.assertIn("the parts prove", found(rows=[(*r[:4], "open", r[5]) if r[1] == "theorem_test" else r for r in rows]))
         self.assertIn("the parts prove", found(rows=[(*r[:4], "part:x86", r[5]) if r[1] == "theorem_test" else r for r in rows]))
 
+    @needs_gnu_find
     def test_lemmas_test_passes_over_no_crate(self):
         """lemmas_test.sh finds crates by the names in their build files, and says nothing of one that has none."""
         import lemmas
@@ -959,6 +1041,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 code, text = lemmas.check(True)
                 self.assertEqual(code, 1); self.assertIn(said, text)
 
+    @needs_gnu_find
     def test_a_spec_that_names_a_lemma_module(self):
         """lemmas_test accepts both trees as they are. With one import from lemmas/ more in a spec of ours, it refuses the one for ARM64 and names the module."""
         import lemmas
@@ -984,6 +1067,33 @@ echo "$step $2" >> "$(dirname "$0")/ran"
         self.assertEqual(trusted.check("logic/generated", words | {"with_proofs": rest})[0], [first + " imports Proofs/"])
         self.assertEqual(trusted.check("logic/generated", words | {"with_proofs": [first, *rest, "logic/specs/src/Lib.antt"]})[0], ["logic/specs/src/Lib.antt no longer imports Proofs/"])
         self.assertIn("logic/triples is below a trusted library", trusted.check("logic/generated", words | {"folders": [f for f in words["folders"] if f != "logic/triples"]})[0])
+
+    def test_antts_numbers_for_memory(self):
+        """Both systems' numbers are read, and this system's compiler refuses a wrong one."""
+        import own_checks
+        text = text_of(f"{ci_proofs.REPO}/{own_checks.RAW}")
+        self.assertEqual(own_checks.numbers_of(text, "darwin"), {"MAP": 0x1042, "LARGE": None, "GIVE_BACK": 5})
+        self.assertEqual(own_checks.numbers_of(text, "linux"), {"MAP": 0x4022, "LARGE": 14, "GIVE_BACK": 4})
+        for name, old, new in (("nothing", "", ""), ("MAP", "0x1042", "0x4022"), ("MAP", "0x1042", "0x1041"), ("GIVE_BACK", "= 5;", "= 4;")) if sys.platform == "darwin" else (("nothing", "", ""), ("MAP", "0x4022", "0x1042"), ("GIVE_BACK", "= 4;", "= 5;")):
+            with self.subTest(name + new), tempfile.TemporaryDirectory() as at:
+                result = ci_proofs.Result("hardware", at)
+                with contextlib.redirect_stdout(io.StringIO()) as said: own_checks.run_numbers(result, text.replace(old, new) if old else text)
+                self.assertEqual(result.has["steps"], {own_checks.NUMBERS: "refused" if old else "accepted"}, said.getvalue())
+        with self.assertRaises(ValueError): own_checks.as_c(text.replace("LARGE: Option<i32> = None", "LARGE: Option<i32> = Some(1)"), "darwin")
+        with self.assertRaises(ValueError): own_checks.numbers_of(text.replace("pub const LARGE", "pub const HUGE"), "darwin")
+
+    def test_the_tables_mounts_are_in_git_or_made_by_the_job(self):
+        import own_checks
+        prove = ci_proofs.load()
+        with tempfile.TemporaryDirectory() as at:
+            at = os.path.realpath(at)
+            os.mkdir(at + "/git")
+            its = subprocess.run(["git", "-C", ci_proofs.REPO, "archive", "HEAD", "rattle/logic", "rattle/antt", "antt", "rattle/third_party", "x86-model"], capture_output=True, check=True).stdout
+            subprocess.run(["tar", "-x", "-C", at + "/git"], input=its, check=True)
+            old, prove.REPO = prove.REPO, at + "/git"
+            try: root = own_checks.lay_out_mac_tables(prove, at + "/made")
+            finally: prove.REPO = old
+            for folder in own_checks.MAC_TABLES: self.assertEqual(own_checks.missing_mounts(root, folder), [], folder)
 
     def test_the_originals_own_checks(self):
         import own_checks
@@ -1037,8 +1147,55 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
             said = subprocess.run(words, env=env, check=True, capture_output=True, text=True).stdout.strip()
             self.assertEqual(said, "", f"{of or 'the baseline'}'s statements.tsv lacks these")
 
+    def test_every_crate_that_ships_with_a_theorem_is_in_a_part(self):
+        """By the steps that the jobs of our rounds have, and not by the list that the part shared is made from."""
+        ships = ci_proofs.shipped()
+        theirs = [c for c in ships if c not in ci_proofs.without_theorem(ships)]
+        steps = [s.split() for its in ci_proofs.expected(["arm64", "o3", "quick", "shared", "library"]).values() for s in its]
+        proved = {s[1] for s in steps if s[-1] == "theorem"}
+        nowhere = [c for c in theirs if c not in proved and c not in ci_proofs.said_unchecked()]
+        self.assertEqual(nowhere, [])
+        self.assertLessEqual({c for c in ships if ci_proofs.is_library(ships, c)}, set(ci_proofs.library_crates()))
+        of_shared = {s[1] for job, its in ci_proofs.expected(["shared"]).items() if job != "x86-ground" for s in (it.split() for it in its)}
+        self.assertFalse(of_shared & set(ci_proofs.said_unchecked()))
+        self.assertLessEqual(of_shared, set(ships))
+
+    def test_the_library_for_macos(self):
+        """With a stand-in for mac-library.sh: a crate counts only with the mark of its proof."""
+        with tempfile.TemporaryDirectory() as at:
+            crates = ci_proofs.library_crates()
+            self.assertLessEqual({"access", "alloc", "core", "global", "heap", "os", "std"}, set(crates))
+            def ran(out, done, code):
+                os.makedirs(out)
+                words = ["sh", "-c", "".join(f"mkdir -p {out}/library/cache/crates/{c}-1; : > {out}/library/cache/crates/{c}-1/{c}.done; " for c in done) + f"exit {code}"]
+                result = ci_proofs.Result("library", out)
+                ci_proofs.run_library(result, out, words)
+                return result.has["steps"]
+            self.assertEqual(ran(at + "/all", crates, 0), {s: "accepted" for s in ci_proofs.steps_of("library")})
+            self.assertEqual([s for s, r in ran(at + "/one", crates[1:], 1).items() if r != "accepted"], [ci_proofs.PROGRAM, f"library {crates[0]} theorem"])
+            with self.assertRaises(SystemExit): ci_proofs.run_library(ci_proofs.Result("library", at + "/all"), at + "/all", ["true"])
+        self.assertIn("std's own macOS layer isn't read", ci_proofs.told_library(["library"])[0])
+        self.assertIn("weren't checked here", ci_proofs.told_library(["arm64"])[0])
+
+    def test_which_rows_to_try(self):
+        import rows_to_try as its
+        source = 'A = "a.antt"\nWRONG = [\n    ("one", A, "x", "y", None),\n    ("two", "b", "x", "y", "c d"),\n]\n'
+        rows, others = its.rows_of(source)
+        self.assertEqual(sorted(rows), ["one", "two"])
+        self.assertNotEqual(rows["one"], its.rows_of(source.replace("a.antt", "z.antt"))[0]["one"])  # a name that the row uses
+        self.assertEqual(rows["two"], its.rows_of(source.replace('"x", "y", None', '"x", "z", None'))[0]["two"])
+        lemma = "  pub f : A\n  f = g\n      h\n\n  pub i : B\n  i = f\n"
+        self.assertEqual(its.lemma_at(lemma, "f"), "  pub f : A\n  f = g\n      h")
+        self.assertNotEqual(its.lemma_at(lemma, "f"), its.lemma_at(lemma.replace("      h", "      j"), "f"))
+        self.assertEqual(its.lemma_at(lemma, "f"), its.lemma_at(lemma.replace("i = f", "i = g"), "f"))
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/all/result-x"); os.makedirs(at + "/logs"); put(at + "/all/result-x/x.json", '{"commit": "c"}')
+            put(at + "/logs/o3-wrong-1.log", "refused by a contracts, at p/Q.antt:3: one\naccepted, as the control has to be: two\nFAILED: x\n")
+            put(at + "/logs/quick-wrong-1.log", "refused in Q, at p/Q.antt:4: three\naccepted: four\n")
+            self.assertEqual(its.said_last(at), ("c", {("o3", "one"): ("p/Q.antt", 3), ("o3", "two"): None, ("quick", "three"): ("p/Q.antt", 4), ("quick", "four"): None}))
+
     def test_ci_proofs(self):
-        for bad in ("", "arm", "recheck", "all x86"):
+        for bad in ("", "arm", "recheck", "all arm64"):
             with self.assertRaises(SystemExit): ci_proofs.asked(bad)
         self.assertEqual(ci_proofs.asked("all"), list(ci_proofs.PARTS))
         self.assertEqual(ci_proofs.asked("all x86-all"), [*ci_proofs.PARTS, "x86-all"])
@@ -1053,7 +1210,18 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
         self.assertEqual(len(names), len(set(names)))
         said = " ".join(ci_proofs.not_here(["x86-all"]))
         self.assertNotIn("has no theorem", said)
-        for words in ("std has unproved modules", "theorem_tests in folders of tests"): self.assertIn(words, said)
+        for words in ("std has unproved modules", "the compiler's own tests weren't checked here"): self.assertIn(words, said)
+
+
+class TheoremsAndFollows(unittest.TestCase):
+    def test_only_the_named_uses_pass(self):
+        says = ci_proofs.load().names_follows
+        its = "from Rattle.assembler.specs.Follows use "
+        self.assertFalse(says(its + "Allows, Chip\n"))
+        self.assertFalse(says(its + "Chip\n"))
+        for line in (its + "Follows", "use Follows", its + "Allows", its + "Allows, Chip, Follows", its + "Chip, Allows", its + "Allows, Chip, HasCode",
+                     "from Rattle.arm64_theory.specs.Lemmas.Follows use Allows, Chip", "  (follows : Follows chip)"):
+            self.assertTrue(says(line + "\n"), line)
 
 
 class Build(unittest.TestCase):
@@ -1070,6 +1238,39 @@ class Build(unittest.TestCase):
                 given = given or "=" in word
                 self.assertFalse(given and word.startswith("-"), " ".join(words))
 
+# The tests that take minutes are started first, so that none of them is left to run alone at the end.
+SLOW = ("test_o3_runs_what_its_script_runs", "test_the_jobs_run_what_check_sh_runs", "test_quick_runs_what_its_script_runs")
+
+
+def every_test(tests):
+    for it in tests: yield from every_test(it) if isinstance(it, unittest.TestSuite) else [it]
+
+
+def side_by_side(at_once):
+    """Each test in a process of its own, `at_once` at a time. What one says comes out in one piece, when it has ended."""
+    names = [it.id().removeprefix("__main__.") for it in every_test(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))]
+    names.sort(key=lambda name: name.split(".")[-1] not in SLOW)
+    def one(name):
+        start = time.monotonic()
+        r = subprocess.run([sys.executable, "-B", os.path.realpath(__file__), name], capture_output=True, text=True)
+        return name, r, time.monotonic() - start
+    start, failed, skipped = time.monotonic(), [], 0
+    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+        for done in concurrent.futures.as_completed([pool.submit(one, name) for name in names]):
+            name, r, took = done.result()
+            # A test that did not run at all, or a process that died without a word, must not count as one that passed.
+            ran = re.search(r"^Ran 1 test in ", r.stderr, re.M)
+            how = "ok" if r.returncode == 0 and ran else "FAILED"
+            if how == "FAILED": failed.append(name)
+            elif more := re.search(r"^OK \(skipped=(\d+)\)", r.stderr, re.M): skipped += int(more[1]); how = "skipped"
+            print(f"{how} {name} ({took:.0f} s)\n{r.stdout}" + (r.stderr if how == "FAILED" else ""), end="", flush=True)
+    print(f"Ran {len(names)} tests in {time.monotonic() - start:.0f} s, {at_once} at a time; {skipped} skipped")
+    if failed: sys.exit("".join(f"FAILED: {name}\n" for name in sorted(failed)) + f"{len(failed)} of {len(names)} tests failed")
+    print("OK")
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["play"]: play(*sys.argv[2:])
-    else: unittest.main()
+    elif sys.argv[1:]: unittest.main()
+    # A Mac that is used for other things too gets two processes, and a runner all its processors.
+    else: side_by_side(int(os.environ.get("TEST_JOBS") or (2 if sys.platform == "darwin" else os.cpu_count())))

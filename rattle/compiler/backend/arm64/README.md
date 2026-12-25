@@ -9,8 +9,7 @@ options (`--quick-arm64`, `--m6-...` or `--compact`) have it, and it goes away w
   ([`runtime_words/`](runtime_words)),
 - what the adapters for calls to and from C do, and the runtime's C code: `shim.c` and `threads.c`,
 - Apple's linker and the stubs that it adds,
-- `codegen`'s two functions that add the runtime to a Mac program, `with_macos_runtime` and `with_hosted_macos_runtime`. The rest of
-  `codegen` is proved.
+- `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C. The rest of `codegen` is proved.
 
 The original proves its baseline generator over a [small machine](../x86/assembler/specs/Machine.antt), for any
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
@@ -23,9 +22,9 @@ functions of `runtime` and of the tables also write what their specifications as
 `codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
 its MIR says, in an image of less than 2 GiB. That is the file of the linker for Linux, and it says nothing about the process.
 
-**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that O3 or `--compact` write
-what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 without `--proved-quick`, and `--compact`, use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
-no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
+**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that `--compact`, or O3 without
+`--proved-quick`, writes what its MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). Those two use the
+older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
 
 ## Where it is from
 
@@ -89,14 +88,15 @@ It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` say
   model has no instruction for the word,
 - 3 more refusals say only that a premise is used, not that anything is wrong: that the image is at most 2 GiB, that the program is closed, and
   that a register holds a word,
-- changes to the order of memory accesses alone are **accepted**, since these theorems say nothing of order,
+- a plain load or store in the place of an atomic one, and a missing or misplaced barrier after a `CASAL`, are refused, since the processor's model
+  asks for the right word there. What the order means to other threads is `order/`'s part,
 - a stub for an ARM64 reference is refused, and so is a reference whose field may get one,
 - the variants that came after that run are in `variants.py` and [`darwin/tests/wrong.py`](darwin/tests/wrong.py), and have no count here before
   they have run and their texts are read: among them those about a branch that is too far,
 - a thread local whose description has the wrong first value is refused by `typing`, after `theorem` has accepted it,
 - a word of no form, and routines that aren't made of words, are refused in the function that makes them,
 - code of one byte is refused where the assembler makes it (see [whole words](#what-the-older-linker-files-promised)),
-- each of 161 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
+- each of 183 wrong variants of `order/` is refused, and its litmus tests see no surprise on this Mac,
 - the model agrees with this Mac on 13,500 random instructions, 9,000 of them for the optimizer's code,
 - this Mac disagrees with each of 27 wrong models. 21 of them are errors in forms that no proof here uses yet.
 
@@ -109,8 +109,8 @@ routines and threads on macOS, aren't among the 40.
 
 Quick has a check of its own, which `check.sh` doesn't run: `quick/prove.py OUT`, with the same settings. It takes about two hours on an
 Apple M1, for the contracts of 96 crates, and theorem and typing of 41. With `--wrong` it also tries wrong variants. In the
-[run on GitHub](../../../docs/STATUS.md) 35 were refused, but 13 of those refusals show nothing. The 13 have been rewritten since, and the whole
-list hasn't been run together after that.
+[run on GitHub](../../../docs/STATUS.md) 35 were refused, but 13 of those refusals show nothing. The 13 have been rewritten since, and a later
+run refused all 42 on the list at that time, and all count. The list has 43 now, and [GitHub refused them all](https://github.com/punnerud/rattle-mpe/actions/runs/51739668030) in one run.
 
 ### What is left out
 
@@ -269,23 +269,18 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - `add_checked_implements`: a program meets every premise of `arm64_implements`, so that theorem isn't empty. It
   is a file that `macho_image` writes, in a process, and has no foreign function.
 
-### Definitions to read under `lemmas/`
+### Definitions to read under `lemmas/`: none
 
-In the original, whoever reads what a crate of the compiler promises can skip its `lemmas/`. A test, `compiler/lemmas_test.sh`, checks that no spec
-or contract uses a definition from there. It passes in the original (`3237c1496`) and **fails here**, for ARM64 and for x86-64. No proof is wrong because of
-that. But these definitions are part of what our theorems and contracts say, so read them along with the specs, and the definitions that they use:
+As in the original, whoever reads what a crate of the compiler promises can skip its `lemmas/`. The original's test, `compiler/lemmas_test.sh`, checks that
+no spec or contract uses a definition from there. It passes here for ARM64 and x86-64, also with all our crates. Before this version it failed here.
 
-| What uses them | Definitions under `lemmas/` |
-| --- | --- |
-| Whole programs: `theorems/specs/Runs`, `loading/specs/Started` and `Image` | `arm64_loading`: `mapped`, `space_in`, `is_space` in `Mapping`. `arm64_theorems`: `arm64_host` in `Linking`, of which only `linking` is used. `x64_linking`: `setting_at` in `Tables`. `runtime_theory`: `Entry`, `filled_in` in `Start`, and in `Memory/` `is_fixed` (`Items`), `IsIn` (`Lists`), `entries_of` (`Pointers`), `ram_of` (`Loaded`), `HoldsAll` (`Mapped`) |
-| O3: `performs/specs/Branches`, `Checked` of `o3_emit`, `Relocated` of `o3_bytes`, and contracts of `performs` and `o3_emit` | `arm64_performs`: `AreRead`, `Flows`, `consults` in `Stepping`, `AllIn`, `Eithers`, `IsAfter`, `IsButs`, `IsIn`, `IsOperationAfter`, `IsSetIf`, `Passing`, `has` in `Passes`, `Placed` in `Storing` |
-| Quick: `Internal/Writing/Formed`, `Target` of its machine, and a contract in `encode/vectors.rt` | `flat_emission`: `IsForm` in `Encoding/Covered`, `to_all` in `Encoding/Spread`. `o3_bytes`: `hushed`, `unflagged` in `Single` |
-| The assembler, for ARM64 and x86-64: `Targets` of `assembler` and of the baseline | `assembler`: `weaken` and its operator `▸` in `Appends` |
-| O3 and Quick for x86-64: `Processor` of `o3_bytes`, `Target` of Quick's machine | `x86_processor`: `permission_allows` in `Attempt`, and `Execute`, which only `Processor` uses |
+77 definitions were moved to `specs/` for this, word for word. The statement about whole programs, `HasCodeOf` in
+[`Runs.antt`](theorems/specs/Runs.antt), also named proofs, and had to be written anew. How the tables may grow depends on the recipe of every
+item, also of one that has none in the file. So the new statement fixes all of them: they are the compiler's own recipes. It then holds for any proofs
+of the three facts that it needs (`IsSound`), where the old one held for the proofs that it named.
 
-A script that looks for whole paths to `lemmas/` found these, so there may be more. The test itself prints fewer: it skips nine of our
-crates, whose `BUILD.bazel` has no name (`arm64_darwin`, `arm64_decoding`, `arm64_loading`, `arm64_performs`, `arm64_processor`,
-`arm64_runtime_words`, `arm64_theorems`, `arm64_theory` and `arm64_witness`). Both are to be fixed before the next release.
+`says_no_less` in [`Loading.antt`](theorems/lemmas/Loading.antt) shows one direction: whatever has the new statement has the old one. The other direction isn't
+shown, so we don't say that the two are equal.
 
 ## What is assumed
 
@@ -407,7 +402,7 @@ compiler's:
   proved for one thread at a time, whatever others do by the same rules. Joining the two needs a machine of several
   threads. [`Safe.antt`](theorems/lemmas/Safe.antt) uses the one in `refinement/threads`, with premises that no program is shown to meet
   [so far](order/README.md#threads-that-take-turns), and [`Sourced.antt`](darwin/lemmas/Sourced.antt) does so for threads that are started
-  as the run goes, on macOS, also with no program that meets every premise. Neither is joined with the tables' proof. Our compiler relies on the acquire that found the
+  as the run goes, on macOS, also with no program that meets every premise, and not yet as far as a compiled program's threads go. Neither is joined with the tables' proof. Our compiler relies on the acquire that found the
   table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
   have to stay.
 - **Open point "loads after an access that orders" (M7.4).** The proof in `order/` takes as given that compiled code loads
@@ -422,9 +417,9 @@ compiler's:
   doesn't read their proofs. For those in `library/`, `check.sh` then runs `targets.py`, which proves them. The others' theorems
   are the ones that the x86 build runs, on the same files. Those of `core`, `alloc` and `std` leave out the modules that their
   `BUILD.bazel` lists as `unproved`.
-- **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps. The next section
-  lists the differences. `targets.tsv` lists every crate whose theorem depends on the target, and for which targets
-  `check.sh` proves it. The library is proved for both.
+- **The compiler's sources as for `aarch64-macos`.** `prove.py` takes `--target x86_64-linux` in all steps.
+  [The next section](#what-the-shipped-compiler-has-and-this-proof-doesnt) says what that leaves out. `targets.tsv` lists every
+  crate whose theorem depends on the target, and for which targets `check.sh` proves it.
 - Anything about the whole process, and so about `main`'s contract. The result is about each function.
 - The original's proofs about a process of x86's Linux. `prove.py` leaves out the modules of `runtime/theory` and
   `codegen/common/linking` that name x86's crates, and those that need them: [30 of 72 and 2 of 29](#what-is-left-out). A
@@ -444,7 +439,7 @@ compiler's:
   a build of the folded crates is a build of the crates as they were. Its `lemmas/Crates` and `lemmas/Theorem` say so of a process of x86's
   Linux, through `linux`, `beside` and `recurred`. For ARM64 it needs a theorem about the whole process of any program, from its start to its
   exit. `darwin/` has one for its own small programs only.
-- **`with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`.** They add the runtime to a Mac program and have no contract.
+- **`with_hosted_macos_runtime` in `codegen`.** It adds the runtime to a Mac program that calls C and has no contract.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
   those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs
   ship with that one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
@@ -457,30 +452,35 @@ compiler's:
 - **Branches between our code and other code in a Mac executable.** The linker's limits on size count only our own
   objects. The executable also has the runtime's C code and any native objects. The Mach-O linker checks how far
   each branch to them, or across them, has to reach, but nothing is proved about that.
-- The optimizing generator, and macOS's calls.
+- macOS's calls.
 
 ## What the shipped compiler has and this proof doesn't
 
-The compiler for Macs is built for `aarch64-macos` and with the encoder in `assembler/` and `encode/`. In the crates that
-`prove.py` reads, these lines differ from what it proves.
+The theorems about the compiler are about its sources as for `x86_64-linux`: that is the target that `prove.py` gives in all
+steps. The compiler for Macs is built for `aarch64-macos`, with the files of `over/` on its sources, as `prove.py` has them
+([`M7-proved/enable.py`](../../../tools/arm64-port/M7-proved/enable.py)). So what differs is what a `cfg` chooses. A `cfg` for
+macOS takes its code out of a proof for `x86_64-linux` altogether. No `cfg` in the compiler or the library chooses by the
+processor.
 
-By `cfg`:
+**These sources ship, and no proof for any target reads them:**
 
-| File | On macOS |
-| --- | --- |
-| `library/std/src/sys.rs` | libSystem (`darwin`, `macos`) in place of Linux's system calls, unless std has the feature `linux-calls` |
-| `library/std/src/os.rs` | also `os::darwin`, on the same condition |
-| `library/heap/src/host.rs` | large blocks aren't mapped 4 KiB longer than whole units |
-| `library/std/src/env/consts.rs` | other values of `ARCH`, `OS`, `DLL_EXTENSION` and `DLL_SUFFIX` |
-| `compiler/backend/macho/image/src/sign/digest.rs` | Apple's `CC_SHA256` in place of our SHA-256 |
+- `library/std/src/sys/macos.rt` and `sys/macos/`, `sys/darwin.rt`, `sys/interpreted.rt`, `os/darwin.rt` and `os/darwin/`, about
+  3,260 lines: std's system calls through libSystem, which `sys.rs` and `os.rs` choose on macOS unless std has the feature
+  `linux-calls`. The functions of libSystem have no contracts.
+- `compiler/cli/src/imports/host.rt`, which `imports.rs` chooses on macOS. `cli` has no theorem on ARM64 at all.
 
-The functions of libSystem have no contracts, so nothing that calls them can be proved yet.
+**The compiler's own binary links that layer of std**, and so does a program that is built without `--prove`. The theorems about
+the compiler assume the contracts of std as for Linux. A build with `--prove` has std with `linux-calls` instead, and its system
+calls go through `runtime/darwin/shim.c`, which is C and isn't proved.
 
-By `Instruction::WRITES_A64`, a constant of the encoder that is true only in `assembler/`:
+For `aarch64-macos` only the library is proved, and no crate of the compiler. The last run that we know of for `std` and what it
+uses (`core`, `access`, `alloc`, `global`, `heap` and `os`) is the step that compares direct and proved programs in
+[run 51514347451](https://github.com/punnerud/rattle-mpe/actions/runs/51514347451), of commit 10ccd2378. It reads what a `cfg`
+chooses for macOS in `heap/src/host.rs` (large blocks aren't mapped 4 KiB longer than whole units) and in `std/src/env/consts.rs`.
+`arena` and `bump` aren't among them: see [ci-proofs](../../../tools/ci-proofs/README.md#the-librarys-proofs-for-macos).
 
-| File | With it |
-| --- | --- |
-| `codegen/baseline/src/statics/main_thunk.rt` | the start keeps the return address in a frame |
-| `codegen/baseline/src/memory/routines.rt` | copying and comparing leave out x86's string instructions and alignment |
-| `abi/tables/src/line.rt` | the tables' routines save and restore the return address |
-| `runtime/src/lib.rt` | the macOS start and thread routines in place of Linux's |
+One more file differs by `cfg`, `macho/image/src/sign/digest.rs`. The compiler that we ship has our own SHA-256 there, which is the
+one that the proof reads. Only a build with an experimental option uses Apple's `CC_SHA256`. Such a build also has the older
+encoder, `assembler/`, which no proof covers, and with its `Instruction::WRITES_A64` other code in
+`codegen/baseline/src/statics/main_thunk.rt`, `codegen/baseline/src/memory/routines.rt`, `abi/tables/src/line.rt` and
+`runtime/src/lib.rt`.

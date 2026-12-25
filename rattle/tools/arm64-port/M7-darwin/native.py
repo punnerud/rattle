@@ -56,6 +56,10 @@ def proved_words():
                 r"^pub fn (\w+)\(([^)]*)\) -> Word\n(?:    requires .*\n)*    ensures \{ result ≡ (.*) \}\n\{", source, re.M):
             ensured[name] = re.findall(r"(\w+): (\w+)", given), value
 
+    # A word without arguments is a constant. That RET_X16's is `ret x16` is `is_return_x16` in arm64/runtime_words.
+    constants = {name: str(int(bits, 16)) for name, bits in re.findall(
+        r"^pub const (\w+): Word = Word \{ bits: (0x[0-9A-F_]+) \};", (runtime / "words/src/others.rt").read_text(), re.M)}
+
     def term(name, given):
         parameters, value = ensured[name]
         numbers = [eval(it, {"__builtins__": {}}, values) for it in given.split(",")]
@@ -75,6 +79,8 @@ def proved_words():
             put = re.fullmatch(r"w\.put\(runtime_words::(\w+)\((.*)\)\);", line)
             if put:
                 found.append(term(*put.groups()))
+            elif constant := re.fullmatch(r"w\.put\(runtime_words::(\w+)\);", line):
+                found.append(constants[constant[1]])
             elif line == "put_return(w);":
                 found += words("put_return")
             elif line and not line.startswith("//"):
@@ -151,7 +157,7 @@ for name, n, mask in re.findall(r'\("([\w]+)", (\d+), (\d+)\)', calls):
     reference += frame(False) + ["mov x19,x4", "mov x3,x1", "mov x0,x7", "mov x1,x6", "mov x4,x8", "mov x5,x9"]
     reference += [f"mov w{i},w{i}" for i in narrow]
     reference += [f"movz x6,#{n}", ".long 0x94000000", "mov x4,x19"] + frame(True)
-    reference += ["ldr x16,[x4],#8", "br x16"]
+    reference += ["ldr x16,[x4],#8", "ret x16"]
     actual.extend(code[start:start + 4 * len(words)])
     specs[name] = int(n), int(mask)
     wrappers.append((name, words, branch))
