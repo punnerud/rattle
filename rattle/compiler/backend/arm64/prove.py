@@ -1119,6 +1119,8 @@ WRONG_STEPS = [
      "w.put(runtime_words::mov_reg(25, 26));"),
     (STEPS_BEGIN, "macos_arm64-begin-reads_setting", "w.put(runtime_words::sub_imm(9, 9, 48));",
      "w.put(runtime_words::sub_imm(9, 9, 47));"),
+    (STEPS_BEGIN, "macos_arm64-begin-keeps_a_page", "w.put(runtime_words::add_imm(SP, SP, 128));",
+     "w.put(runtime_words::add_imm(SP, SP, 112));"),
     (STEPS_BEGIN, "macos_arm64-begin-maps_stack", "w.put(runtime_words::add_reg(4, 28, 27));",
      "w.put(runtime_words::add_reg(4, 28, 28));"),
     (STEPS_BEGIN, "macos_arm64-begin-ends", "w.put(runtime_words::and_low_byte(0, 0));",
