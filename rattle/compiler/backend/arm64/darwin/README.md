@@ -533,9 +533,13 @@ named above.
 
 **Functions that are called by name** (`Behaves.antt`). No theorem assumes this yet. For each row of macOS's table
 (`logic/macos/calls`) that a program calls: a thread at libSystem's function, with room below SP, whose registers the
-row allows, asks for what the row says, and comes back with the result that the row says. Its `errno` after a success,
+row allows, asks for what the row says, and comes back with the result that the row says. It is assumed that libSystem
+doesn't look at the upper half of the register of an argument that is 32 bits wide: MIR says nothing of it, the routine
+passes it as it is, and Apple's arm64 convention leaves those bits unspecified. `logic/macos/calls/tests/rowtest.py`
+tries it on a Mac, which shows the answers and `errno`s of one system only. Its `errno` after a success,
 and the registers that macOS's convention lets a function change, may hold anything. A call that the row refuses isn't
-covered: nothing is assumed of it. `read` and `write` are not among
+covered: nothing is assumed of it. Nor of the vectored calls and the messages, whose list of
+buffers a row's kinds don't describe. `read` and `write` are not among
 them, since `IsDarwin` speaks of them, and neither is a `pread` of no bytes at offset 0, which it speaks of too and
 calls a "read". `lemmas/Behaving.antt` proves that one row at most allows a call of one
 function, and `lemmas/Behaved.antt` that one kernel is as `IsDarwin` says and as this says of all the rows, so that the
