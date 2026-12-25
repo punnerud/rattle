@@ -24,16 +24,20 @@ use Rattle.runtime.specs.Darwin as parts
 use Rattle.assembler.specs.Lemmas.Running
 use RattleDarwin.Mprotect
 from Arm64.State use Registers
-from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌/◌, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
-from Rattle.arm64_darwin.specs.Lemmas.Early use Early, Within, view
+from Rattle.arm64_darwin.specs.Lemmas.Early use Early, Within, cpu_in, view
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
 from Rattle.arm64_darwin.specs.Lemmas.Exiting use ends_with
 from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear
 from Rattle.arm64_darwin.specs.Lemmas.Kickoff use running, takes
 from Rattle.arm64_darwin.specs.Lemmas.Launching use keeps_measures
 from Rattle.arm64_darwin.specs.Lemmas.Measuring use measures_strings
+from Rattle.arm64_darwin.specs.Lemmas.Moving use moves_make_room
+from Rattle.arm64_darwin.specs.Lemmas.Sizing use
+    cap_words, choose_words, count_words, limit_words, picks_sizes
+from Rattle.arm64_runtime_words.specs.Lemmas.Others use is_number, is_part
 from Rattle.arm64_darwin.specs.Lemmas.Strings use has_list
 from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
 from Rattle.runtime_theory.specs.Lemmas.Copying use HasList, copy_bytes, list_bytes, text_bytes, variables_at
@@ -65,7 +69,7 @@ from RattleFunction.Processor use Cpu, Image, plain
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use is_some
-from RattleThreads.Kernel use Kernel, closes, ends_process
+from RattleThreads.Kernel use Kernel, Service, closes, ends_process, memory_size, reads_size
 from RattleThreads.Machine use Host, Process, code_bytes
 from RattleFunction.Proofs.Blocks use by_test
 from native.Bool use eqb, ltb
@@ -73,7 +77,7 @@ from native.List use drop, length, replicate, take
 from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
@@ -144,6 +148,10 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
   some_byte : (byte : Option ℕ) → is_some byte ≡ true → (n : ℕ) × (byte ≡ some n)
   some_byte (some n) _ = (n, refl)
   some_byte none never = absurd (false≢true never)
+
+  no_byte : (byte : Option ℕ) → ((n : ℕ) → byte ≡ some n → ⊥) → byte ≡ none
+  no_byte none _ = refl
+  no_byte (some n) never = absurd (never n refl)
 
   moved_words : {image : Image} {a b : ℕ} {words : List ℕ}
       → a ≡ b → HasWords image a words → HasWords image b words
@@ -335,6 +343,151 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
           omega only (places, texts_size process.arguments, texts_size process.environment,
             end_of_user)
 
+      stack_has_no_image : (address : ℕ) → in_range process.stack address ≡ true
+          → host.image.bytes address ≡ none
+      stack_has_no_image address on =
+          no_byte (host.image.bytes address)
+            (λ n is.
+              absurd (false≢true (sym (image_is_there address n is).2 ∙ on)))
+
+      default_is_small : begin.default_of stack < 2 ^ 64
+      default_is_small =
+          by_test (eqb stack 0 || ltb (2 ^ 40) stack)
+            (λ yes. grind_qf only (yes))
+            (λ no. grind_qf only (no))
+
+      -- What a call of `getrlimit` or of `sysconf` keeps.
+      sizes_came_back : (before after : Registers) (result : ℤ) (service : Service)
+          → (before.pc ≡ process.address_of limits_symbol)
+              ⊎ (before.pc ≡ process.address_of count_symbol)
+          → host.kernel.service_at before ≡ some service
+          → host.kernel.Resumes before result after
+          → Returns service before result after
+      sizes_came_back before after result service which served resumed =
+          let served' : kernel.service_at before ≡ some service =
+            sym (ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  k.service_at before) is_carried)
+            ∙ served in
+          let resumed' : kernel.Resumes before result after =
+            subst
+              (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                k.Resumes before result after)
+              is_carried resumed in
+          came before after result service which served' resumed'
+        where
+          came : (before after : Registers) (result : ℤ) (service : Service)
+              → (before.pc ≡ process.address_of limits_symbol)
+                  ⊎ (before.pc ≡ process.address_of count_symbol)
+              → kernel.service_at before ≡ some service
+              → kernel.Resumes before result after
+              → Returns service before result after
+          came before after result service (inl at) served resumed =
+              is_started.comes_back before after limits_symbol service result (inl refl) at served
+                resumed
+          came before after result service (inr at) served resumed =
+              is_started.comes_back before after count_symbol service result (inr refl) at served
+                resumed
+
+      -- From `picks_sizes`'s first word.
+      sizes : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers)
+          → Knows sizes_at process.registers.sp
+              [ (19, process.registers.x 1 - 8), (20, process.registers.x 2),
+                (21, list_bytes process.arguments process.environment),
+                (22, copy_bytes process.arguments process.environment) ]
+              process.bytes (cpu_in host next after.registers)
+          → Early host AtMain next after.registers
+      unfolding replicate
+      sizes next after knows =
+          let sp = process.registers.sp in
+          let d = begin.default_of stack in
+          let a0 = d % 2 ^ 16 in
+          let a1 = d / 2 ^ 16 % 2 ^ 16 in
+          let a2 = d / 2 ^ 32 % 2 ^ 16 in
+          let a3 = d / 2 ^ 48 in
+          let d_small : d < 2 ^ 64 = default_is_small in
+          let is_a3 : a3 < 65536 = omega only (d_small) in
+          let w0 = 0xD2800000 + 0 * 2 ^ 21 + a0 * 2 ^ 5 + 25 in
+          let w1 = 0xF2800000 + 1 * 2 ^ 21 + a1 * 2 ^ 5 + 25 in
+          let w2 = 0xF2800000 + 2 * 2 ^ 21 + a2 * 2 ^ 5 + 25 in
+          let w3 = 0xF2800000 + 3 * 2 ^ 21 + a3 * 2 ^ 5 + 25 in
+          let loaded_sizes = found.meets.rest.rest.rest.first.0 in
+          let W = (begin.picks_sizes (begin.default_of stack)).words in
+          let asks_first : HasWords host.image sizes_at
+                [ 0xD10203FF, 0xD2800060, 0x910003E1 ] =
+            moved_words (omega only)
+              (words_at [] [ 0xD10203FF, 0xD2800060, 0x910003E1 ] (drop 3 W)
+                linking.has_code loaded_sizes refl (all_fit _ refl)
+                (inl refl, inr (omega only), (inl refl, inr (omega only), tt))) in
+          let limit_code : HasWords host.image (sizes_at + 16) limit_words =
+            words_at (take 4 W) limit_words (drop 9 W)
+              linking.has_code loaded_sizes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inr (omega only), tt)) in
+          let count_code : HasWords host.image (sizes_at + 40) count_words =
+            words_at (take 10 W) count_words (drop 17 W)
+              linking.has_code loaded_sizes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), tt)) in
+          let choose_code : HasWords host.image (sizes_at + 68) choose_words =
+            words_at (take 17 W) choose_words (drop 20 W)
+              linking.has_code loaded_sizes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), tt)) in
+          let constant_code : HasWords host.image (sizes_at + 80) [ w0, w1, w2, w3 ] =
+            words_at (take 20 W) [ w0, w1, w2, w3 ] (drop 24 W)
+              linking.has_code loaded_sizes refl
+              (all_fit [ w0, w1, w2, w3 ] (grind_qf only (is_a3)))
+              (inl refl, inl (omega only), (inl refl, inl (omega only), tt)) in
+          let cap_code : HasWords host.image (sizes_at + 96) cap_words =
+            words_at (take 24 W) cap_words (drop 33 W)
+              linking.has_code loaded_sizes refl (all_fit _ refl)
+              (inl refl, inl (omega only), (inl refl, inl (omega only), tt)) in
+          let low : sizes_at + 4096 < 2 ^ 47 =
+            omega only (loaded_sizes.is_inside, linking.is_low) in
+          let moved : moves sizes_at sp (sp - 128) ≡ true =
+            (moves_make_room base sizes_at page_at setting_at stack_at sp
+              (omega only (places))).3 in
+          let square : sp % 16 ≡ 0 = loaded.has_stack.1 in
+          picks_sizes quiet moves abi host AtMain
+            {base = sizes_at} {sp0 = sp} {limits = process.address_of limits_symbol}
+            {counts = process.address_of count_symbol} {d = d} {a0 = a0} {a1 = a1} {a2 = a2}
+            {a3 = a3} {w0 = w0} {w1 = w1} {w2 = w2} {w3 = w3}
+            {x19 = process.registers.x 1 - 8} {x20 = process.registers.x 2}
+            {x21 = list_bytes process.arguments process.environment}
+            {x22 = copy_bytes process.arguments process.environment}
+            {ram = process.bytes}
+            {readable = host.is_loaded} {writable = host.is_loaded_writable}
+            {now = next} {registers = after.registers}
+            asks_first linking.limits limit_code linking.counts count_code choose_code
+            (omega only, omega only, omega only, is_a3) constant_code
+            (is_number 25 a0 0 (omega only), is_part 25 a1 1 (omega only),
+              is_part 25 a2 2 (omega only), is_part 25 a3 3 (omega only (is_a3)))
+            cap_code (omega only, d_small) image_is_loaded
+            (within_loaded next.mapped host.is_loaded_writable (λ _ may. may))
+            (loaded_sizes.is_aligned, low)
+            (square, omega only (places), grind_qf only (places, user_end))
+            (λ address inside.
+              let on : in_range process.stack address ≡ true =
+                grind_qf only (inside, places) in
+              (stack_holds address on,
+                ap (λ (f : ℕ → Bool). f address) counts_writable
+                ∙ ap (λ (b : Bool). writable_memory address || b) on
+                ∙ grind_qf only,
+                stack_has_no_image address on))
+            moved
+            (λ before there same_sp first.
+              ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  k.service_at before) is_carried
+              ∙ is_started.serves_limits before there (rw same_sp may_start.2)
+              ∙ ap (λ (at : ℕ). some (reads_size memory_size at)) first)
+            (λ before there same_sp.
+              ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
+                  k.service_at before) is_carried
+              ∙ is_started.serves_count before there (rw same_sp may_start.3))
+            (λ before after result service which served resumed.
+              let came = sizes_came_back before after result service which served resumed in
+              (came.to_caller, came.keeps_stack, came.keeps))
+            knows
+            λ last there later limit status pages same_mapped seen outside knows_now. ?setting
+
       after_takes : (next : Process (processor_of (starting_chip moves quiet) abi))
           (after : Cpu Registers)
           → view host next ≡ after.bytes
@@ -412,7 +565,15 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
                     has_ram = same_ram;
                   })
                   λ done there. arrives there)
-            λ last there later pages same_view. ?sizing
+            λ last there later pages same_view.
+              sizes later last
+                (record {
+                  at = there.at ∙ omega only (found.meets.rest.rest.first.1);
+                  has_sp = there.has_sp ∙ knows.has_sp;
+                  has = (there.has.1.1.1.0,
+                    (there.has.0, (there.has.1.1.0, (there.has.1.0, tt))));
+                  has_ram = same_view ∙ there.has_ram;
+                })
 
       -- The start gets to `main`, or ends the process.
       pub starts_main :
