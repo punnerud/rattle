@@ -70,6 +70,9 @@ ADAPTED = {
         "root_text": [('    sender.send_to(&[1], (group, port))?;\n', ""), ('    sender.send_to(&[2], (group, port))?;\n', ""),
                       ('    let mut received = [0; 1];\n    member.recv(&mut received)?;\n    println!("{received:?}");\n', "")],
         "expected_text": ("[2]\n", "")},
+    # std::os::linux's dup2 is macOS's.
+    **{f"tests/library/{name}": {"root_text": ("use std::os::linux;", "use std::os::macos as linux;")}
+       for name in ("formatting:failed_impl", "formatting:failed_print", "io:failed_writes")},
     # macOS knows 41 and 58.
     "tests/library/io:unknown_codes": {"root_text": ("[41, 58,", "[141, 158,"),
                                        "output_file": ROOT / "tests/library/io/unknown_codes.macos.stdout"},
@@ -104,6 +107,9 @@ LINUX_ONLY = {
     "tests/library/paths:flags": "Linux's open flags",
     "tests/library/net:options": "Linux's choice of interface for a multicast from 127.0.0.1",
     "tests/library/io:unknown_codes": "codes that Linux has no name for",
+    "tests/library/formatting:failed_impl": "std::os::linux's dup2",
+    "tests/library/formatting:failed_print": "std::os::linux's dup2",
+    "tests/library/io:failed_writes": "std::os::linux's dup2",
 } | {f"tests/programs/linux/{name}:{name}": "calls std::os::linux" for name in
      ("exists", "options", "others", "sockets", "tcp", "unclaimed")}
 # Seconds for `rattle interpret` to run a program. `sorts` takes 5 minutes on an M3 Pro, and twice that on a busy one.
