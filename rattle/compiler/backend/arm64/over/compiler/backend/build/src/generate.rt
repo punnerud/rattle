@@ -12,7 +12,7 @@ use crate::{Built, Config, Generator, Program};
 use base::ItemId;
 use codegen::{BuildError, ProvedBackend, Unit, executable_beside};
 use fallback::{Cause, Loss};
-use flat::Backend as Quick;
+use chosen::{By, Chosen};
 use lanes::context;
 use layout::Layouts;
 use mir::Function;
@@ -97,9 +97,8 @@ fn count_offered(generator: Generator, crates: &[Unit]) -> usize {
 
 #[derive(Drop)]
 pub(crate) struct Optimizing {
-    worker: Worker,
-    /// Gets what the worker refuses. On ARM64 that is much, since each instruction needs words with a proof.
-    quick: Quick,
+    /// O3, then Quick for what it refuses. On ARM64 that is much, since each instruction needs words with a proof.
+    chosen: Chosen,
     report: Report,
 }
 
@@ -133,30 +132,23 @@ impl ProvedBackend for Optimizing {
         layouts: &'a Layouts<'a>,
         signatures: &'a Signatures<'a>,
     ) -> Option<Compiled> {
-        match self.worker.compile(id, function, layouts, signatures) {
-            Ok(compiled) => {
+        let compiled = self.chosen.compile_proved(id, function, layouts, signatures);
+        match self.chosen.last() {
+            By::O3 => {
                 self.report.optimized = self.report.optimized.saturating_add(1);
-                if let Some((loss, cause)) = self.worker.unsimplified() {
+                if let Some((loss, cause)) = self.chosen.unsimplified() {
                     self.report.add(id, loss, cause);
                 }
-                let spilled = self.worker.spilled() as usize;
+                let spilled = self.chosen.spilled() as usize;
                 if spilled > SPARE_PLACES {
                     self.report.crowded.push(Crowded { id, spilled });
                 }
-                Some(compiled)
             }
-            Err(declined) => {
-                let cause = self.worker.cause_of(declined);
-                let compiled = self.quick.compile(id, function, layouts, signatures);
-                // The note gives the reason of the last that refused it.
-                if compiled.is_some() {
-                    self.report.add(id, Loss::Quick, cause);
-                } else {
-                    self.report.add(id, Loss::OnePass, self.quick.cause());
-                }
-                compiled
-            }
+            // The note gives the reason of the last that refused it.
+            By::Quick(cause) => self.report.add(id, Loss::Quick, cause),
+            By::Baseline(cause) => self.report.add(id, Loss::OnePass, cause),
         }
+        compiled
     }
 }
 
@@ -166,8 +158,7 @@ pub(crate) fn take(generator: Generator, workers: &mut Vec<Worker>) -> Vec<Optim
     if let Generator::Optimizing = generator {
         while let Some(worker) = workers.pop() {
             backends.push(Optimizing {
-                worker,
-                quick: Quick::new(),
+                chosen: Chosen::new(worker),
                 report: Report::new(),
             });
         }
@@ -178,11 +169,11 @@ pub(crate) fn take(generator: Generator, workers: &mut Vec<Worker>) -> Vec<Optim
 pub(crate) fn put_back(backends: Vec<Optimizing>, workers: &mut Vec<Worker>) -> Report {
     let mut all = Report::new();
     for backend in backends {
-        let Optimizing { worker, quick: _, mut report } = backend;
+        let Optimizing { chosen, mut report } = backend;
         all.optimized = all.optimized.saturating_add(report.optimized);
         all.fallbacks.append(&mut report.fallbacks);
         all.crowded.append(&mut report.crowded);
-        workers.push(worker);
+        workers.push(chosen.into_worker());
     }
     all
 }
