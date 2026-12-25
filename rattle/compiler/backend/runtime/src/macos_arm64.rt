@@ -27,7 +27,12 @@
 //! encoder writes. None says what a routine does: the
 //! model runs x86-64 code only.
 
-ghost { from Rattle.runtime.specs.Made use HasMacCalls, HasMacReport, HasOnlyWords, IsMacRuntime, IsOfWords, IsStart, foreign_room };
+ghost {
+    from Rattle.runtime.specs.Made use
+        HasMacReport, HasNamedCall, HasNamedCalls, HasOnlyWords, IsMacRuntime, IsOfWords, IsStart, foreign_room,
+        named_triple, exit_row
+};
+ghost { from Rattle.runtime.specs.NamedRows use named_rows };
 ghost { use Rattle.runtime.specs.Darwin as parts };
 ghost { use Rattle.runtime.specs.Syscalls as made_calls };
 ghost { from Rattle.runtime.specs.Object use routine_for, wanted_by };
@@ -37,12 +42,13 @@ ghost { from Rattle.runtime.specs.Written use code_in, hosted, named_by };
 ghost { from RattleLemmas.Text use codes };
 ghost { from Rattle.runtime_words.specs.Words use AreWords };
 ghost { from RattleLemmas.Quantifiers use All };
-ghost { from RattleLinux.SystemCalls use allowed };
+ghost { use Rattle.runtime.types };
 ghost { from Rattle.runtime.types use DropLocals, Foreign };
 ghost { from std.List use map };
 ghost { from std.Option use some };
 
 mod begin;
+mod named;
 mod pushed;
 mod routines;
 mod spawn;
@@ -83,10 +89,14 @@ fn code_reserve(reserve: u32) -> u64
 /// pthreads use themselves, and the rest of the last page.
 const BESIDE_STACK_BYTES: u64 = 176 << 10;
 
-/// An object that calls `main` and returns its result to libSystem, which exits with it. The caller
-/// checks that `main` is a function that isn't generic, takes nothing and returns a `u8`. Each stack
-/// keeps `reserve_for(reserve)` bytes below its limit.
-pub fn object(
+/// An object that calls `main` and returns its result to libSystem, which exits with it. The caller checks that `main`
+/// is a function that isn't generic, takes nothing and returns a `u8`. Each stack keeps `reserve_for(reserve)` bytes
+/// below its limit.
+///
+/// The functions that the program calls have macOS's meanings, and each is a routine that calls libSystem by name
+/// (`syscalls::by_name`, with the list in `named.rt`). Only code whose calls push has these routines: with another
+/// encoder the link finds none of them, and fails.
+pub fn named_object(
     main: Declaration,
     calls: &Calls,
     fills: &Fills,
@@ -95,32 +105,95 @@ pub fn object(
 ) -> Object
     requires { AreFew fills.now.ids fills.now.holes }
     ensures {
-        IsMacRuntime fills.now.ids fills.now.holes
-          (wanted_by calls.now)
-          main.symbol defaults reserve result
+        types.macos_arm64-PUSHES ≡ true
+        → IsMacRuntime fills.now.ids fills.now.holes
+            (wanted_by calls.now)
+            main.symbol defaults reserve result
     }
 {
     let tables = crate::table_bytes(defaults.table_space());
-    let entry = main.symbol();
-    let start = start_code(entry, fills, defaults.stack_size(), tables, reserve);
+    let at = main.symbol();
+    let start = start_code(at, fills, defaults.stack_size(), tables, reserve);
 
     let mut definitions = vec![
         crate::routine(Runtime::Start, "_start", start),
-        routine(Runtime::Overflow, "_overflow", &routines::overflow(), entry),
-        routine(Runtime::MapPages, "_map_pages", &map_pages(), entry),
-        routine(Runtime::UnmapPages, "_unmap_pages", &unmap_pages(), entry),
-        routine(Runtime::Spawn, "_spawn", &spawn_code(reserve), entry),
-        routine(Runtime::Wait, "_wait", &wait(), entry),
-        routine(Runtime::Wake, "_wake", &wake(), entry),
+        routine(Runtime::Overflow, "_overflow", &routines::overflow(), at),
+        routine(Runtime::MapPages, "_map_pages", &map_pages(), at),
+        routine(Runtime::UnmapPages, "_unmap_pages", &unmap_pages(), at),
+        routine(Runtime::Spawn, "_spawn", &spawn_code(reserve), at),
+        routine(Runtime::Wait, "_wait", &wait(), at),
+        routine(Runtime::Wake, "_wake", &wake(), at),
         crate::routine(Runtime::IgnoreAction, "_ignore_action", crate::ignore_action()),
-        routine(Runtime::Panic, "_panic", &routines::panic(), entry),
-        routine(Runtime::RemapPages, "_remap_pages", &remap_pages(), entry),
-        crate::settings(tables),
+        routine(Runtime::Panic, "_panic", &routines::panic(), at),
+        routine(Runtime::RemapPages, "_remap_pages", &remap_pages(), at),
         crate::inputs::bounds(),
+        crate::settings(tables),
     ];
-    definitions.append(&mut report_if_wanted(calls, entry));
-    definitions.append(&mut system_calls(crate::calls::CALLS, calls, entry));
-    Object::new(definitions, imports(main, fills))
+    definitions.append(&mut report_if_wanted(calls, at));
+    let mut imports = imports(main, fills, calls.has(ItemId::root("report")));
+    if PUSHES {
+        if calls.has(ItemId::root("exit")) {
+            imports.push(Declaration::foreign("_exit"));
+        }
+        definitions.append(&mut exit_if_wanted(calls, at));
+        definitions.append(&mut named_calls(named::CALLS, calls, at));
+        named_imports(&mut imports, calls);
+    }
+    Object::new(definitions, imports)
+}
+
+fn named_calls(
+    calls: &[(&'static str, &'static str, syscalls::Answer)],
+    wanted: &Calls,
+    main: Symbol,
+) -> Vec<Definition>
+    requires { map (λ call. (call.0.now, call.1.now, call.2)) calls.now ≡ map named_triple named_rows }
+    ensures {
+        HasNamedCalls (wanted_by wanted.now) main (map named_triple named_rows) result × All HasOnlyWords result
+    }
+{
+    let mut definitions = Vec::new();
+    for call in calls {
+        if wanted.has(ItemId::root(call.0)) {
+            let symbol = Runtime::SystemCall(ItemId::root(call.0));
+            definitions.push(routine(symbol, call.0, &syscalls::by_name(call.1, call.2), main));
+        }
+    }
+    definitions
+}
+
+/// The functions of libSystem that those routines call, each once.
+fn named_imports(all: &mut Vec<Declaration>, wanted: &Calls) {
+    all.push(Declaration::foreign(syscalls::ERRNO));
+    all.push(Declaration::foreign(syscalls::ATOMIC_ADD));
+    // `imports` has declared the functions that the start and the runtime's own routines call.
+    let mut seen: Vec<&'static str> = Vec::new();
+    for name in pushed::LIBRARY {
+        seen.push(name);
+    }
+    for name in begin::IMPORTS {
+        seen.push(name);
+    }
+    for call in named::CALLS {
+        if wanted.has(ItemId::root(call.0)) && !seen.contains(&call.1) {
+            seen.push(call.1);
+            all.push(Declaration::foreign(call.1));
+        }
+    }
+}
+
+/// `exit`, which ends the whole process with no `atexit` handlers, as Linux's `exit_group` does: libSystem's `_exit`.
+/// `main`'s return goes through C's `exit` (`begin::ends`), which runs them. A program that is only Rattle sees no
+/// difference, and one with C does.
+fn exit_if_wanted(wanted: &Calls, main: Symbol) -> Vec<Definition>
+    ensures { HasNamedCall (wanted_by wanted.now) main result exit_row × All HasOnlyWords result }
+{
+    let id = ItemId::root("exit");
+    if !wanted.has(id) {
+        return Vec::new();
+    }
+    let answer = syscalls::Answer::Int;
+    vec![routine(Runtime::SystemCall(id), "exit", &syscalls::by_name("_exit", answer), main)]
 }
 
 fn report_if_wanted(wanted: &Calls, main: Symbol) -> Vec<Definition>
@@ -133,36 +206,35 @@ fn report_if_wanted(wanted: &Calls, main: Symbol) -> Vec<Definition>
     vec![routine(Runtime::SystemCall(id), "report", &reporting(), main)]
 }
 
-fn system_calls(calls: &[(&str, u16, u8)], wanted: &Calls, main: Symbol) -> Vec<Definition>
-    requires { map (λ call. (call.0.now, call.1, call.2)) calls.now ≡ map routine_for allowed }
-    ensures { HasMacCalls (wanted_by wanted.now) main result × All HasOnlyWords result }
-{
-    let mut definitions = Vec::new();
-    for call in calls {
-        if wanted.has(ItemId::root(call.0)) {
-            let symbol = Runtime::SystemCall(ItemId::root(call.0));
-            definitions.push(routine(symbol, call.0, &system_call(call.1, call.2), main));
-        }
-    }
-    definitions
-}
+/// Where the space for tables starts in the settings.
+const TABLES_OFFSET: u32 = crate::slots::END as u32;
 
-/// The start's two halves, with the tables between them.
+/// The start of a program. For code whose calls push, it is the parts of `begin.rt` with the original's words for the
+/// inputs between them, the tables, and the call of `main`, which leaves by `exit`. No C of ours is called.
 fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u32) -> Code
     requires { AreFew fills.now.ids fills.now.holes }
     ensures { IsStart fills.now.ids fills.now.holes main stack tables reserve result }
 {
-    let slots = crate::slots::END as u32;
     let mut asm = Assembler::new();
     if PUSHES {
+        // The main stack's size if nothing else says: threads.c picks the same for a size that it can't take.
+        let default_stack = if stack == 0 || stack > 1 << 40 { 8 << 20 } else { stack };
         let reserve = code_reserve(reserve);
-        asm.append(&code_of(&pushed::head(stack, tables, reserve, slots), main));
+        asm.append(&code_of(&begin::takes(), main));
+        crate::inputs::measure_strings(&mut asm);
+        asm.append(&code_of(&begin::keeps_measures(), main));
+        asm.append(&code_of(&begin::picks_sizes(default_stack), main));
+        asm.append(&code_of(&begin::reads_setting(), main));
+        asm.append(&code_of(&begin::keeps_a_page(), main));
+        asm.append(&code_of(&begin::maps_stack(tables, reserve, TABLES_OFFSET), main));
+        crate::inputs::copy_lists(&mut asm);
+        crate::inputs::record_bounds(&mut asm);
         fills.make_tables(&mut asm);
         asm.refer(RelativeOp::Call, main);
-        asm.append(&code_of(&pushed::tail(), main));
+        asm.append(&code_of(&begin::ends(), main));
     } else {
         let reserve = reserve_for(reserve);
-        asm.append(&code_of(&start::head(stack, tables, reserve, slots), main));
+        asm.append(&code_of(&start::head(stack, tables, reserve, TABLES_OFFSET), main));
         fills.make_tables(&mut asm);
         asm.append(&code_of(&start::tail(), main));
     }
@@ -277,12 +349,6 @@ fn reporting() -> Words
     if PUSHES { syscalls::report() } else { routines::calling(routines::REPORT) }
 }
 
-fn system_call(number: u16, narrow: u8) -> Words
-    ensures { IsWhole result × (view result ≡ parts.system_call number narrow) }
-{
-    if PUSHES { pushed::system_call(number, narrow) } else { routines::system_call(number, narrow) }
-}
-
 fn map_pages() -> Words
     ensures { IsWhole result × (view result ≡ parts.maps_pages) }
 {
@@ -330,18 +396,27 @@ fn routine(symbol: Runtime, name: &str, words: &Words, main: Symbol) -> Definiti
     crate::routine(symbol, name, code_of(words, main))
 }
 
-/// The fills' imports, `main`, and the C functions that the routines call.
-fn imports(main: Declaration, fills: &Fills) -> Vec<Declaration> {
+/// The fills' imports, `main`, and the C functions that the routines call. Code whose calls push calls libSystem itself,
+/// so of our C it names only shim.c's entry, and threads.c's report if the program has the routine. The link needs
+/// threads.c only if something is named.
+fn imports(main: Declaration, fills: &Fills, reports: bool) -> Vec<Declaration> {
     let mut all = fills.imports.clone();
     all.push(main);
-    for name in routines::FOREIGN {
-        all.push(Declaration::foreign(name));
-    }
     if PUSHES {
+        all.push(Declaration::foreign(routines::LINUX_CALL));
         for name in pushed::LIBRARY {
             all.push(Declaration::foreign(name));
         }
-        all.push(Declaration::foreign(syscalls::REPORT_CALL));
+        for name in begin::IMPORTS {
+            all.push(Declaration::foreign(name));
+        }
+        if reports {
+            all.push(Declaration::foreign(syscalls::REPORT_CALL));
+        }
+    } else {
+        for name in routines::FOREIGN {
+            all.push(Declaration::foreign(name));
+        }
     }
     all
 }

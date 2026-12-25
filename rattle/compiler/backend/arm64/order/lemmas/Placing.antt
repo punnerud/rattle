@@ -1,0 +1,99 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Where the two gate accesses of a start stand among the accesses of the graph.** A thread's gate is opened by its parent and read
+-- by the thread itself, and neither is an event of the graph. In a placing of the graph's events that keeps to `Ob`, the barriers of
+-- the starts stand in the order of the starts, so both accesses get a place at a barrier: after all that the parent did before the
+-- call, and before all that it does after it and all that the new thread does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Graph use Accesses, Fences, Graph, In, after_fence, before_fence, fence, pthread_create_starts, then_ob
+from Rattle.arm64_order.specs.Lemmas.Starts use IsStarting, Starts
+from Rattle.arm64_order.specs.Lemmas.Order use Placed
+from native.Bool use ltb
+from native.Decide use dec_lt, ℕ_discrete
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (g : Graph) (s : Starts) (starting : IsStarting g s) (at : Placed g) where
+  abbrev pub barrier : (k : ℕ) → ℕ
+  barrier k = starting.barrier k
+
+  -- The place of the barrier before the call that starts `k`.
+  abbrev pub pos : (k : ℕ) → ℕ
+  pos k = at.place (barrier k)
+
+  is_fence : (k : ℕ) → s.started k ≡ true → Fences g (barrier k)
+  is_fence k is = (starting.is_barrier k is).0
+
+  in_parent : (k : ℕ) → s.started k ≡ true → g.thread (barrier k) ≡ suc (s.parent k)
+  in_parent k is = (starting.is_barrier k is).1
+
+  two_before : (k : ℕ) → s.started k ≡ true → suc (suc (g.slot (barrier k))) ≡ s.step k
+  two_before k is = (starting.is_barrier k is).2
+
+  -- ## The accesses of the graph
+
+  in_graph : (x : ℕ) → Accesses g x → In x g.size
+  in_graph x (inl it) = it.0
+  in_graph x (inr it) = it.0
+
+  no_fence : (x : ℕ) → Accesses g x → g.kind x ≡ fence → ⊥
+  no_fence x (inl it) kind = absurd (grind only (it.1, kind))
+  no_fence x (inr it) kind = absurd (grind only (it.1, kind))
+
+  -- What the parent did before the call is before.
+  pub early : (k x : ℕ) → s.started k ≡ true → Accesses g x → g.thread x ≡ suc (s.parent k) → g.slot x < s.step k
+      → at.place x < pos k
+  early k x is access thread low =
+      let two = two_before k is in
+      let same : g.thread x ≡ g.thread (barrier k) = thread ∙ sym (in_parent k is) in
+      elim (dec_lt (g.slot x) (g.slot (barrier k))) [
+        | yes before ↦ at.keeps (before_fence access (same, before) (is_fence k is))
+        | no not_before ↦
+            elim (ℕ_discrete (suc (g.slot x)) (s.step k)) [
+              -- at the step between the barrier and the call, there is no event
+              | yes at_link ↦ absurd (starting.idle x k is (in_graph x access) thread at_link)
+              -- at the barrier's step, there is no other event
+              | no other ↦
+                  let at_barrier : suc (suc (g.slot x)) ≡ s.step k = omega only (two, not_before, low, other) in
+                  absurd (no_fence x access (starting.only_barrier x k is (in_graph x access) thread at_barrier))
+            ]
+      ]
+
+  -- What the parent does after the call is after.
+  pub later : (k x : ℕ) → s.started k ≡ true → Accesses g x → g.thread x ≡ suc (s.parent k) → s.step k < g.slot x
+      → pos k < at.place x
+  later k x is access thread high =
+      let two = two_before k is in
+      let same : g.thread (barrier k) ≡ g.thread x = in_parent k is ∙ sym thread in
+      let before : g.slot (barrier k) < g.slot x = omega only (two, high) in
+      at.keeps (after_fence (is_fence k is) (same, before) access)
+
+  -- What the new thread does is after.
+  pub child : (k x : ℕ) → s.started k ≡ true → Accesses g x → g.thread x ≡ suc k → pos k < at.place x
+  child k x is access thread =
+      let own = starting.begins x k is (in_graph x access) thread (no_fence x access) in
+      let f = own.0 in
+      let its : Fences g f = own.1 in
+      let by_it : g.thread (barrier k) ≡ g.started_by (g.thread f) =
+        in_parent k is ∙ sym (ap g.started_by own.2 ∙ starting.by_parent k is) in
+      let early_enough : g.slot (barrier k) < g.started_at (g.thread f) =
+        let two = two_before k is in
+        let at_step : g.started_at (g.thread f) ≡ s.step k = ap g.started_at own.2 ∙ starting.at_step k is in
+        omega only (two, at_step) in
+      let to_it = pthread_create_starts (is_fence k is) by_it early_enough its in
+      let from_it = after_fence its (own.2 ∙ sym thread, own.3) access in
+      at.keeps (then_ob to_it from_it)
+
+  -- The barriers of the starts are in the order of the starts: a thread's own start before those that it makes.
+  pub grand : (k j : ℕ) → s.started k ≡ true → s.started j ≡ true → s.parent j ≡ k → pos k < pos j
+  grand k j is_k is_j parent_is =
+      let thread : g.thread (barrier j) ≡ suc k = in_parent j is_j ∙ ap suc parent_is in
+      let by_it : g.thread (barrier k) ≡ g.started_by (g.thread (barrier j)) =
+        in_parent k is_k ∙ sym (ap g.started_by thread ∙ starting.by_parent k is_k) in
+      let early_enough : g.slot (barrier k) < g.started_at (g.thread (barrier j)) =
+        let two = two_before k is_k in
+        let at_step : g.started_at (g.thread (barrier j)) ≡ s.step k = ap g.started_at thread ∙ starting.at_step k is_k in
+        omega only (two, at_step) in
+      at.keeps (pthread_create_starts (is_fence k is_k) by_it early_enough (is_fence j is_j))

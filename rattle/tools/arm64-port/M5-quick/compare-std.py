@@ -94,8 +94,10 @@ if atomic:
 
     if args.prove_atomics:
         for suite in ("M7-fetch-add", "M7-rmw-sync", "M7-arm-events"):
+            # Only this check also reads the executable that was linked from the object.
+            linked = ["--linked", work / "quick"] if suite == "M7-arm-events" else []
             subprocess.run([sys.executable, "-B", root / "tools/arm64-port" / suite / "check.py",
-                            work / "quick.o"], check=True)
+                            *linked, work / "quick.o"], check=True)
 
 if args.require_quick and counts:
     raise SystemExit("Quick unexpectedly fell back to baseline")

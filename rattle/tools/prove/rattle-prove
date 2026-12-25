@@ -126,12 +126,14 @@ library_cached=${RATTLE_PROVE_LIBRARY_CACHED:-0}
 output='' work='' threads='' target='' max_type_depth='' library_override='' untracked=0
 prove_only=0 verbose=0 objects_list='' validation_inputs='' no_link=0
 verdict_options=() processor=() crates=() explicit_files=()
+# aarch64-macos programs name macOS's calls. --system may say what the target says already, and nothing else.
+system_words=() given_system=
 
 while [ $# -gt 0 ]; do
   case $1 in
     --help | -h) usage; exit 0 ;;
     --output | --rattle | --source | --cache | --key-cache | --key-source | --key-rattle | --work | --threads | --target | --max-type-depth | \
-      --library-crates | --proof | --spec | --fuel | --stack-size | --table-space | --processor | --objects | --validation-inputs)
+      --library-crates | --proof | --spec | --fuel | --stack-size | --table-space | --processor | --objects | --validation-inputs | --system)
       [ $# -ge 2 ] || usage_error "$1 needs a value"
       case $1 in
         --output) output=$2 ;;
@@ -150,6 +152,8 @@ while [ $# -gt 0 ]; do
         --validation-inputs) validation_inputs=$2 ;;
         --proof | --spec) explicit_files+=("${1#--} $2") ;;
         --processor) processor=(--processor "$2") ;;
+        --system)
+          case $2 in linux | macos) given_system=$2 ;; *) usage_error "--system is linux or macos" ;; esac ;;
         *) verdict_options+=("$1" "$2") ;;
       esac
       shift 2
@@ -196,6 +200,12 @@ target_words=(--target "$target")
 if [ -n "$validation_inputs" ]; then
   [ -n "$objects_list" ] || usage_error "--validation-inputs requires --objects"
   validation_inputs=$(absolute "$validation_inputs")
+fi
+if [ "$target" = aarch64-macos ]; then
+  [ "$given_system" != linux ] || usage_error "a program for aarch64-macos names macOS's calls"
+  system_words=(--system macos)
+else
+  [ "$given_system" != macos ] || usage_error "--system macos is only for aarch64-macos"
 fi
 if [ -n "$objects_list" ] || [ $no_link = 1 ]; then
   [ "$target" = aarch64-macos ] || usage_error "--objects and --no-link are for aarch64-macos, where the objects are compiled after the verdict"
@@ -256,7 +266,14 @@ record() {
 # (compiler_logic, stated_logic, logic and linux_logic, each adding to the one before), dependencies first.
 logic_sets() {
   local set label name folder
-  for set in compiler_logic stated_logic logic linux_logic; do
+  # The macOS set comes right after those that the compiler was built with, where the compiler looks for it.
+  local sets='compiler_logic stated_logic logic linux_logic'
+  [ ${#system_words[@]} = 0 ] || sets='compiler_logic stated_logic macos logic linux_logic'
+  for set in $sets; do
+    if [ $set = macos ]; then
+      echo 'logic/macos/calls RattleMacos'
+      continue
+    fi
     awk -v set="$set" '
       $0 == "    name = \"" set "\"," { inside = 1; next }
       inside && /^\)/ { exit }
@@ -328,6 +345,8 @@ prepare_logic() {
   write_call_table "$fresh/call-table/src" || die "can't write the call table"
   : > "$fresh/logic.hashes"
   logic_sets > "$fresh/sets" || die "can't read bazel/BUILD.bazel"
+  [ ${#system_words[@]} = 0 ] || printf '%s %s\n' RattleMacosSignatures logic/macos/signatures \
+    RattleMacosHost logic/macos/host >> "$fresh/sets"
   while read -r name folder; do
     case $folder in
       @table) abs=$fresh/call-table ;;
@@ -741,7 +760,8 @@ fi
 rm -rf "$verdict_output" "$verdict_output.cache" "$output.sha256"
 run "$program" verdict --crate-name "$program" ${libraries[@]+"${libraries[@]}"} --output "$verdict_output" \
   --threads "$threads" "${target_words[@]}" ${axioms[@]+"${axioms[@]}"} "${logic_words[@]}" --checked-logic "$logic_dir/checked" \
-  "${limit_words[@]}" ${verdict_options[@]+"${verdict_options[@]}"} ${processor[@]+"${processor[@]}"} "${theorems[@]}"
+  "${limit_words[@]}" ${verdict_options[@]+"${verdict_options[@]}"} ${processor[@]+"${processor[@]}"} \
+  ${system_words[@]+"${system_words[@]}"} "${theorems[@]}"
 if [ "$verdict_output" = "$output" ]; then
   say "$program: the verdict holds; wrote $output"
   [ "$target" != aarch64-macos ] || [ "$output" = /dev/null ] || contains --mir "${verdict_options[*]-}" ||
@@ -802,6 +822,9 @@ if [ -n "$objects_list" ]; then
   { for name in $(get "$program" below) "$program"; do printf 'crate\t%s\t%s\n' "$name" "$(get "$name" dir)"; done
     printf 'runtime\t%s\n' "$c_dir"; } > "$objects_list" || die "can't write $objects_list"
 fi
+# The link checks that the verdict was proved with the system that it links.
+link_system=(${system_words[@]+"${system_words[@]}"})
+[ ${#system_words[@]} = 0 ] || link_system+=(--verdict "$verdict_output")
 if [ $no_link = 1 ]; then
   say "$program: compiled for aarch64-macos by the baseline generator from the sources that the verdict holds for; not linked (--no-link)${objects_list:+, the objects are listed in $objects_list}"
   exit 0
@@ -809,11 +832,12 @@ fi
 rm -f "$output"
 if "$rattle" --help 2> /dev/null | grep -q -- '--executable'; then
   run "$program" link --unproved --crate-name "$program" --output "$output" --threads "$threads" "${target_words[@]}" \
-    --executable --native-object "$c_dir/shim.o" --native-object "$c_dir/threads.o" ${link_options[@]+"${link_options[@]}"} "${objects[@]}"
+    --executable --native-object "$c_dir/shim.o" --native-object "$c_dir/threads.o" ${link_options[@]+"${link_options[@]}"} \
+    ${link_system[@]+"${link_system[@]}"} "${objects[@]}"
 else
   # An older rattle writes the program's Mach-O object, and Apple's linker makes the executable (P3.9).
   run "$program" link --unproved --crate-name "$program" --output "$work/$program.o" --threads "$threads" "${target_words[@]}" \
-    ${link_options[@]+"${link_options[@]}"} "${objects[@]}"
+    ${link_options[@]+"${link_options[@]}"} ${link_system[@]+"${link_system[@]}"} "${objects[@]}"
   say "$program: cc"
   cc -arch arm64 "$work/$program.o" "$c_dir/shim.o" "$c_dir/threads.o" -o "$output" && codesign -v "$output" ||
     die "cc or codesign failed on $work/$program.o"

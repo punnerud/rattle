@@ -11,6 +11,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
 | `specs/Freed.antt` | `freed_on_darwin`: which pages of a range macOS is asked to unmap | yes |
 | `specs/Threads.antt` | `HasThreads`: waiting, waking, giving up time, unmapping, and starting a thread. `lemmas/ThreadExample.antt` has a kernel that keeps it | yes |
+| `specs/StartCalls.antt` | `IsStarted`: `getrlimit`, `sysconf`, `signal` and C's `exit`, which only a program's start calls. `lemmas/StartExample.antt` has one kernel that keeps it, `IsDarwin` and `HasThreads` together | yes |
 | `lemmas/Library.antt`, `Stub.antt` | A routine's way from compiled code to libSystem, through the linker's code for the import, and back | proved |
 | `lemmas/Sleeping.antt` | `runs_wait`, `runs_yield`, `runs_wake`: the routines `wait` and `wake`, word by word | proved |
 | `lemmas/Answering.antt` | `does_wait`, `does_wake` and `does_unmap`: they keep what the thread model asks of them | proved |
@@ -248,7 +249,7 @@ isn't one of the two functions that find a failure's number (`AreApart`). `askin
   compiler links it. The compiler that ships by default has another call sequence, and nothing here is about that.
 - **Not claimed**: that `_call_c` clears its note, the word that says that C is running. `IsBack` leaves that place out.
   It belongs to callbacks, where the note is read.
-- **Its wrong variants**: `tests/wrong.py` has 18, all refused, and 18 of those refusals count: each comes at the contract
+- **Its wrong variants**: `tests/wrong.py` has 19, all refused, and 19 of those refusals count: each comes at the contract
   that was changed, at a claim about what the code does, or at what a word means. A lemma that spells the old word,
   a missing name, or types that no longer fit show nothing.
 

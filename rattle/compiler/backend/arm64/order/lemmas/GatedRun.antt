@@ -1,0 +1,566 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What `Starts` asks of a graph at a start (`IsStarting`), from the run of the words.** A call that starts a thread is `DMB ISH`,
+-- then BL, then the place that stands for the call, and a started thread's first word is `DMB ISH` (`ThreadBarriers` in `arm64/darwin`).
+--
+-- **Which threads are started, by whom and at which step is read from the graph** (`starts`), which `HasEvents` ties to the calls of the
+-- run. That needs a graph with an end: its numbers then bound those of the started threads.
+--
+-- What is asked besides is in `FromRun`, of the run and the program alone. That control comes to a form's words from the word before
+-- (`ComesFrom`) is the premise that the calls which map pages have too (`Fenced`).
+
+from Prim.Native.Nat use ◌-◌, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Arm64.Decode use decode, decode_more, richer
+use Arm64.Richer
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use
+    up_to, Accesses, Fences, Graph, In, IsFormed, Kind, Loads, Stores, acquire_load, fence, initial, load_fence, plain_load, plain_store,
+    release_store, swap_load, swap_store
+from Rattle.arm64_order.specs.Lemmas.Fenced use ComesFrom, IsBarredCall, is_op
+from Rattle.arm64_order.specs.Lemmas.Starts use IsStarting, Starts
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, does_here, in_all
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use spawns_at, arm64, barrier_is_quiet, barrier_of, does
+from Rattle.arm64_order.specs.Lemmas.Places use is
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, quiet
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, call_of_others, op_of
+from native.Bool use ltb, eqb
+from native.Decide use ℕ_discrete
+from std.Bool use cond, ◌&&◌, Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some-injective, Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub some_at : Option ℕ → Bool
+some_at none = false
+some_at (some _) = true
+
+mod _ (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (first : (address : ℕ) → ℕ)
+    (has : HasEvents (arm64 word_at) start parts g r first (spawns_at word_at is_spawn)) (formed : IsFormed g)
+    (size : ℕ) (is_size : g.size ≡ up_to size) where
+  abbrev pub spawns : Registers → Option ℕ
+  spawns s = spawns_at word_at is_spawn s
+
+  -- What a granted call is, by the registers where it is made.
+  is_call : (s : Registers) (k : ℕ) → spawns s ≡ some k
+      → (is_spawn s.pc ≡ true) × (word_at s.pc ≡ call_of_others) × (answer s 71 ≡ k)
+  is_call s k it = go (is_spawn s.pc) refl (eqb (word_at s.pc) call_of_others) refl (eqb (answer s 0) 0) refl
+    where
+      Is : Type 0
+      Is = (is_spawn s.pc ≡ true) × (word_at s.pc ≡ call_of_others) × (answer s 71 ≡ k)
+
+      not_one : (a b c : Bool) → is_spawn s.pc ≡ a → eqb (word_at s.pc) call_of_others ≡ b → eqb (answer s 0) 0 ≡ c
+          → a && b && c ≡ false → Is
+      not_one a b c one two three wrong =
+          let none_there : spawns s ≡ none = rw (one, two, three, wrong) refl in
+          absurd (grind only (sym none_there ∙ it))
+
+      go : (a : Bool) → is_spawn s.pc ≡ a → (b : Bool) → eqb (word_at s.pc) call_of_others ≡ b
+          → (c : Bool) → eqb (answer s 0) 0 ≡ c → Is
+      go true one true two true three =
+          let found : spawns s ≡ some (answer s 71) = rw (one, two, three) refl in
+          (one, grind only two, some-injective _ _ (sym found ∙ it))
+      go false one b two c three = not_one false b c one two three refl
+      go true one false two c three = not_one true false c one two three refl
+      go true one true two false three = not_one true true false one two three refl
+
+  -- No two calls of the run give the same number, or no graph would have both starts. The number is the run's own, one for each
+  -- start: it isn't a `pthread_t`, which the system may use again after a join.
+  pub one_call_per_number : (t n u m k : ℕ) → r.ran t n → r.ran u m → spawns (r.before t n) ≡ some k
+      → spawns (r.before u m) ≡ some k → (t ≡ u) × (n ≡ m)
+  one_call_per_number t n u m k ran_t ran_u one two =
+      let a = has.starts_it t n k ran_t one in
+      let b = has.starts_it u m k ran_u two in
+      (omega only (a.0, b.0), omega only (a.1, b.1))
+
+  -- ## Which threads are started
+
+  abbrev pub started : (k : ℕ) → Bool
+  started k = ltb 0 (g.started_at (suc k))
+
+  abbrev pub parent : (k : ℕ) → ℕ
+  parent k = g.started_by (suc k) - 1
+
+  abbrev pub step : (k : ℕ) → ℕ
+  step k = g.started_at (suc k)
+
+  -- The number that the barrier `f` would be the start of: of a barrier two steps before a call, it is what the call answers.
+  pub number_at : (f : ℕ) → ℕ
+  number_at f = answer (r.before (g.thread f - 1) (g.slot f + 2)) 71
+
+  -- One more than the highest of those below `n`.
+  pub above : (n : ℕ) → ℕ
+  above zero = 0
+  above (suc n) = cond (ltb (number_at n) (above n)) (above n) (suc (number_at n))
+
+  is_above : (n f : ℕ) → f < n → number_at f < above n
+  unfolding above number_at
+  is_above zero _ low = absurd (omega only low)
+  is_above (suc n) f low =
+      go (ltb (number_at n) (above n)) refl (ℕ_discrete f n) (λ under. is_above n f under)
+    where
+      go : (lower : Bool) → ltb (number_at n) (above n) ≡ lower → Dec (f ≡ n) → (f < n → number_at f < above n)
+          → number_at f < above (suc n)
+      go true is (yes same) _ =
+          let now : above (suc n) ≡ above n = rw is refl in
+          let under : number_at n < above n = grind_qf only is in
+          let as_n : number_at f ≡ number_at n = ap number_at same in
+          omega only (now, under, as_n)
+      go true is (no other) earlier =
+          let now : above (suc n) ≡ above n = rw is refl in
+          let under = earlier (omega only (low, other)) in
+          omega only (now, under)
+      go false is (yes same) _ =
+          let now : above (suc n) ≡ suc (number_at n) = rw is refl in
+          let as_n : number_at f ≡ number_at n = ap number_at same in
+          omega only (now, as_n)
+      go false is (no other) earlier =
+          let now : above (suc n) ≡ suc (number_at n) = rw is refl in
+          let over : above n ≤ number_at n = grind_qf only is in
+          let under = earlier (omega only (low, other)) in
+          omega only (now, over, under)
+
+  abbrev pub starts : Starts
+  starts = record {
+    started = started;
+    parent = parent;
+    step = step;
+    runs = λ _. true;
+    bound = above size;
+    limit = parts.limit;
+  }
+
+  -- A start in the graph is a call of the run.
+  record Called (k : ℕ) : Type 0 where
+    ran_call : r.ran (parent k) (step k)
+    spawns_there : spawns (r.before (parent k) (step k)) ≡ some k
+    by_it : g.started_by (suc k) ≡ suc (parent k)
+
+  called : (k : ℕ) → started k ≡ true → Called k
+  called k is =
+      let late : 0 < g.started_at (suc k) = grind_qf only is in
+      let its = has.started_from (suc k) late in
+      let t = its.0 in
+      let n = its.1 in
+      let number : its.2 ≡ k = omega only (its.5) in
+      let graph_says = has.starts_it t n its.2 its.3 its.4 in
+      let graph_by : g.started_by (suc k) ≡ suc t = subst (λ m. g.started_by (suc m) ≡ suc t) number graph_says.0 in
+      let graph_at : g.started_at (suc k) ≡ n = subst (λ m. g.started_at (suc m) ≡ n) number graph_says.1 in
+      let same_thread : parent k ≡ t = omega only (graph_by) in
+      record {
+        ran_call = subst⁻¹ (λ u. r.ran u (step k)) same_thread (subst⁻¹ (r.ran t) graph_at its.3);
+        spawns_there = subst⁻¹ (λ u. spawns (r.before u (step k)) ≡ some k) same_thread
+            (subst⁻¹ (λ m. spawns (r.before t m) ≡ some k) graph_at (subst (λ j. spawns (r.before t n) ≡ some j) number its.4));
+        by_it = graph_by ∙ ap suc (sym same_thread);
+      }
+
+  -- Each started thread has the call of the run that started it.
+  pub call_of : (k : ℕ) → started k ≡ true → (r.ran (parent k) (step k)) × (spawns (r.before (parent k) (step k)) ≡ some k)
+  call_of k is = ((called k is).ran_call, (called k is).spawns_there)
+
+  -- Where the thread that started thread `k` was when it called.
+  abbrev pub called_at : (k : ℕ) → ℕ
+  called_at k = (r.before (parent k) (step k)).pc
+
+  pub record FromRun : Type 0 where
+    -- No call gives a new thread the number of the first.
+    pub never_first : (t n : ℕ) → r.ran t n → spawns (r.before t n) ≡ some 0 → ⊥
+    -- A thread comes to a place that stands for the call over `DMB ISH` and BL.
+    pub barrier_at : (place : ℕ) → ℕ
+    pub is_form : (place : ℕ) → is_spawn place ≡ true → word_at place ≡ call_of_others → IsBarredCall word_at (barrier_at place)
+    pub to_call : (place : ℕ) → is_spawn place ≡ true → word_at place ≡ call_of_others
+        → ComesFrom {word_at = word_at} r is_run place (barrier_at place + 4)
+    pub to_link : (place : ℕ) → is_spawn place ≡ true → word_at place ≡ call_of_others
+        → ComesFrom {word_at = word_at} r is_run (barrier_at place + 4) (barrier_at place)
+    -- A started thread begins at `DMB ISH`.
+    pub child_begins : (t n k : ℕ) → r.ran t n → spawns (r.before t n) ≡ some k → ¬ (k ≡ 0) → word_at (start k).pc ≡ 0xD5033BBF
+
+  mod _ (asked : FromRun) where
+    -- The three steps of a start.
+    pub record Form (k : ℕ) : Type 0 where
+      pub before_it : ℕ  -- the step of the `DMB ISH`
+      pub is_call : step k ≡ suc (suc before_it)
+      pub its_form : IsBarredCall word_at (asked.barrier_at (called_at k))
+      pub ran_barrier : r.ran (parent k) before_it
+      pub at_barrier : (r.before (parent k) before_it).pc ≡ asked.barrier_at (called_at k)
+      pub ran_link : r.ran (parent k) (suc before_it)
+      pub at_link : (r.before (parent k) (suc before_it)).pc ≡ asked.barrier_at (called_at k) + 4
+
+    pub form : (k : ℕ) → started k ≡ true → Form k
+    form k is =
+        let t = parent k in
+        let n = step k in
+        let it = called k is in
+        let ran = it.ran_call in
+        let place = called_at k in
+        let at_place = is_call (r.before t n) k it.spawns_there in
+        let back = asked.to_call place at_place.0 at_place.1 t n ran refl in
+        let b = back.0 in
+        let ran_b = is_run.from_the_start t n b ran (omega only back.1) in
+        let further = asked.to_link place at_place.0 at_place.1 t b ran_b back.2 in
+        let m = further.0 in
+        let ran_m = is_run.from_the_start t n m ran (omega only (back.1, further.1)) in
+        record {
+          before_it = m;
+          is_call = omega only (back.1, further.1);
+          its_form = asked.is_form place at_place.0 at_place.1;
+          ran_barrier = ran_m;
+          at_barrier = further.2;
+          ran_link = subst (r.ran t) further.1 ran_b;
+          at_link = ap (λ i. (r.before t i).pc) (sym further.1) ∙ back.2;
+        }
+
+    mod _ where
+      unfolding decode decode_more Richer.decode_richer
+
+      -- A word that is a call is no barrier.
+      call_orders_nothing : (word offset : ℕ) → decode word ≡ some (richer (Richer.call offset)) → barrier_of word ≡ none
+      call_orders_nothing word offset is = go (ℕ_discrete word 0xD5033BBF) (ℕ_discrete word 0xD50339BF)
+        where
+          go : Dec (word ≡ 0xD5033BBF) → Dec (word ≡ 0xD50339BF) → barrier_of word ≡ none
+          go (yes full) _ =
+              let wrong : decode 0xD5033BBF ≡ some (richer (Richer.call offset)) = ap decode (sym full) ∙ is in
+              absurd (grind only wrong)
+          go (no _) (yes loads) =
+              let wrong : decode 0xD50339BF ≡ some (richer (Richer.call offset)) = ap decode (sym loads) ∙ is in
+              absurd (grind only wrong)
+          go (no one) (no two) =
+              let not_full : eqb word 0xD5033BBF ≡ false = grind only one in
+              let not_loads : eqb word 0xD50339BF ≡ false = grind only two in
+              rw (not_full, not_loads) refl
+
+    -- What the two steps before the call do, and the started thread's first.
+    abbrev word_here : (t n : ℕ) → ℕ
+    word_here t n = word_at (r.before t n).pc
+
+    abbrev Idle : (t n : ℕ) → Type 0
+    Idle t n = (arm64 word_at).does (r.before t n) ≡ quiet
+
+    barrier_step : (t n : ℕ) → word_here t n ≡ 0xD5033BBF → (Idle t n) × ((arm64 word_at).orders (r.before t n) ≡ some fence)
+    barrier_step t n is =
+        (subst⁻¹ (λ w. does (op_of w) (r.before t n) ≡ quiet) is (barrier_is_quiet 0xD5033BBF (r.before t n) fence refl),
+          subst⁻¹ (λ w. barrier_of w ≡ some fence) is refl)
+
+    link_step : (k : ℕ) (is : started k ≡ true) (at : Form k)
+        → (Idle (parent k) (suc at.before_it)) × ((arm64 word_at).orders (r.before (parent k) (suc at.before_it)) ≡ none)
+    link_step k is at =
+        let its = at.its_form in
+        let word : word_here (parent k) (suc at.before_it) ≡ word_at (asked.barrier_at (called_at k) + 4) = ap word_at at.at_link in
+        let none_there = call_orders_nothing _ its.offset its.is_call in
+        (subst⁻¹ (λ op. does op (r.before (parent k) (suc at.before_it)) ≡ quiet)
+            (ap op_of word ∙ is_op _ _ its.is_word its.is_call) refl,
+          ap barrier_of word ∙ none_there)
+
+    nothing_there : (t n a : ℕ) → Idle t n → in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true → ⊥
+    nothing_there t n a idle touched =
+        absurd (false≢true (sym (ap (λ d. in_all parts.limit d a) idle) ∙ touched))
+
+    -- The step that an access of a thread's is from, which then touches a byte.
+    record Made (x t : ℕ) : Type 0 where
+      step : ℕ
+      ran : r.ran t step
+      at_slot : g.slot x ≡ step
+      byte : ℕ
+      touched : in_all parts.limit (does_here (arm64 word_at) start parts g r t step) byte ≡ true
+
+    loaded : (x t : ℕ) → g.thread x ≡ suc t → Loads g x → Made x t
+    loaded x t thread loads =
+        let its = has.loads_belong x loads in
+        let at = has.loads_it its.0 its.1 its.2 its.3 its.4 its.5 in
+        let same : r.load its.0 its.1 its.2 ≡ x = its.6 in
+        let same_thread : its.0 ≡ t =
+          let one : g.thread x ≡ suc its.0 = ap g.thread (sym same) ∙ at.2.0 in
+          omega only (one, thread) in
+        record {
+          step = its.1;
+          ran = subst (λ u. r.ran u its.1) same_thread its.3;
+          at_slot = ap g.slot (sym same) ∙ at.2.1;
+          byte = its.2;
+          touched = subst (λ u. in_all parts.limit (does_here (arm64 word_at) start parts g r u its.1) its.2 ≡ true) same_thread its.5;
+        }
+
+    stored : (x t : ℕ) → g.thread x ≡ suc t → Stores g x → Made x t
+    stored x t thread stores =
+        let not_first : ¬ (g.kind x ≡ initial) = λ is_first.
+            let zero_thread : g.thread x ≡ 0 = (formed.initial_apart x stores.0).0 is_first in
+            absurd (omega only (zero_thread, thread)) in
+        let its = has.belongs x stores not_first in
+        let at = has.stores_it its.0 its.1 (g.location x) its.2 its.3 its.4 in
+        let same : r.store its.0 its.1 (g.location x) ≡ x = its.5 in
+        let same_thread : its.0 ≡ t =
+          let one : g.thread x ≡ suc its.0 = ap g.thread (sym same) ∙ at.2.0 in
+          omega only (one, thread) in
+        record {
+          step = its.1;
+          ran = subst (λ u. r.ran u its.1) same_thread its.2;
+          at_slot = ap g.slot (sym same) ∙ at.2.1;
+          byte = g.location x;
+          touched = subst (λ u. in_all parts.limit (does_here (arm64 word_at) start parts g r u its.1) (g.location x) ≡ true)
+              same_thread its.4;
+        }
+
+    made : (x t : ℕ) → g.thread x ≡ suc t → Accesses g x → Made x t
+    made x t thread (inl loads) = loaded x t thread loads
+    made x t thread (inr stores) = stored x t thread stores
+
+    no_access : (x t n : ℕ) → g.thread x ≡ suc t → g.slot x ≡ n → Idle t n → Accesses g x → ⊥
+    no_access x t n thread slot idle access =
+        let it = made x t thread access in
+        let same : it.step ≡ n = sym it.at_slot ∙ slot in
+        nothing_there t it.step it.byte (subst⁻¹ (λ m. Idle t m) same idle) it.touched
+
+    -- An event is an access or a barrier.
+    sort : (x : ℕ) → In x g.size → Accesses g x ⊎ ((g.kind x ≡ fence) ⊎ (g.kind x ≡ load_fence))
+    sort x there = go (g.kind x) refl
+      where
+        go : (k : Kind) → g.kind x ≡ k → Accesses g x ⊎ ((g.kind x ≡ fence) ⊎ (g.kind x ≡ load_fence))
+        go initial is = inl (inr (there, inl is))
+        go plain_load is = inl (inl (there, inl is))
+        go plain_store is = inl (inr (there, inr (inl is)))
+        go acquire_load is = inl (inl (there, inr (inl is)))
+        go release_store is = inl (inr (there, inr (inr (inl is))))
+        go swap_load is = inl (inl (there, inr (inr is)))
+        go swap_store is = inl (inr (there, inr (inr (inr is))))
+        go fence is = inr (inl is)
+        go load_fence is = inr (inr is)
+
+    -- A barrier in the graph is a step's.
+    barrier_from : (x t n : ℕ) → In x g.size → g.thread x ≡ suc t → g.slot x ≡ n → (g.kind x ≡ fence) ⊎ (g.kind x ≡ load_fence)
+        → (arm64 word_at).orders (r.before t n) ≡ some (g.kind x)
+    barrier_from x t n there thread slot bar =
+        let its = has.fenced_by x there bar in
+        let same_thread : its.0 ≡ t = omega only (its.3, thread) in
+        let same_step : its.1 ≡ n = sym its.4 ∙ slot in
+        subst (λ m. (arm64 word_at).orders (r.before t m) ≡ some (g.kind x)) same_step
+          (subst (λ u. (arm64 word_at).orders (r.before u its.1) ≡ some (g.kind x)) same_thread its.5)
+
+    -- ## The barrier of a start
+
+    record Barrier (k f : ℕ) : Type 0 where
+      is_fence : Fences g f
+      in_parent : g.thread f ≡ suc (parent k)
+      two_before : suc (suc (g.slot f)) ≡ step k
+
+    barrier_event : (k : ℕ) → started k ≡ true → (f : ℕ) × Barrier k f
+    barrier_event k is =
+        let at = form k is in
+        let its_form = at.its_form in
+        let word : word_here (parent k) at.before_it ≡ 0xD5033BBF = ap word_at at.at_barrier ∙ its_form.has_barrier in
+        let orders = (barrier_step (parent k) at.before_it word).1 in
+        let event = has.fences_it (parent k) at.before_it fence at.ran_barrier orders in
+        (event.0, record {
+          is_fence = (event.1, event.2);
+          in_parent = event.3;
+          two_before = ap (λ m. suc (suc m)) event.4 ∙ sym at.is_call;
+        })
+
+    picked : (k : ℕ) (b : Bool) → started k ≡ b → ℕ
+    picked k true is = (barrier_event k is).0
+    picked _ false _ = 0
+
+    picked_is : (k : ℕ) (b : Bool) (is : started k ≡ b) → b ≡ true → Barrier k (picked k b is)
+    unfolding picked barrier_event
+    picked_is k true is _ = (barrier_event k is).1
+    picked_is _ false _ wrong = absurd (false≢true wrong)
+
+    -- A started thread's number is under the bound: its start's barrier is in the graph.
+    low : (k : ℕ) → started k ≡ true → k < above size
+    unfolding number_at
+    low k is =
+        let event = barrier_event k is in
+        let f = event.0 in
+        let in_it : f < size = subst (In f) is_size event.1.is_fence.0 in
+        let under = is_above size f in_it in
+        let thread : g.thread f - 1 ≡ parent k = omega only (event.1.in_parent) in
+        let slot : g.slot f + 2 ≡ step k = omega only (event.1.two_before) in
+        let its = called k is in
+        let at_call = is_call (r.before (parent k) (step k)) k its.spawns_there in
+        let number : number_at f ≡ k =
+          ap (λ u. answer (r.before u (g.slot f + 2)) 71) thread
+          ∙ ap (λ n. answer (r.before (parent k) n) 71) slot
+          ∙ at_call.2 in
+        omega only (under, number)
+
+    pub is_starting : IsStarting g starts
+    is_starting = record {
+      one_access = formed.one_access;
+      low = low;
+      by_parent = λ k is. (called k is).by_it;
+      at_step = λ _ _. refl;
+      barrier = λ k. picked k (started k) refl;
+      is_barrier = λ k is.
+          let it = picked_is k (started k) refl is in
+          (it.is_fence, it.in_parent, it.two_before);
+      idle = λ x k is there thread slot.
+          let at = form k is in
+          let its_slot : g.slot x ≡ suc at.before_it = omega only (slot, at.is_call) in
+          let here = link_step k is at in
+          elim (sort x there) [
+            | inl access ↦ no_access x (parent k) (suc at.before_it) thread its_slot here.0 access
+            | inr bar ↦
+                let orders = barrier_from x (parent k) (suc at.before_it) there thread its_slot bar in
+                absurd (grind only (sym here.1 ∙ orders))
+          ];
+      only_barrier = λ x k is there thread slot.
+          let at = form k is in
+          let its_slot : g.slot x ≡ at.before_it = omega only (slot, at.is_call) in
+          let its_form = at.its_form in
+          let word : word_here (parent k) at.before_it ≡ 0xD5033BBF = ap word_at at.at_barrier ∙ its_form.has_barrier in
+          let here = barrier_step (parent k) at.before_it word in
+          elim (sort x there) [
+            | inl access ↦ absurd (no_access x (parent k) at.before_it thread its_slot here.0 access)
+            | inr bar ↦
+                let orders = barrier_from x (parent k) at.before_it there thread its_slot bar in
+                grind only (sym here.1 ∙ orders)
+          ];
+      begins = λ x k is there thread not_fence.
+          let at_x = g.slot x in
+          let ran_it = comes x k there thread not_fence in
+          let ran_first = is_run.from_the_start k at_x 0 ran_it (omega) in
+          let word : word_here k 0 ≡ 0xD5033BBF =
+            ap (λ (q : Registers). word_at q.pc) (is_run.begins k) ∙ asked.child_begins (parent k) (step k) k (called k is).ran_call (called k is).spawns_there
+              (λ zero_number. asked.never_first (parent k) (step k) (called k is).ran_call
+                ((called k is).spawns_there ∙ ap some zero_number)) in
+          let here = barrier_step k 0 word in
+          let event = has.fences_it k 0 fence ran_first here.1 in
+          let late : 0 < g.slot x = elim (ℕ_discrete (g.slot x) 0) [
+              | yes at_first ↦ absurd (elim (sort x there) [
+                  | inl access ↦ no_access x k 0 thread at_first here.0 access
+                  | inr bar ↦
+                      let orders = barrier_from x k 0 there thread at_first bar in
+                      not_fence (grind only (sym here.1 ∙ orders))
+                ])
+              | no other ↦ omega only (other)
+            ] in
+          (event.0, (event.1, event.2), event.3, omega only (event.4, late));
+    }
+      where
+        comes : (x k : ℕ) → In x g.size → g.thread x ≡ suc k → (g.kind x ≡ fence → ⊥) → r.ran k (g.slot x)
+        comes x k there thread not_fence = elim (sort x there) [
+          | inl access ↦
+              let it = made x k thread access in
+              subst⁻¹ (r.ran k) it.at_slot it.ran
+          | inr bar ↦
+              let its = has.fenced_by x there bar in
+              let same_thread : its.0 ≡ k = omega only (its.3, thread) in
+              subst⁻¹ (r.ran k) its.4 (subst (λ u. r.ran u its.1) same_thread its.2)
+        ]
+
+  -- ## The steps that get an empty piece
+
+  -- A call that starts a thread has no access, so `Widened` gives its step a piece to open the gate in. No start is at or past `reach`:
+  -- each has its `DMB ISH` two steps before it, so it is under three more than the highest step of a barrier.
+  abbrev pub past : ℕ
+  past = 3
+
+  abbrev pub after_it : (f : ℕ) → Dec (g.kind f ≡ fence) → ℕ
+  after_it f (yes _) = g.slot f + past
+  after_it _ (no _) = 0
+
+  pub reach_below : (n : ℕ) → ℕ
+  reach_below zero = 0
+  reach_below (suc n) =
+      cond (ltb (after_it n (is (g.kind n) fence)) (reach_below n)) (reach_below n) (after_it n (is (g.kind n) fence))
+
+  reaches : (n f : ℕ) → f < n → after_it f (is (g.kind f) fence) ≤ reach_below n
+  unfolding reach_below
+  reaches zero _ low = absurd (omega only (low))
+  reaches (suc n) f low =
+      go (ltb (after_it n (is (g.kind n) fence)) (reach_below n)) refl (ℕ_discrete f n) (λ under. reaches n f under)
+    where
+      go : (lower : Bool) → ltb (after_it n (is (g.kind n) fence)) (reach_below n) ≡ lower → Dec (f ≡ n)
+          → (f < n → after_it f (is (g.kind f) fence) ≤ reach_below n)
+          → after_it f (is (g.kind f) fence) ≤ reach_below (suc n)
+      go true under (yes same) _ =
+          let now : reach_below (suc n) ≡ reach_below n = rw under refl in
+          let less : after_it n (is (g.kind n) fence) < reach_below n = grind_qf only under in
+          let as_n : after_it f (is (g.kind f) fence) ≡ after_it n (is (g.kind n) fence) =
+            ap (λ x. after_it x (is (g.kind x) fence)) same in
+          omega only (now, less, as_n)
+      go true under (no other) earlier =
+          let now : reach_below (suc n) ≡ reach_below n = rw under refl in
+          let here = earlier (omega only (low, other)) in
+          omega only (now, here)
+      go false under (yes same) _ =
+          let now : reach_below (suc n) ≡ after_it n (is (g.kind n) fence) = rw under refl in
+          let as_n : after_it f (is (g.kind f) fence) ≡ after_it n (is (g.kind n) fence) =
+            ap (λ x. after_it x (is (g.kind x) fence)) same in
+          omega only (now, as_n)
+      go false under (no other) earlier =
+          let now : reach_below (suc n) ≡ after_it n (is (g.kind n) fence) = rw under refl in
+          let over : reach_below n ≤ after_it n (is (g.kind n) fence) = grind_qf only under in
+          let here = earlier (omega only (low, other)) in
+          omega only (now, over, here)
+
+  abbrev pub reach : ℕ
+  reach = reach_below size
+
+  abbrev pub extra : (thread step : ℕ) → Bool
+  extra t n = ltb n reach && some_at (spawns (r.before t n))
+
+  pub extra_low : (t n : ℕ) → extra t n ≡ true → n < reach
+  extra_low t n it =
+      let under : ltb n reach ≡ true = grind only it in
+      grind_qf only under
+
+  mod _ (asked : FromRun) where
+    -- A call that ran is a start in the graph.
+    pub call_starts : (t n k : ℕ) → r.ran t n → spawns (r.before t n) ≡ some k
+        → (started k ≡ true) × (parent k ≡ t) × (step k ≡ n)
+    call_starts t n k ran calls =
+        let at_call = is_call (r.before t n) k calls in
+        let back = asked.to_call (r.before t n).pc at_call.0 at_call.1 t n ran refl in
+        let graph_says = has.starts_it t n k ran calls in
+        let late : 0 < g.started_at (suc k) =
+          let late_n : 0 < n = omega only (back.1) in
+          omega only (late_n, graph_says.1) in
+        let is_started : started k ≡ true = grind_qf only late in
+        let same_thread : parent k ≡ t = omega only (graph_says.0) in
+        (is_started, same_thread, graph_says.1)
+
+    -- A thread that is where one starts a thread touches nothing there.
+    pub starting_is_quiet : (state : Registers) (k : ℕ) → spawns state ≡ some k → (arm64 word_at).does state ≡ quiet
+    starting_is_quiet state k calls =
+        let at_call = is_call state k calls in
+        ap (λ w. does (op_of w) state) at_call.1
+
+    -- A call that starts a thread touches nothing.
+    pub call_is_quiet : (t n k : ℕ) → spawns (r.before t n) ≡ some k → (arm64 word_at).does (r.before t n) ≡ quiet
+    call_is_quiet t n k calls =
+        let at_call = is_call (r.before t n) k calls in
+        ap (λ w. does (op_of w) (r.before t n)) at_call.1
+
+    -- A call that ran is under `reach`.
+    call_under : (t n k : ℕ) → r.ran t n → spawns (r.before t n) ≡ some k → n < reach
+    call_under t n k ran calls =
+        let it = call_starts t n k ran calls in
+        let event = barrier_event asked k it.0 in
+        let f = event.0 in
+        let in_it : f < size = subst (In f) is_size event.1.is_fence.0 in
+        let under = reaches size f in_it in
+        let kind : g.kind f ≡ fence = event.1.is_fence.1 in
+        let is_fence : after_it f (is (g.kind f) fence) ≡ g.slot f + past = by_kind f (is (g.kind f) fence) kind in
+        let two = event.1.two_before in
+        let same_step : step k ≡ n = it.2 in
+        omega only (under, is_fence, two, same_step)
+      where
+        by_kind : (f : ℕ) (d : Dec (g.kind f ≡ fence)) → g.kind f ≡ fence → after_it f d ≡ g.slot f + past
+        by_kind f (yes _) _ = refl
+        by_kind f (no isnt) it = absurd (isnt it)
+
+    -- **No call that starts a thread, of those that ran, is left without its empty piece.** A step that ran gets one just when it
+    -- starts a thread.
+    pub every_run_call_has_its_slot : (t n : ℕ) → r.ran t n → extra t n ≡ some_at (spawns (r.before t n))
+    every_run_call_has_its_slot t n ran = go (spawns (r.before t n)) refl
+      where
+        go : (o : Option ℕ) → spawns (r.before t n) ≡ o → extra t n ≡ some_at (spawns (r.before t n))
+        go none is = rw is (and_no (ltb n reach))
+          where
+            and_no : (b : Bool) → b && false ≡ false
+            and_no true = refl
+            and_no false = refl
+        go (some k) is =
+            let under : n < reach = call_under t n k ran is in
+            let yes_it : ltb n reach ≡ true = grind_qf only under in
+            rw (is, yes_it) refl
+
