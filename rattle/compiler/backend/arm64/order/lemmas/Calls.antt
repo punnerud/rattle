@@ -53,8 +53,13 @@ abbrev pub table_size : Sizes → ℕ
 table_size macos = 2 ^ 33
 table_size tiny = 2
 
+-- The three steps of the mapping call that `map_pages` makes (`to_map`).
+pub data MapStep : Type 0 where
+  asks_pages zeroes_pages tells_start : MapStep
+
 pub data Op : Type 0 where
   pages : Sizes → PageStep → Op
+  mapping : MapStep → Op
   closes : Op  -- a call of `mprotect` with PROT_NONE
   chip : Instr → Op
   only_returns : Op
@@ -110,6 +115,26 @@ to_tell = 0x100000021
 abbrev pub to_close : ℕ
 to_close = 0x100000022
 
+-- **A call of `_kernelrpc_mach_vm_map_trap`, in three steps**, at `pc`, `pc + 2 ^ 64` and `pc + 2 ^ 65`. The arguments are the task in X0,
+-- where the start goes in X1, the size in X2, then the mask, the flags and the protection, none of which these words look at. The first step
+-- marks the pages in the table, as `takes` does with the size from X2, and leaves in X0 the start or `no_pages`. The second stores zeros to
+-- them, as `clears` does. The third is one plain write of 8 bytes at X1 and returns to X30: if the call got pages they are the start, and the
+-- answer is 0; else they are any bytes and the answer is any number whose low half, the `kern_return_t`, isn't 0. A failed call may leave
+-- anything in those 8 bytes (`WritesStart` in `arm64/darwin/specs`).
+--
+-- **The kernel also reads the 8 bytes at X1**, and no step here does: a step has one access, and the first already updates the table. It may be
+-- left out because `MayMap` in `arm64/darwin/specs` asks, at the place where the call is made, that they are the caller's own (`MayUse`):
+-- mapped, readable and no other thread's to write. So a read there races with nothing. That the pages start where the mask allows is said
+-- where the chip's mapping is (`Maps`), not here.
+abbrev pub to_map : ℕ
+to_map = 0x100000023
+
+abbrev pub to_map_zeros : ℕ
+to_map_zeros = 0x100000024
+
+abbrev pub to_map_start : ℕ
+to_map_start = 0x100000025
+
 abbrev pub to_take : ℕ
 to_take = 0x100000002
 
@@ -146,11 +171,15 @@ op_of word =
         (cond (eqb word to_create) (some creates)
           (cond (eqb word to_tell) (some tells)
           (cond (eqb word to_close) (some closes)
-            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))))))
+          (cond (eqb word to_map) (some (mapping asks_pages))
+          (cond (eqb word to_map_zeros) (some (mapping zeroes_pages))
+          (cond (eqb word to_map_start) (some (mapping tells_start))
+            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))))))))
 
 -- Whether a number in the program's place is for a call and is no word.
 abbrev pub is_for_call : (word : ℕ) → Bool
-is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close || is_silent word
+is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close
+      || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start || is_silent word
 
 -- The model has registers past X31 that no word reads or writes. X32 to X127 are left to what the chip keeps there (`Chip.antt`: the thread's
 -- error and its ID), and a call keeps them. From X128 on they are what the system will answer, whatever that is: X128 to X159 say what the
@@ -272,7 +301,32 @@ mod _ (its : Sizes) where
   after_pages spoils s _ = next_in_call (s.x 0) s
   after_pages gives s _ = returned s
 
+-- The mapping call's size is in X2. `takes` and `clears` look for it in X1.
+abbrev pub sized : Registers → Registers
+sized s = record s { x = λ n. cond (eqb n 1) (s.x 2) (s.x n) }
+
+-- What the mapping call answers if it got no pages: a number whose low half isn't 0.
+abbrev pub not_mapped : Registers → ℕ
+not_mapped s = cond (eqb (answer s 70 % 2 ^ 32) 0) 1 (answer s 70)
+
+abbrev pub map_access : MapStep → Registers → Option Access
+map_access asks_pages s = page_access macos takes (sized s)
+map_access zeroes_pages s = page_access macos clears (sized s)
+map_access tells_start s = some (writes (s.x 1 % 2 ^ 64) 8)
+
+abbrev pub map_sets : MapStep → Registers → Bytes → (address : ℕ) → ℕ
+map_sets asks_pages s bytes = page_sets macos takes (sized s) bytes
+map_sets zeroes_pages s bytes = page_sets macos clears s bytes
+map_sets tells_start s _ = λ a.
+    cond (eqb (s.x 0) no_pages) (answer s (72 + (a - s.x 1 % 2 ^ 64)) % 256) (s.x 0 / 256 ^ (a - s.x 1 % 2 ^ 64) % 256)
+
+abbrev pub after_map : MapStep → Registers → Bytes → Registers
+after_map asks_pages s bytes = next_in_call (granted macos (sized s) bytes) s
+after_map zeroes_pages s _ = next_in_call (s.x 0) s
+after_map tells_start s _ = returned_with (cond (eqb (s.x 0) no_pages) (not_mapped s) 0) s
+
 abbrev pub accesses_of : Op → Registers → Option Access
+accesses_of (mapping it) s = map_access it s
 accesses_of (chip i) s = access_of i s
 accesses_of (pages its it) s = page_access its it s
 accesses_of only_returns _ = none
@@ -287,6 +341,7 @@ kept_byte s offset = answer s 69 / 256 ^ offset % 256
 
 -- Only the bytes of the access count, so it needn't say of the others that they stay.
 abbrev pub sets : Op → Registers → Bytes → (address : ℕ) → ℕ
+sets (mapping it) s bytes = map_sets it s bytes
 sets (chip i) s bytes = set_bytes i s bytes
 sets (pages its it) s bytes = page_sets its it s bytes
 sets only_returns _ bytes = bytes
@@ -296,6 +351,8 @@ sets (silently _) _ bytes = bytes
 sets closes s _ = λ a. kept_byte s (a - s.x 0 % 2 ^ 64)
 
 abbrev pub carries_out : Op → Machine → Machine
+carries_out (mapping it) now =
+    record { registers = after_map it now.registers now.bytes; bytes = map_sets it now.registers now.bytes }
 carries_out (chip i) now = execute i now
 carries_out (pages its it) now =
     record { registers = after_pages its it now.registers now.bytes; bytes = page_sets its it now.registers now.bytes }
