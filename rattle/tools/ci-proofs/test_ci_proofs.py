@@ -5,7 +5,7 @@
 It takes a stand-in for the compiler, so it needs no prover and checks no proof. The stand-in accepts every step, but for the
 wrong variants, which it refuses where prove.py asks for that. Then the commands of `prove.py OUT --slow` are compared
 with those of the jobs, word for word."""
-import collections, concurrent.futures, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, time, unittest, unittest.mock
+import collections, concurrent.futures, contextlib, functools, io, json, os, re, subprocess, sys, tempfile, time, types, unittest, unittest.mock
 sys.dont_write_bytecode = True
 # The workflow sets these for all of its steps, and ci_proofs.py reads the first two when it is loaded. A test chooses its mode itself.
 for name in ("PUT_TOGETHER", "FROM_NOTHING", "REUSE", "GITHUB_STEP_SUMMARY"): os.environ.pop(name, None)
@@ -834,6 +834,33 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                                      ([("arm64-wrong (3)", "failure")], {"arm64-wrong-3": " "}, {}, "each with a reason"),
                                      ([], {}, {"status": "in_progress"}, "hasn't ended"), ([], {}, {"commit": "d"}, "is of commit d")):
             with self.subTest(why), self.assertRaisesRegex(SystemExit, why): ended(red, said, **more)
+
+    def test_a_job_with_wrong_variants_goes_on_after_a_bad_row(self):
+        class Surprise(Exception): pass
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/tree"); put(at + "/source", "right"); os.symlink(at + "/source", at + "/tree/file")
+            rows = [("first", "bad"), ("second", "good"), ("third", "bad"), ("fourth", "good")]
+            def wrong_theorems(tree, proof):  # as prove.py's: it stops at its first bad row, and leaves the tree changed
+                for name, kind in prove.WRONG_THEOREMS:
+                    self.assertTrue(os.path.islink(tree + "/file"), f"{name} sees the change of the row before")
+                    os.remove(tree + "/file"); put(tree + "/file", "wrong"); put(tree + "/more", name)
+                    if kind == "bad": raise Surprise(f"{name}: refused, but that shows nothing: x")
+                    print(f"refused in here: {name}"); os.remove(tree + "/file"); os.remove(tree + "/more"); os.symlink(at + "/source", tree + "/file")
+            def wrong_programs(tree, proof):  # its second list is built together
+                for name, *_ in prove.WRONG_PROGRAMS: print(f"refused in there: {name}")
+                raise Surprise("an error in the wrong code of codegen shows nothing: y")
+            prove = types.SimpleNamespace(OUT=at, Surprise=Surprise, Proof=lambda *_: None, WRONG_WORDS=[], WRONG_THEOREMS=list(rows), wrong_theorems=wrong_theorems,
+                                          wrong_programs=wrong_programs, WRONG_PROGRAMS=[("a program",)], WRONG_CODE=[("one code",), ("another",)])
+            steps, heard = [], io.StringIO()
+            with unittest.mock.patch.multiple(ci_proofs, of_order=lambda _: set(), measured=lambda *_: None,
+                                              group=lambda *_: [*(("theorem", n) for n, _ in rows), ("several", "wrong_programs")]), \
+                    contextlib.redirect_stdout(heard), self.assertRaises(Surprise) as end:
+                ci_proofs.wrong(prove, at + "/tree", "arm64-wrong-1", types.SimpleNamespace(step=lambda name, *_: steps.append(name)))
+            self.assertEqual(str(end.exception).split("in the log: ")[1], "first; third; wrong_programs: all of one code, another")
+            self.assertEqual(steps, ["arm64 wrong one refused: second", "arm64 wrong one refused: fourth", "arm64 wrong one refused: a program, a program"])
+            self.assertEqual(os.readlink(at + "/tree/file"), at + "/source"); self.assertFalse(os.path.exists(at + "/tree/more"))
+            self.assertEqual(text_of(at + "/source"), "right")
+            for name in ("first", "third"): self.assertIn(f"FAILED: {name}: refused", heard.getvalue())
 
     def test_no_step_of_a_job_that_failed(self):
         with tempfile.TemporaryDirectory() as at:

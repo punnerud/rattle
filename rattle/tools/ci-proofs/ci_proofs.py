@@ -869,11 +869,71 @@ def run_script(job, out, result):
         if failed: raise prove.Surprise(f"wrong variants that show nothing, with the reasons in the log: {'; '.join(failed)}")
 
 
+def snapshot(tree):
+    """Each link of the tree with what it points to, and each file with what is in it."""
+    found = {}
+    for at, folders, files in os.walk(tree):
+        for n in folders + files:
+            path = os.path.join(at, n)
+            if os.path.islink(path): found[path] = ("link", os.readlink(path))
+            elif n in files:
+                with open(path, "rb") as f: found[path] = ("file", f.read())
+            else: found[path] = ("folder", None)
+    return found
+
+
+def put_back(tree, before):
+    """prove.py's functions change the tree, and most don't put it back if they stop. The next row must see none of that."""
+    now = snapshot(tree)
+    for path in sorted(set(now) | set(before), key=len):  # a folder before what is in it
+        kind, it = before.get(path, (None, None))
+        if now.get(path) == (kind, it) and os.path.lexists(path): continue
+        if os.path.isdir(path) and not os.path.islink(path): shutil.rmtree(path)
+        elif os.path.lexists(path): os.remove(path)
+        if kind == "link": os.symlink(it, path)
+        elif kind == "folder": os.makedirs(path, exist_ok=True)
+        elif kind == "file":
+            with open(path, "wb") as f: f.write(it)
+
+
+# Rows that prove.py builds together, so that nothing says which of them a failure is about.
+TOGETHER_BUILT = ("WRONG_CODE", "WRONG_ORDER")
+
+
+def row_name(listed, row):
+    """A row of one of prove.py's lists, by the name that its function prints."""
+    return f"a wrong step in {row[1]}" if listed == "WRONG_STEPS" else row[1] if listed == "WRONG_THREADS" else row[0]
+
+
+def one_by_one(prove, what, call, lists, done, bad, back):
+    """Runs one of prove.py's functions for wrong variants. It stops at its first bad row, so then it runs again for the rows after that
+    one, until none are left. Each bad row is added to `bad`. `lists` are those of prove.py's that the function reads, in the order in
+    which it tries their rows, and `done` has the names that it has printed. `back` puts the tree back."""
+    while True:
+        try: return call()
+        except prove.Surprise as e:
+            said = str(e)
+            print(f"FAILED: {said}", flush=True)
+            back()
+        left = [(listed, row_name(listed, row)) for listed in lists for row in getattr(prove, listed) if row_name(listed, row) not in done]
+        named = [it for it in left if said.startswith(it[1].removeprefix("a wrong step in ") + ":")]
+        # The rows are tried in turn, so the first that has printed nothing is the bad one, unless the message names another.
+        first = (named or left or [(None, what)])[0]
+        unknown = first[0] in TOGETHER_BUILT or said.startswith("the control") or first[0] == "WRONG_STEPS" and not named
+        if not left or unknown:  # nothing says which row it is, or one more run would end the same way
+            bad.append(f"{what}: all of {', '.join(name for _, name in left)}" if left else what)
+            return None
+        bad.append(first[1])
+        for listed in lists:
+            setattr(prove, listed, [row for row in getattr(prove, listed) if row_name(listed, row) not in done and (listed, row_name(listed, row)) != first])
+        if not any(getattr(prove, listed) for listed in lists): return None
+
+
 def wrong(prove, tree, job, result):
-    unseen = of_order(prove)
+    unseen, done, bad = of_order(prove), set(), []
     def see(line):
-        if m := re.fullmatch(r"accepted: control, (.*)", line): result.step(said_accepted(prove, m[1]) if m[1] in unseen else f"arm64 control accepted: {about}{m[1]}")
-        elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): result.step(f"arm64 wrong one refused: {about}{m[1]}")
+        if m := re.fullmatch(r"accepted: control, (.*)", line): done.add(m[1]); result.step(said_accepted(prove, m[1]) if m[1] in unseen else f"arm64 control accepted: {about}{m[1]}")
+        elif m := re.fullmatch(r"refused in [^:]*: (.*)", line): done.add(m[1]); result.step(f"arm64 wrong one refused: {about}{m[1]}")
     about = ""
     prove.run = measured(result)
     proof = prove.Proof(tree, prove.OUT + "/proved")
@@ -883,16 +943,19 @@ def wrong(prove, tree, job, result):
     prove.WRONG_THEOREMS = [w for w in prove.WRONG_THEOREMS if w[0] in of("theorem")]
     system = [w for w in getattr(prove, "WRONG_SYSTEM", ()) if w[0] in of("system")]
     threads = [w for w in getattr(prove, "WRONG_THREADS", ()) if w[1] in of("threads")]
+    before = snapshot(tree)
+    def tried(what, call, *lists): one_by_one(prove, what, call, lists, done, bad, lambda: put_back(tree, before))
     with contextlib.redirect_stdout(Lines(sys.stdout, see)):
-        if prove.WRONG_WORDS: prove.wrong_words(tree, proof)
-        if prove.WRONG_THEOREMS: prove.wrong_theorems(tree, proof)
-        if system: prove.WRONG_SYSTEM = system; prove.wrong_system(tree, proof)
-        if threads: prove.WRONG_THREADS = threads; prove.wrong_threads()
+        if prove.WRONG_WORDS: tried("wrong_words", lambda: prove.wrong_words(tree, proof), "WRONG_WORDS")
+        if prove.WRONG_THEOREMS: tried("wrong_theorems", lambda: prove.wrong_theorems(tree, proof), "WRONG_THEOREMS")
+        if system: prove.WRONG_SYSTEM = system; tried("wrong_system", lambda: prove.wrong_system(tree, proof), "WRONG_SYSTEM")
+        if threads: prove.WRONG_THREADS = threads; tried("wrong_threads", lambda: prove.wrong_threads(), "WRONG_THREADS")
         for name in SINGLE:
-            if name in of("single"): getattr(prove, name)(tree, proof)
+            if name in of("single"): tried(SINGLE[name], lambda: getattr(prove, name)(tree, proof))
         for name in of("several"):
             about = SEVERAL[name][0] + ", "
-            getattr(prove, name)(tree, proof)
+            tried(name, lambda: getattr(prove, name)(tree, proof), *(l for l in SEVERAL[name][1] if hasattr(prove, l)))
+    if bad: raise prove.Surprise(f"wrong variants that failed or show nothing, with the reasons in the log: {'; '.join(bad)}")
 
 
 def model(prove, result):
@@ -911,19 +974,24 @@ def model(prove, result):
     # An older script has no lemmas by name, and then the module has to do.
     if hasattr(prove, "not_in_claim"): missing = {name for name, *_ in prove.WRONG_MODEL for it in prove.not_in_claim(tree, said) if it.startswith(name + ": ")}
     else: missing = {name for name, *_, module in prove.WRONG_MODEL if module not in prove.refused_in(said)}
+    bad = []
     for name, *_, module in prove.WRONG_MODEL:
         if code and name not in missing: result.step(f"arm64 wrong model refused by the proofs: {name}"); print(f"refused in {module}: {name}")
-        else: raise prove.Surprise(f"the wrong model wasn't refused in {module}: {name}")
+        else: bad.append(f"{name}, in {module}")
+    if bad: raise prove.Surprise(f"the wrong model wasn't refused: {'; '.join(bad)}")
 
 
 def hardware(prove, result):
     if (sys.platform, os.uname().machine) != ("darwin", "arm64"): raise prove.Surprise("only an ARM64 Mac can run these instructions")
+    done, bad = set(), []
     def see(line):
-        if m := re.fullmatch(r"refused by this Mac in \d+ of \d+ cases: (.*)", line): result.step(f"hardware wrong model refused: {m[1]}")
+        if m := re.fullmatch(r"refused by this Mac in \d+ of \d+ cases: (.*)", line): done.add(m[1]); result.step(f"hardware wrong model refused: {m[1]}")
         elif line.startswith("the model agrees with this Mac"): result.step("hardware model agrees")
         elif line.startswith("refused"): raise prove.Surprise(f"a line that no step comes from: {line}")
     with contextlib.redirect_stdout(Lines(sys.stdout, see)):
-        prove.hardware(); prove.wrong_model(False)
+        prove.hardware()
+        one_by_one(prove, "wrong_model", lambda: prove.wrong_model(False), ("WRONG_MODEL", "WRONG_RICHER"), done, bad, lambda: None)  # each lays a tree of its own
+    if bad: raise prove.Surprise(f"wrong models that this Mac didn't show: {'; '.join(bad)}")
     own_checks.run_memory(result)
 
 
