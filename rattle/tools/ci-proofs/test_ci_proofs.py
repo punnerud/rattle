@@ -760,6 +760,16 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                                     ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares calls_are_outside"),
                                     ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
             with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
+        # A name that no source has, as in the two rows that run 51665253872 didn't count. One that the row declares itself passes.
+        word = "pop_word = 0xF8408490"
+        def rows_with(new):
+            load = ci_proofs.load
+            def with_row(out="/none"):
+                its = load(out); its.WRONG_WORDS = [*its.WRONG_WORDS, ("a row of the test", word, new, "Words")]; return its
+            with unittest.mock.patch.object(ci_proofs, "load", with_row): return [f for f in told() if "a row of the test" in f or "brings in" in f]
+        self.assertEqual([f.split(": no source has the name ")[1] for f in rows_with(word + " given is_far_word")], ["is_far_word, which the row brings in"])
+        self.assertEqual(rows_with(word + " given is_far_word\n  is_far_word : ℕ"), [])
+        self.assertEqual(rows_with(word + " (λ is_far_word. is_far_word) -- and is_near_nothing"), [])
         load = ci_proofs.load
         def with_another(out="/none"): its = load(out); its.WRONG_ANOTHER = [("one", 2)]; return its
         with unittest.mock.patch.object(ci_proofs, "load", with_another): self.assertIn("doesn't know the shape of WRONG_ANOTHER", told()[0])
@@ -1119,6 +1129,23 @@ import recheck; print(*recheck.left_out([l.split("\\t")[0] for l in open(recheck
             with self.assertRaises(SystemExit): ci_proofs.run_library(ci_proofs.Result("library", at + "/all"), at + "/all", ["true"])
         self.assertIn("std's own macOS layer isn't read", ci_proofs.told_library(["library"])[0])
         self.assertIn("weren't checked here", ci_proofs.told_library(["arm64"])[0])
+
+    def test_which_rows_to_try(self):
+        import rows_to_try as its
+        source = 'A = "a.antt"\nWRONG = [\n    ("one", A, "x", "y", None),\n    ("two", "b", "x", "y", "c d"),\n]\n'
+        rows, others = its.rows_of(source)
+        self.assertEqual(sorted(rows), ["one", "two"])
+        self.assertNotEqual(rows["one"], its.rows_of(source.replace("a.antt", "z.antt"))[0]["one"])  # a name that the row uses
+        self.assertEqual(rows["two"], its.rows_of(source.replace('"x", "y", None', '"x", "z", None'))[0]["two"])
+        lemma = "  pub f : A\n  f = g\n      h\n\n  pub i : B\n  i = f\n"
+        self.assertEqual(its.lemma_at(lemma, "f"), "  pub f : A\n  f = g\n      h")
+        self.assertNotEqual(its.lemma_at(lemma, "f"), its.lemma_at(lemma.replace("      h", "      j"), "f"))
+        self.assertEqual(its.lemma_at(lemma, "f"), its.lemma_at(lemma.replace("i = f", "i = g"), "f"))
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/all/result-x"); os.makedirs(at + "/logs"); put(at + "/all/result-x/x.json", '{"commit": "c"}')
+            put(at + "/logs/o3-wrong-1.log", "refused by a contracts, at p/Q.antt:3: one\naccepted, as the control has to be: two\nFAILED: x\n")
+            put(at + "/logs/quick-wrong-1.log", "refused in Q, at p/Q.antt:4: three\naccepted: four\n")
+            self.assertEqual(its.said_last(at), ("c", {("o3", "one"): ("p/Q.antt", 3), ("o3", "two"): None, ("quick", "three"): ("p/Q.antt", 4), ("quick", "four"): None}))
 
     def test_ci_proofs(self):
         for bad in ("", "arm", "recheck", "all arm64"):
