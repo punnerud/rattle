@@ -51,12 +51,13 @@ theorem of the Darwin wrappers (`program_follows`) is about a start and routines
 
 Left out of the two halves too:
 
-| Call | Why |
-| --- | --- |
-| `report` | the runtime makes it itself. The table has no row for it |
-| `readv`, `writev` and the other vectored calls, `sendmsg`, `recvmsg` | their memory is that of a list's buffers, which a row's kinds don't say |
-| `pread` of no bytes at offset 0 | what is assumed of `_pread` there calls it a `read` with no room, so the row's assumption can't stand beside it |
-| `read`, `write`, `exit` | not rows of the assumption. `read` and `write` are assumed by `IsDarwin`, but not yet proved over the routines by name, and `exit` isn't either |
+- The call `report`, which the runtime makes itself. The table has no row for it.
+- `readv`, `writev` and the other vectored calls, `sendmsg` and `recvmsg`: their memory is that of a list's buffers,
+  which a row's kinds don't say.
+- `pread` of no bytes at offset 0: what is assumed of `_pread` there calls it a `read` with no room, so the row's
+  assumption can't stand beside it.
+- `read`, `write` and `exit` aren't rows of the assumption. `read` and `write` are assumed by `IsDarwin`, but not yet
+  proved over the routines by name, and `exit` isn't either.
 
 ## What macOS does that no row says
 
