@@ -15,13 +15,14 @@ ghost { from std.List use map };
 
 use crate::ids::Ids;
 use crate::{bodies, config, notes};
-use backend::{Built, Config, Program, Retry};
+use backend::{Built, Config, Program, Retry, Scope};
 use chosen::Chosen;
 use cli::arguments::{Arguments, Level};
 use cli::{disk, messages, mir_file, steps};
 use codegen::{BuildError, NoBackend, Unit};
 use o3_worker::Worker;
-use object::Rope;
+use mir_library::Bodies;
+use object::{Object, Rope};
 use pool::Pool;
 use prover::Verdict;
 use rewrite::Rewrite;
@@ -107,7 +108,7 @@ pub fn write_mir(arguments: &Arguments<'_>, verdict: Verdict, ids: Ids) -> Resul
 /// For arm64 macOS. It compiles the MIR that the verdict verified, and no source. With --baseline, `mac_objects`: the objects
 /// that it hands to the writer hold the verified crates, and the baseline generator writes the code. With -O3,
 /// `optimized_mac_objects`: the passes over MIR run first, and each function gets O3's, Quick's or the baseline's code, in that
-/// order. That the file has
+/// order. A failure is tried again with less, as `Config::give_up` says, like a build for Linux. That the file has
 /// the objects, and that the process does as the MIR says, is trusted: the runtime's routines call C (runtime/darwin), and
 /// no theorem covers the writer.
 #[never_panics]
@@ -125,34 +126,72 @@ pub fn write_mach_program(
     // Reading the files refuses those that were built with other limits, as the verdict for Linux does.
     let hints = bodies::read_all(&arguments.bodies, verdict.limits())?;
     let objects = if let Level::O3 = arguments.level() {
-        let workers = config::workers(arguments, config::of_whole_build(arguments), pool)?;
-        let profile = Worker::profile_of(&workers);
-        let mut backends = Chosen::several(workers);
-        let optimized = mac_objects::optimized_mac_objects(
-            verdict.crates(),
-            &hints,
-            verdict.main(),
-            verdict.limits(),
-            sizes,
-            arguments.is_whole_program,
-            &profile,
-            &mut backends,
-            pool,
-        );
-        if arguments.wants_notes() {
-            let (o3, quick, baseline) = counts_of(&backends);
-            note_generators(o3, quick, baseline);
-            if let Ok(it) = &optimized {
-                note_passes(rewritten_in(&it.runs), functions_in(verdict.crates()), functions_in(&it.units));
-            }
-        }
-        optimized.map(|it| it.objects)
+        optimized_objects(arguments, verdict, &hints, sizes, pool)?
     } else {
         let mut none: Vec<NoBackend> = Vec::new();
         mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, &mut none, pool)
     };
     ids.with_own()?;
     steps::write_mach_program(arguments, worded(arguments, objects)?, pool)
+}
+
+/// The objects of an -O3 build, after as many tries as it takes. The notes are of the last try.
+#[never_panics]
+#[unconfined]
+fn optimized_objects(
+    arguments: &Arguments<'_>,
+    verdict: &Verdict,
+    hints: &[Bodies],
+    sizes: RuntimeConfig,
+    pool: &Pool,
+) -> Result<Result<Vec<Object>, BuildError>, String> {
+    let mut config = config::of_whole_build(arguments).for_mac_objects();
+    let workers = config::workers(arguments, config, pool)?;
+    let profile = Worker::profile_of(&workers);
+    let mut backends = Chosen::several(workers);
+    let mut retries = Vec::new();
+    let (outcome, before) = loop {
+        let before = counts_of(&backends);
+        let Some(optimizer) = config.optimizer_mut() else {
+            return Err(String::from("error: -O3 has no MIR optimizer"));
+        };
+        let outcome = mac_objects::optimized_mac_objects(
+            verdict.crates(),
+            hints,
+            verdict.main(),
+            verdict.limits(),
+            sizes,
+            matches!(optimizer.scope, Scope::WholeProgram),
+            optimizer.rewrites,
+            &mut optimizer.removes_atomics,
+            &profile,
+            &mut backends,
+            pool,
+        );
+        match outcome {
+            Ok(it) => break (Ok(it), before),
+            Err(error) => match config.give_up(&error) {
+                Some(without) => retries.push(Retry { without, error }),
+                None => break (Err(error), before),
+            },
+        }
+    };
+    if arguments.refuses_fallback {
+        check_optimized(&retries)?;
+    }
+    notes::of_retries(&retries)?;
+    if arguments.wants_notes() {
+        let (after, earlier) = (counts_of(&backends), before);
+        note_generators(
+            after.0.saturating_sub(earlier.0),
+            after.1.saturating_sub(earlier.1),
+            after.2.saturating_sub(earlier.2),
+        );
+        if let Ok(it) = &outcome {
+            note_passes(rewritten_in(&it.runs), functions_in(verdict.crates()), functions_in(&it.units));
+        }
+    }
+    Ok(outcome.map(|it| it.objects))
 }
 
 #[never_panics]
