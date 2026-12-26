@@ -37,6 +37,7 @@ WRONG = [
     ("is_load_after", "0xF8400400", "0xF8400C00", "LDR that moves the base first"),
     ("is_store_before", "0xF8000C00", "0xF8000400", "STR that moves the base afterwards"),
     ("is_load_near", "0xF8400000", "0xF8400C00", "LDR that moves the base"),
+    ("is_swap", "0xF8E08000", "0xF8208000", "SWP, which orders nothing"),
     ("is_jump", "0x14000000", "0x94000000", "BL"),
     ("is_call", "0x94000000", "0x14000000", "B, which leaves no return address"),
     ("is_jump_if", "0x54000000", "0x54000010", "BC.cond"),
