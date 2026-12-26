@@ -47,6 +47,7 @@ demo runs in a separate host. AnTT checks the [migration model](hotswap/README.m
 **[Trace a running program back to its code](rattle/tools/trace-back/README.md)** · Mark something on a program's page, get the
 code behind it, change it and swap it in. An experimental development tool, for programs written with its `traceable` crate.
 The Homebrew package has both tools as [`rattle-live` and `rattle-trace`](rattle/tools/trace-back/README.md#write-your-own-program).
+[`show-asm`](rattle/tools/show-asm/README.md) prints a function's source, MIR and ARM64 assembly. It's a viewing aid that checks nothing.
 
 **[Call Rattle from Python](rattle/tools/python/README.md)** · Build a Rattle file and call it with typed
 arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with
@@ -60,6 +61,8 @@ under Node or in a browser page. Experimental, not verified. No threads or socke
 [`redundant`](rattle/library/redundant/README.md) library and compare the answers. The page lists what it can't catch.
 
 [Compare Apple Silicon ports](rattle/docs/MACOS-PORTS.md#apple-silicon-comparison) · Side-by-side table of installation, code generation, libraries and proof coverage.
+
+**Contributions are welcome**, as an [issue](https://github.com/punnerud/rattle-mpe/issues) or a pull request. Best of all is finished code with a test.
 
 ## Status
 

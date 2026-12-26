@@ -2,8 +2,9 @@
 
 We reviewed the other ports on 21 December 2026, and roscopeco's again and qubitpage's for the first time on 24 December.
 For those two we read their own documentation, not all of the code. These are independent community projects.
-We checked the linked sources and release notes. We ran the local tests
-for this fork only. We have no common performance benchmark for these ports.
+We checked the linked sources and release notes. On 25 December we also
+[ran two of them](#local-runs-of-two-other-ports) on the same test programs
+as this fork's release. We have no common performance benchmark for these ports.
 
 ## Apple Silicon comparison
 
@@ -26,6 +27,32 @@ Source builds can include features absent from downloadable releases.
 | Several threads on ARM64 | Being proved. Nothing yet for a finished program | — | Open | — | Reported: proved to show nothing that x86-64 wouldn't |
 | Full proof through macOS execution | Open | — | — | — | — |
 
+## Local runs of two other ports
+
+43 of Anthropic's test programs, chosen before any result, on one M3 Pro Mac.
+We compared output and exit status with the originals for x86-64 Linux. We
+checked no proofs, and these runs say nothing about speed.
+
+| Port and revision | How we ran it | Level | Same output and status | Same output, other status | Other output | Not built |
+| --- | --- | --- | --- | --- | --- | --- |
+| This fork, release `2026-12-23c` | As released | Baseline | 41 | 0 | 1 | 1 |
+| [jiayaoqijia 6f643b6](https://github.com/jiayaoqijia/rattle-arm/tree/6f643b6323fa82343b125f7f9de2774684f40852) | Front end built by this fork, their `mirc`, Clang | `-O2` | 31 | 0 | 1 | 11 |
+| [qubitpage 31a6c67](https://github.com/qubitpage/rattle-windows/tree/31a6c67d5a6d033e9030105f54adb5ca9afe2735) | Sources built by this fork | No `-O3` | 36 | 5 | 1 | 1 |
+| | | `-O3` | 35 | 5 | 1 | 2 |
+
+- The one other output is `net/options` in each case. macOS refuses its multicast send.
+- The five other statuses are panics: qubitpage documents status 101 for them on macOS.
+- This fork's one program not built is `extend_impls`, run as a single file. It
+  builds and matches through a crates file. jiayaoqijia refuses it the same way;
+  we did not try a crates file there.
+- The other programs not built passed our 40 minute limit. Both ports' compilers
+  were built by this fork without optimization, on a busy Mac, so this says
+  nothing about their own builds. For jiayaoqijia we also added the Mac target
+  to one generated file.
+- qubitpage reports 464 of 466 programs the same on an M4; we did not repeat
+  that. We did reproduce its `linked.py` result for one program, at both levels.
+- jiayaoqijia reports 906 test programs passing; we did not repeat that.
+
 ## Evidence by project
 
 Each date records our review of a specific revision. **Source** means we inspected
@@ -34,7 +61,7 @@ Neither label indicates that we reproduced a build or reran another port’s pro
 
 | Reviewed | Revision | Evidence and limit |
 | --- | --- | --- |
-| 2026-12-24 | [qubitpage 31a6c67](https://github.com/qubitpage/rattle-windows/blob/31a6c67d5a6d033e9030105f54adb5ca9afe2735/docs/apple/TESTS.md) | **Reported** · On an M4 with macOS 26.7.4, 464 of Anthropic's 466 test programs do what they do on Linux, without optimization and with `-O3`. The other two concern multicast and where macOS places memory. Its [proof page](https://github.com/qubitpage/rattle-windows/blob/31a6c67d5a6d033e9030105f54adb5ca9afe2735/docs/proof/README.md) describes a chain of proofs and checks with different tools, and says that no single theorem covers a whole ARM64 program. We haven't run it. |
+| 2026-12-24 | [qubitpage 31a6c67](https://github.com/qubitpage/rattle-windows/blob/31a6c67d5a6d033e9030105f54adb5ca9afe2735/docs/apple/TESTS.md) | **Reported** · On an M4 with macOS 26.7.4, 464 of Anthropic's 466 test programs do what they do on Linux, without optimization and with `-O3`. The other two concern multicast and where macOS places memory. Its [proof page](https://github.com/qubitpage/rattle-windows/blob/31a6c67d5a6d033e9030105f54adb5ca9afe2735/docs/proof/README.md) describes a chain of proofs and checks with different tools, and says that no single theorem covers a whole ARM64 program. We ran [43 of the programs](#local-runs-of-two-other-ports), and none of its proofs. |
 | 2026-12-24 | [roscopeco cb28981](https://github.com/roscopeco/rattle/blob/cb28981dcc34a01d8035333fde5a26f67d647afd/rattle/compiler/backend/arm64/README.md) | **Reported** · New since the review below: the standard library's proofs pass against a table of macOS's functions, and the Mach-O file is proved to load as the linker's program, by a model of a macOS process. Its README lists as open: what the runtime does, the process, the passes over MIR, the optimizing generator and threads. We haven't run it. |
 | 2026-12-23 | [roscopeco 297ec18](https://github.com/roscopeco/rattle/blob/297ec1809/rattle/compiler/backend/arm64/README.md) | **Reported** · The compiler builds itself with its own ARM64 generator, `std` calls macOS with proved signatures, a program's claim is checked with macOS as its host, and the Mach-O writer never panics. Its README says what is left: the runtime, the process, the loader, thread memory order and the optimizing generator. We haven't run it. |
 | 2026-12-22 | [81ec661](https://github.com/punnerud/rattle-mpe/commit/81ec66151) | **Run** · Both direct entry calls passed the [instruction-fetch proof](../tools/arm64-port/M7-validate-leaf/FetchSlide.antt) for all admissible slides of `__TEXT`. This assumes the loader preserves the mapping. |
