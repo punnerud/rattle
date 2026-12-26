@@ -172,7 +172,11 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
 
   -- The word after the call of `main`.
   abbrev pub ends_at : ℕ
-  ends_at = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle
+  ends_at = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle
+
+  -- The loop that fills in the pointers in statics.
+  abbrev pub pointing_at : ℕ
+  pointing_at = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.middle
 
   -- Where the six words point, with the copy at `new`.
   abbrev pub bounds_words : (arguments variables : List (List ℕ)) (new : ℕ) → List ℕ
@@ -212,6 +216,37 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
     pub jumps_stack :
         IsJump image (stack_at + 272) (linked.address (Symbol.Runtime Runtimes.Overflow))
     pub has_trap : HasWord image (linked.address (Symbol.Runtime Runtimes.Overflow)) break_word
+
+  -- The linker's list of the pointers in statics, which the start fills in before `main`.
+  pub record HasPointers (image : Image) (ram : ℕ → ℕ)
+      (readable writable stacked : (address : ℕ) → Bool) : Type 0 where
+    pub entries : List Entry
+    pub finds_base :
+        Points image pointing_at 9 (linked.address (Symbol.Marker Markers.LoadAddress))
+    pub finds_start :
+        Points image (pointing_at + 8) 10 (linked.address (Symbol.Marker Markers.PointersStart))
+    pub finds_end :
+        Points image (pointing_at + 16) 11 (linked.address (Symbol.Marker Markers.PointersEnd))
+    pub listed : IsListed readable writable ram
+        (linked.address (Symbol.Marker Markers.LoadAddress))
+        (linked.address (Symbol.Marker Markers.PointersEnd)) entries
+        (linked.address (Symbol.Marker Markers.PointersStart))
+    pub end_is_low : linked.address (Symbol.Marker Markers.PointersEnd) < 2 ^ 47
+    -- The list is loaded, and nothing before the loop writes there.
+    pub list_is_apart : (address : ℕ)
+        → linked.address (Symbol.Marker Markers.PointersStart) ≤ address
+        → address < linked.address (Symbol.Marker Markers.PointersEnd)
+        → (readable address ≡ true) × (stacked address ≡ false)
+          × (in_range (range (linked.address (Symbol.Runtime Runtimes.Settings)) 24) address
+              ≡ false)
+          × (in_range (range (linked.address bounds_symbol) 48) address ≡ false)
+    -- No pointer lies in what the image keeps fixed, in the settings or in the bounds.
+    pub spares : (memory : ℕ → ℕ) (address : ℕ)
+        → (is_some (image.bytes address)
+            || in_range (range (linked.address (Symbol.Runtime Runtimes.Settings)) 24) address
+            || in_range (range (linked.address bounds_symbol) 48) address) ≡ true
+        → filled_in (linked.address (Symbol.Marker Markers.LoadAddress)) entries memory address
+          ≡ memory address
 
   -- `mprotect`, which only `HasThreads` has a row for (`serves_close` and `returns`). A program without threads is to
   -- assume no more of threads than this.
@@ -358,7 +393,12 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         (may : MayCall quiet may_call process.registers.sp)
         -- A function of libSystem may be called where there is room for it, as `Correct.antt` has it.
         (may_room : (name : Name) (at : ℕ) → has_library_room process.stack name at ≡ true
-          → may_call name at ≡ true) where
+          → may_call name at ≡ true)
+        (pointers : HasPointers host.image process.bytes host.is_loaded host.is_loaded_writable
+          (in_range process.stack)) where
+      abbrev pub load_at : ℕ
+      load_at = linked.address (Symbol.Marker Markers.LoadAddress)
+
       -- The state at `main`'s first instruction: its stack is mapped, and the word after the call is pushed.
       pub record AtMain (mapped : (address : ℕ) → Bool) (cpu : Cpu Registers) : Type 0 where
         -- The main stack's end, where the copy of the arguments and the environment begins.
@@ -373,11 +413,13 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         pub image_kept : (address n : ℕ) → host.image.bytes address ≡ some n → ram address ≡ n
         -- The copy, and the six words that point into it.
         pub before : ℕ → ℕ
+        -- Every pointer in a static then holds the load address and its target.
         pub copied : ram
-            ≡ with_words
-                (bounds_words process.arguments process.environment floor)
-                (linked.address bounds_symbol)
-                (with_copy process.arguments process.environment floor before)
+            ≡ filled_in load_at pointers.entries
+                (with_words
+                  (bounds_words process.arguments process.environment floor)
+                  (linked.address bounds_symbol)
+                  (with_copy process.arguments process.environment floor before))
         pub state :
             Knows (linked.address main) process.registers.sp
               [ (4, floor - 8), (14, 0), (15, floor - size + parts.reserved reserve) ]
@@ -740,7 +782,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
               is_started.comes_back before after count_symbol service result (inr refl) at served
                 resumed
 
-      -- From `RecordsBounds`'s first instruction: the six words, and the call of `main`.
+      -- From the loop that fills in the pointers, then the call of `main`.
       recording : (next : Process (processor_of (starting_chip moves quiet) abi))
           (after : Cpu Registers) (before : ℕ → ℕ) (new floor_size : ℕ) (words : List ℕ)
           → words ≡ bounds_words process.arguments process.environment new
@@ -748,7 +790,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
           → after.bytes
               ≡ with_words words (linked.address bounds_symbol)
                   (with_copy process.arguments process.environment new before)
-          → after.registers.pc ≡ found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle
+          → after.registers.pc ≡ pointing_at
           → after.registers.sp ≡ process.registers.sp
           → (after.registers.x 4 % 2 ^ 64 ≡ new) × (after.registers.x 14 % 2 ^ 64 ≡ 0)
             × (after.registers.x 15 % 2 ^ 64 ≡ new - floor_size + parts.reserved reserve)
@@ -760,11 +802,103 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
           → ((address n : ℕ) → host.image.bytes address ≡ some n
               → (address < new - 8) ⊎ (new ≤ address))
           → AreBytes after.bytes
+          → ((address : ℕ) → host.is_loaded address ≡ true
+              → in_range process.stack address ≡ false
+              → in_range (range (linked.address (Symbol.Runtime Runtimes.Settings)) 24) address
+                ≡ false
+              → in_range (range (linked.address bounds_symbol) 48) address ≡ false
+              → after.bytes address ≡ process.bytes address)
           → Early host AtMain next after.registers
       unfolding replicate
       recording next after before new floor_size words are_words seen holds at_call at_sp has sizes
-            stack_mapped image_kept image_outside are_bytes =
-          let loaded_call = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.first in
+            stack_mapped image_kept image_outside are_bytes stays =
+          let loaded_part = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.first.0 in
+          let low : pointing_at + 4096 < 2 ^ 47 =
+            omega only (loaded_part.is_inside, linking.is_low) in
+          let W = begin.fills_pointers.words in
+          let turning : HasWords host.image (pointing_at + 24) turn_words =
+            words_at (take 6 W) turn_words [] linking.has_code loaded_part refl (all_fit _ refl)
+              (inr refl, inl (omega only), (inr refl, inl (omega only),
+                (inr refl, inl (omega only), tt))) in
+          let listed_now = listed_moves {readable = host.is_loaded}
+                {writable = host.is_loaded_writable} process.bytes after.bytes load_at
+                (linked.address (Symbol.Marker Markers.PointersEnd)) pointers.entries
+                (linked.address (Symbol.Marker Markers.PointersStart))
+                (λ at above below.
+                  let apart = pointers.list_is_apart at above below in
+                  stays at apart.0 apart.1 apart.2 apart.3)
+                pointers.listed in
+          let filled_bytes = filled_in load_at pointers.entries after.bytes in
+          let (four, fourteen, fifteen) = has in
+          running quiet moves abi host AtMain {readable = host.is_loaded}
+            {writable = host.is_loaded_writable}
+            {Then = Knows (found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle) process.registers.sp
+              [ (4, new), (14, 0), (15, new - floor_size + parts.reserved reserve) ] filled_bytes}
+            {now = next} {cpu = after}
+            (within_loaded next.mapped host.is_loaded_writable (λ _ may. may))
+            seen
+            (fills_pointers {image = host.image} {readable = host.is_loaded}
+              {writable = host.is_loaded_writable} _ pointing_at process.registers.sp
+              loaded_part.is_aligned low turning load_at
+              (linked.address (Symbol.Marker Markers.PointersEnd)) pointers.end_is_low new 0
+              (new - floor_size + parts.reserved reserve) {now = after} after.bytes
+              pointers.entries (linked.address (Symbol.Marker Markers.PointersStart))
+              pointers.finds_base pointers.finds_start pointers.finds_end listed_now
+              (record {
+                at = at_call;
+                has_sp = at_sp;
+                has = (four, (fourteen, (fifteen, tt)));
+                has_ram = refl;
+              })
+              λ last done. arrives (record {
+                at = done.at ∙ omega only (found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.first.1);
+                has_sp = done.has_sp;
+                has = done.has;
+                has_ram = done.has_ram;
+              }))
+            λ last there next' same_mapped seen'.
+              let filled = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.first in
+              let image_filled : (address n : ℕ) → host.image.bytes address ≡ some n
+                    → filled_bytes address ≡ n =
+                λ address n is.
+                  pointers.spares after.bytes address (rw is refl)
+                  ∙ image_kept address n is in
+              calling next' last filled_bytes new floor_size seen'
+                (there.at ∙ sym filled.first ∙ sym filled.rest) there.has_sp
+                (there.has.0, there.has.1.0, there.has.1.1.0) sizes
+                (λ address inside.
+                  ap (λ (f : ℕ → Bool). f address) same_mapped ∙ stack_mapped address inside)
+                image_filled image_outside (filled_are load_at pointers.entries after.bytes are_bytes)
+                there.has_ram before words are_words holds
+
+      -- The call of `main`.
+      calling : (next : Process (processor_of (starting_chip moves quiet) abi))
+          (after : Cpu Registers) (now_ram : ℕ → ℕ) (new floor_size : ℕ)
+          → view host next ≡ after.bytes
+          → after.registers.pc ≡ found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle
+          → after.registers.sp ≡ process.registers.sp
+          → (after.registers.x 4 % 2 ^ 64 ≡ new) × (after.registers.x 14 % 2 ^ 64 ≡ 0)
+            × (after.registers.x 15 % 2 ^ 64 ≡ new - floor_size + parts.reserved reserve)
+          → (new % 16 ≡ 0) × (new < 2 ^ 47) × (16384 ≤ floor_size)
+            × (floor_size + 16384 ≤ new) × (parts.reserved reserve ≤ floor_size)
+          → ((address : ℕ) → in_range (range (new - floor_size) floor_size) address ≡ true
+              → next.mapped address ≡ true)
+          → ((address n : ℕ) → host.image.bytes address ≡ some n → now_ram address ≡ n)
+          → ((address n : ℕ) → host.image.bytes address ≡ some n
+              → (address < new - 8) ⊎ (new ≤ address))
+          → AreBytes now_ram
+          → after.bytes ≡ now_ram
+          → (before : ℕ → ℕ) (words : List ℕ)
+          → words ≡ bounds_words process.arguments process.environment new
+          → now_ram
+              ≡ filled_in load_at pointers.entries
+                  (with_words words (linked.address bounds_symbol)
+                    (with_copy process.arguments process.environment new before))
+          → Early host AtMain next after.registers
+      unfolding replicate
+      calling next after now_ram new floor_size seen at_call at_sp has sizes stack_mapped image_kept
+            image_outside are_bytes same before words are_words holds =
+          let loaded_call = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.first in
           let sp = process.registers.sp in
           let reserved = parts.reserved reserve in
           let readable : ℕ → Bool = λ address. host.is_loaded address || next.mapped address in
@@ -924,7 +1058,6 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
                 arrives (at_end, stored_words, same_sp ∙ at_sp, values.1 ∙ has.0,
                   values.2 ∙ has.1, values.3 ∙ has.2))
             λ last there next' same_mapped seen'.
-              let filled = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.first in
               let image_recorded : (address n : ℕ) → host.image.bytes address ≡ some n
                     → last.bytes address ≡ n =
                 λ address n is.
