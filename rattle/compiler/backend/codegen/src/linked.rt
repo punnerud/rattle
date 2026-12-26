@@ -134,13 +134,18 @@ where
         main,
         limits,
         config,
+        true,
         pool,
     )?;
-    Ok(bytes)
+    match bytes {
+        Some(bytes) => Ok(bytes),
+        None => Err(BuildError::NoMain),
+    }
 }
 
 /// The same, with the code of functions that have no MIR, which the crates only call directly. It also gives that code
-/// without the runtime, for a link that this one doesn't do.
+/// without the runtime, for a link that this one doesn't do. Without `links` it doesn't link either, and gives no
+/// executable: the runtime here is x86-64 Linux's, which lacks the routines of names that only another system has.
 #[never_panics]
 pub fn executable_beside<level l>(
     pieces: Vec<Piece>,
@@ -150,17 +155,20 @@ pub fn executable_beside<level l>(
     main: ItemId,
     limits: CompilationConfig,
     config: RuntimeConfig,
+    links: bool,
     pool: &Pool,
-) -> Result<(link::Rope, Unlinked), BuildError>
+) -> Result<(Option<link::Rope>, Unlinked), BuildError>
 where
     l >= 1,
     logic l
     ensures {
         IfOk result λ it.
-          Every IsPiece pieces
-          → (foreign : Foreign) → HoldsBeside config foreign more
-          → IsBuiltBeside foreign limits config crates.now copies.now main it.0
+          IfSome it.0 λ bytes.
+            Every IsPiece pieces
+            → (foreign : Foreign) → HoldsBeside config foreign more
+            → IsBuiltBeside foreign limits config crates.now copies.now main bytes
     }
+    ensures linked { IfOk result λ it. links ≡ true → IsSome it.0 }
     ensures code {
         IfOk result λ it.
           Every IsPiece pieces
@@ -187,6 +195,9 @@ where
     let calls = system_calls::in_origins(sources, pool);
     let declared = declared.with_symbol(entry);
     let unlinked = Unlinked::of(&batches, &declared, &first);
+    if !links {
+        return Ok((None, unlinked));
+    }
     let (objects, holders) = with_runtime(batches, declared, &calls, first, limits, config)?;
     let all = objects.as_slice();
     let locals = link::thread_locals(all);
@@ -196,7 +207,7 @@ where
 
     std::mem::forget(objects);
     match outcome {
-        Ok(executable) => Ok((executable, unlinked)),
+        Ok(executable) => Ok((Some(executable), unlinked)),
         Err(error) => Err(BuildError::Link(error)),
     }
 }
