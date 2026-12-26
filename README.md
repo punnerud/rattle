@@ -2,6 +2,15 @@
   <img src="rattle/docs/assets/rattle-mpe.webp" width="390" alt="Rattle MPE">
 </p>
 
+<p align="center">
+  <b>AnTT 82.1%</b> · <b>Rust 8.5%</b> · <b>Rattle 6.9%</b> · Python 1.1% · Lean 0.7% · Shell 0.2% · Starlark 0.2% · C 0.1% · Assembly 0.1% · Agda 0.05% · JavaScript 0.02%<br>
+  <sub>Also a little HTML, Perl, Awk, SMT and Java. Bytes of code in this repository, with the parts from upstream and third parties, on 26 December 2026. GitHub's own bar leaves out AnTT and Rattle.</sub>
+</p>
+
+<p align="center">
+  <a href="https://punnerud.github.io/rattle-mpe/"><b>Try Rattle programs in your browser</b></a> (WebAssembly: experimental, not verified)
+</p>
+
 # Rattle MPE
 
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
