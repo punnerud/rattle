@@ -18,12 +18,16 @@ from RattleMachine.Statics use Placement
 from RattleMemory.Memory use Memory
 from RattleMemory.Result use done
 from RattleThreads.Buffers use Holds, Store, through
-from RattleThreads.Machine use Host, Process, absent, code_bytes, ready
-from RattleThreads.Runs use LooksLike, is_buffered
+from RattleBehavior.Behavior use Behavior, HangingCalls, Snapshot
+from RattleBehavior.Budget use Resource
+from RattleInstances.Behavior use Allows
+from RattleThreads.Machine use Host, Label, Process, absent, code_bytes, ready
+from RattleThreads.Runs use FairRun, FollowsSource, IsShown, LooksLike, ProcessSteps, is_buffered
 from RattleThreads.Start use IsNew, Layouts, Prepares, no_pages
 from Rattle.arm64_darwin.specs.Lemmas.Kept use IsPreparedWith, IsStartKept
 from Rattle.arm64_darwin.specs.Lemmas.Shadow use
-    AllEmpty, Dressing, append_nil, down, dress, shown_status, up, up_down, wider
+    AllEmpty, Dressing, append_nil, down, dress, ran, shadow_run, shown, shown_status, starts_shadow, up,
+    up_down, wider, widened
 from std.Bool use Bool, false, false≢true, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use get_or, none, some
@@ -187,3 +191,79 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
     refused_maps = it.refused_maps;
     refused_threads = it.refused_threads;
   }
+
+  -- ## The real process, from `main` on
+  --
+  -- What the theorem about threads says is said of the shadow. These say it of the real process. The one convention:
+  -- what has been asked of the system is counted from `main`, so what the start asked before is put beside it.
+
+  mod _ {now : Process (wider {processor = processor} extra)} {registers : processor.Registers} {stack : Range}
+      (landed : HasLanded now registers stack) where
+    -- A state that the real process gets to is its shadow's state: the same trace, and what has been asked is what the
+    -- start had asked at `main`, then what the shadow has asked.
+    pub record RunsAsShadow (last : Process (wider {processor = processor} extra)) : Type 0 where
+      pub dressing : Dressing extra host
+      pub shadow : Process processor
+      pub own : List Label
+      pub steps : ProcessSteps host (landed_shadow now registers stack landed) own shadow
+      pub is_dressed : last ≡ dress extra host dressing shadow
+      pub same_trace : last.trace ≡ shadow.trace
+      pub counts : (resource : Resource)
+          → last.ledger.asked resource ≡ now.ledger.asked resource + shadow.ledger.asked resource
+
+    pub every_run_from_main : {labels : List Label} {last : Process (wider {processor = processor} extra)}
+        → ProcessSteps (widened extra host) now labels last
+        → RunsAsShadow last
+    every_run_from_main {last = last} steps =
+        let it = ran extra host steps (landed_dressing now registers stack landed) (landed_shadow now registers stack landed)
+                   (is_dressed now registers stack landed) in
+        record {
+          dressing = it.dressing;
+          shadow = it.next;
+          own = it.own;
+          steps = it.steps;
+          is_dressed = it.is_dressed;
+          same_trace = ap (λ (state : Process (wider {processor = processor} extra)). state.trace) it.is_dressed;
+          counts = λ resource.
+              ap (λ (state : Process (wider {processor = processor} extra)). state.ledger.asked resource)
+                it.is_dressed
+              ∙ ap (λ (base : Resource → ℕ). base resource + it.next.ledger.asked resource) it.same_base;
+        }
+
+    -- Given what the theorem about threads says of the shadow: every state that the real process gets to is one that
+    -- shows what a state of the shadow shows, and the source shows every such thing; and of a fair run, the source
+    -- allows what its shadow shows, which the real process shows too.
+    pub shown_by_source : {source : Source}
+        → FollowsSource host source (landed_shadow now registers stack landed)
+        → {labels : List Label} {last : Process (wider {processor = processor} extra)}
+        → (steps : ProcessSteps (widened extra host) now labels last)
+        → (seen : Snapshot)
+        → LooksLike (every_run_from_main steps).shadow seen
+        → IsShown source seen × LooksLike last seen
+    shown_by_source follows {last = last} steps seen like =
+        let it = every_run_from_main steps in
+        (follows.is_explained it.own it.shadow it.steps seen like,
+          subst (λ (state : Process (wider {processor = processor} extra)). LooksLike state seen)
+            (sym it.is_dressed) (looks {over = it.dressing} like))
+
+    pub allowed_from_main : {source : Source}
+        → FollowsSource host source (landed_shadow now registers stack landed)
+        → {may_hang : HangingCalls} (run : FairRun (widened extra host) may_hang)
+        → (starts : run.state 0 ≡ now)
+        → (behavior : Behavior)
+        → ((time : ℕ) → LooksLike ((shadow_run extra host (landed_dressing now registers stack landed) (landed_shadow now registers stack landed) run
+              (starts ∙ is_dressed now registers stack landed)).state time) (behavior time))
+        → Allows source may_hang behavior × ((time : ℕ) → LooksLike (run.state time) (behavior time))
+    allowed_from_main follows {may_hang = may_hang} run starts behavior like =
+        let begins : run.state 0 ≡ dress extra host (landed_dressing now registers stack landed)
+              (landed_shadow now registers stack landed) =
+          starts ∙ is_dressed now registers stack landed in
+        let over = landed_dressing now registers stack landed in
+        let first = landed_shadow now registers stack landed in
+        (follows.is_allowed may_hang (shadow_run extra host over first run begins) behavior
+            (starts_shadow extra host over first run begins) like,
+          λ time.
+            let there = shown extra host over first run begins time in
+            subst (λ (state : Process (wider {processor = processor} extra)). LooksLike state (behavior time))
+              (sym there.1) (looks {over = there.0} (like time)))
+
