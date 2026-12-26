@@ -559,9 +559,9 @@ pub record MayTellStart (more : More) (abi : Abi (wider more)) (host : Host (pro
   pub writes : WritesID more abi host (start_written (next_in_call word s)) writer
 
 abbrev pub CallsReach : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
-    (Asks : Service → Registers → Type 0)
+    (Asks AsksMapping : Service → Registers → Type 0)
     (origin : Process (processor_of (wider more) abi)) → Type 0
-CallsReach more abi host word_at Asks origin =
+CallsReach more abi host word_at Asks AsksMapping origin =
     (now : Process (processor_of (wider more) abi)) → Goes host origin now → IsLanded host now → (t : ThreadId) (s : Registers)
     → now.tasks t ≡ ready s
     → (word_at s.pc ≡ to_spoil → ReachesSystem more abi host Asks now t s (unmaps (asked_for s)) × HasWholePages s)
@@ -569,14 +569,17 @@ CallsReach more abi host word_at Asks origin =
       × (word_at s.pc ≡ call_of_others → ReachesOthers more abi host Asks now t s)
       × (word_at s.pc ≡ to_create → ReachesStart more abi host Asks now t s)
       × (word_at s.pc ≡ to_close → ReachesSystem more abi host Asks now t s (closes (asked_for s)) × HasWholePages s)
-      × (word_at s.pc ≡ to_map → ReachesMapping more abi host Asks now t s)
+      × (word_at s.pc ≡ to_map → ReachesMapping more abi host AsksMapping now t s)
 
+-- `AsksMapping` is what's asked of the mapping call, and `Asks` of the others: the function that the mapping call is made in has answers of
+-- its own (`HasThreads.is_mapped` in `arm64/darwin`), which no other call's asker may stand in for.
+--
 -- **The system may give the answer that a thread takes at this call.** `s` is where the thread calls, and `asker` where its words come to the system's function.
 -- `child_of` has the registers that a new thread starts with, by the number that the program gets for it: the numbering of the code in turns
 -- as the program has it, whatever numbers the process gives its threads.
 abbrev pub FitsAt : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
-    (Asks : Service → Registers → Type 0) (child_of : (thread : ℕ) → Registers) (s : Registers) → Type 0
-FitsAt more abi host word_at Asks child_of s =
+    (Asks AsksMapping : Service → Registers → Type 0) (child_of : (thread : ℕ) → Registers) (s : Registers) → Type 0
+FitsAt more abi host word_at Asks AsksMapping child_of s =
     (word_at s.pc ≡ to_spoil → (asker : Registers) → host.kernel.service_at asker ≡ some (unmaps (asked_for s)) → Asks (unmaps (asked_for s)) asker → KeepsCallers s asker
       → host.kernel.Resumes asker (result_of s) (returned (next_in_call (s.x 0) s)))
     × (word_at s.pc ≡ to_take → (asker : Registers) → host.kernel.service_at asker ≡ some (maps (size_asked s)) → Asks (maps (size_asked s)) asker → KeepsCallers s asker
@@ -589,7 +592,7 @@ FitsAt more abi host word_at Asks child_of s =
       → KeepsCallers s asker → host.kernel.Resumes asker (result_of s) (returned s))
     -- A mapping that is refused is here too: `word` is `no_pages` then.
     × (word_at s.pc ≡ to_map → (asker : Registers) → host.kernel.service_at asker ≡ some (maps (size_asked (sized s)))
-      → Asks (maps (size_asked (sized s))) asker → KeepsCallers s asker → PassesArguments s asker
+      → AsksMapping (maps (size_asked (sized s))) asker → KeepsCallers s asker → PassesArguments s asker
       → (word : ℕ) → MayMap word (size_asked (sized s)) → IsPlaced s word → MayTellStart more abi host s asker word)
 
 -- **What a call that closes pages stores is what stands there.** `mprotect` keeps what the pages hold, and the word that stands for it stores what
@@ -614,13 +617,13 @@ closes_nothing _ _ _ _ none_there turns allowed t n can from to is_close = absur
 -- It is asked at the calls that a thread comes to when the threads take turns. `NoRaces` is about each order of the turns, so this is too. It isn't
 -- said that the kernel may give every answer of the right form.
 abbrev pub AnswersFit : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
-    (Asks : Service → Registers → Type 0) (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ) → Type 0
-AnswersFit more abi host word_at Asks start parts ram =
+    (Asks AsksMapping : Service → Registers → Type 0) (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ) → Type 0
+AnswersFit more abi host word_at Asks AsksMapping start parts ram =
     ((turns : List ℕ) → Allowed (code (arm64 word_at) start parts) ram turns → (t n : ℕ)
       → (code (arm64 word_at) start parts).can t ((run (code (arm64 word_at) start parts) ram turns).slot t)
           ((run (code (arm64 word_at) start parts) ram turns).gave t) ≡ true
       → n ≤ parts.number t ((run (code (arm64 word_at) start parts) ram turns).slot t)
-      → FitsAt more abi host word_at Asks start (state (arm64 word_at) start parts t n ((run (code (arm64 word_at) start parts) ram turns).gave t)))
+      → FitsAt more abi host word_at Asks AsksMapping start (state (arm64 word_at) start parts t n ((run (code (arm64 word_at) start parts) ram turns).gave t)))
     × ClosesKeep word_at start parts ram
 
 -- The words of the second steps.
@@ -843,7 +846,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     (shut_at_origin : AreShut origin)
     (writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true)
     -- From such a place the thread's words go on to the system, with the same request, and it can answer as `Calls` says.
-    (Asks : Service → Registers → Type 0) (to_system : CallsReach more abi host word_at Asks origin)
+    (Asks AsksMapping : Service → Registers → Type 0) (to_system : CallsReach more abi host word_at Asks AsksMapping origin)
     -- The registers of a new thread, by the program's number for it, and no thread of the process from `task_count` on at first.
     (child_of : (thread : ℕ) → Registers) (unborn : Unborn {host = host} origin) where
   wide : 2 ^ 47 ≤ parts.limit
@@ -866,7 +869,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   Here s i = (is_for_call (word_at s.pc) ≡ false) × (decode (word_at s.pc) ≡ some i)
 
   abbrev Fits : Registers → Type 0
-  Fits = FitsAt more abi host word_at Asks child_of
+  Fits = FitsAt more abi host word_at Asks AsksMapping child_of
 
   abbrev IsSpoil : Registers → Type 0
   IsSpoil s = word_at s.pc ≡ to_spoil
@@ -1715,14 +1718,14 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub gone : (a : ℕ) → IsGone host now a → IsGone host next a ⊎ (mine a ≡ true)
     pub bytes : ((a : ℕ) → now.memory.ram a < 256) → (a : ℕ) → next.memory.ram a < 256
 
-  gives_pages_at : (now : The) → (t : ThreadId) (caller v called to : Registers) (owed : Owed)
-      → (reached : ReachesSystem more abi host Asks now t caller (maps (size_asked called)))
+  gives_pages_at : {Askings : Service → Registers → Type 0} (now : The) → (t : ThreadId) (caller v called to : Registers) (owed : Owed)
+      → (reached : ReachesSystem more abi host Askings now t caller (maps (size_asked called)))
       → size_asked v ≡ size_asked called
       → MayMap (v.x 0) (size_asked v)
       → ((a : ℕ) → owed.pages a ≡ in_range (cleared v) a)
       → host.kernel.Resumes reached.asker (mapped_result (v.x 0)) to
       → ((a : ℕ) → owed.pages a ≡ true → IsGone host now a) → Given now t to owed.pages
-  gives_pages_at now t caller v called to owed reached same_size may_be pages_are resumed are_gone =
+  gives_pages_at {Askings = _} now t caller v called to owed reached same_size may_be pages_are resumed are_gone =
       elim may_be [
         | inl is_none ↦
             let (next, back) = gets_none host reached.next reached.moved.is_landed t reached.asker (to) (size_asked called)
@@ -4319,7 +4322,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                 (second_in.owed_there race.one race.differ) first_in.is_within))
             second_in.is_within race.address race.value race.writes race.touches race.loose
 
-    mod _ (at_origin : IsSame (begins turns_code ram_first) origin) (answers_fit : AnswersFit more abi host word_at Asks start parts ram_first)
+    mod _ (at_origin : IsSame (begins turns_code ram_first) origin) (answers_fit : AnswersFit more abi host word_at Asks AsksMapping start parts ram_first)
         -- A new thread's registers are those of the code's thread with the program's number for it.
         (numbered : child_of ≡ start) where
       fits_asked : (turns : List ℕ) → Allowed turns_code ram_first turns → (t : ℕ)
@@ -4327,7 +4330,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           → (n : ℕ) → n ≤ parts.number t ((run turns_code ram_first turns).slot t)
           → Fits (at t n ((run turns_code ram_first turns).gave t))
       fits_asked turns allowed t can n under =
-          subst⁻¹ (λ c. FitsAt more abi host word_at Asks c (at t n ((run turns_code ram_first turns).gave t))) numbered
+          subst⁻¹ (λ c. FitsAt more abi host word_at Asks AsksMapping c (at t n ((run turns_code ram_first turns).gave t))) numbered
             (answers_fit.0 turns allowed t n can under)
 
       -- The process and the turns, and each thread of the code is one that the process has had from the start, or never takes a turn.
@@ -4408,7 +4411,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     (apart : IsApart host origin)
     (shut_at_origin : AreShut origin)
     (writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true)
-    (Asks : Service → Registers → Type 0) (to_system : CallsReach more abi host word_at Asks origin)
+    (Asks AsksMapping : Service → Registers → Type 0) (to_system : CallsReach more abi host word_at Asks AsksMapping origin)
     (child_of : (thread : ℕ) → Registers) (unborn : Unborn {host = host} origin)
     (start1 : (thread : ℕ) → Registers) (parts1 : Parts) (wide1 : table_at macos + table_size macos ≤ parts1.limit)
     (start2 : (thread : ℕ) → Registers) (parts2 : Parts) (wide2 : table_at macos + table_size macos ≤ parts2.limit)
@@ -4427,33 +4430,33 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   At2 n h = state (arm64 word_at) start2 parts2 t n h
 
   abbrev Giving1 : (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) → Type 0
-  Giving1 = IsGiving more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn
+  Giving1 = IsGiving more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Giving2 : (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) → Type 0
-  Giving2 = IsGiving more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn
+  Giving2 = IsGiving more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Clearing1 : (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) → Type 0
-  Clearing1 = IsClearing more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn
+  Clearing1 = IsClearing more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Clearing2 : (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) → Type 0
-  Clearing2 = IsClearing more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn
+  Clearing2 = IsClearing more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Telling1 : (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) → Type 0
-  Telling1 = IsTelling more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn
+  Telling1 = IsTelling more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Telling2 : (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) → Type 0
-  Telling2 = IsTelling more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn
+  Telling2 = IsTelling more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Place1 : (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) → Type 0
-  Place1 = Place more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn
+  Place1 = Place more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Place2 : (task : Task (processor_of (wider more) abi)) (s : Registers) (owed : Owed) → Type 0
-  Place2 = Place more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn
+  Place2 = Place more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn
   abbrev Rests1 : (task : Task (processor_of (wider more) abi)) (j n : ℕ) (s : Registers) (owed : Owed) → Type 0
-  Rests1 task j n s owed = Rests more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn task t j n s owed
+  Rests1 task j n s owed = Rests more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn task t j n s owed
   abbrev Rests2 : (task : Task (processor_of (wider more) abi)) (j n : ℕ) (s : Registers) (owed : Owed) → Type 0
-  Rests2 task j n s owed = Rests more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn task t j n s owed
+  Rests2 task j n s owed = Rests more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn task t j n s owed
   abbrev Within1 : (task : Task (processor_of (wider more) abi)) (j : ℕ) (h : History) (owed : Owed) → Type 0
-  Within1 task j h owed = IsWithin more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn task t j h owed
+  Within1 task j h owed = IsWithin more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn task t j h owed
   abbrev Within2 : (task : Task (processor_of (wider more) abi)) (j : ℕ) (h : History) (owed : Owed) → Type 0
-  Within2 task j h owed = IsWithin more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn task t j h owed
+  Within2 task j h owed = IsWithin more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn task t j h owed
   abbrev Stands1 : (task : Task (processor_of (wider more) abi)) (j : ℕ) (h : History) (owed : Owed) → Type 0
-  Stands1 task j h owed = Stands more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn task t j h owed
+  Stands1 task j h owed = Stands more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn task t j h owed
   abbrev Stands2 : (task : Task (processor_of (wider more) abi)) (j : ℕ) (h : History) (owed : Owed) → Type 0
-  Stands2 task j h owed = Stands more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn task t j h owed
+  Stands2 task j h owed = Stands more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn task t j h owed
 
   giving_moved : {task : Task (processor_of (wider more) abi)} {s : Registers} {owed : Owed} → Giving1 task s owed → Giving2 task s owed
   giving_moved it = record {
@@ -4486,8 +4489,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   place_moved (telling it) = telling (telling_moved it)
 
   closing_moved : {task : Task (processor_of (wider more) abi)} {s : Registers}
-      → IsClosing more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn task s
-      → IsClosing more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn task s
+      → IsClosing more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn task s
+      → IsClosing more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn task s
   closing_moved it = record {
     is_call = it.is_call; is_whole = it.is_whole; asker = it.asker; is_at = it.is_at; resumes_there = it.resumes_there;
   }
@@ -4508,8 +4511,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   rests_moved (closing is it owes) = closing is (closing_moved it) owes
 
   id_log_moved : (caller : Registers) (first count : ℕ)
-      → id_log more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn caller t first count
-        ≡ id_log more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn caller t first count
+      → id_log more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn caller t first count
+        ≡ id_log more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn caller t first count
   id_log_moved caller first zero = refl
   id_log_moved caller first (suc count) =
       let mine : (offset size : ℕ → ℕ) (limit a : ℕ) → Bool = λ offset size limit a.
@@ -4524,7 +4527,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         ∙ ap (λ size. one (parts2.offset t) size parts1.limit) same_size
         ∙ ap (λ limit. one (parts2.offset t) (parts2.size t) limit) same_limit in
       let logs = id_log_moved caller first count in
-      ap (λ action. action ∷ id_log more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn caller t first count) same
+      ap (λ action. action ∷ id_log more abi host word_at is_image none_outside asks calls start1 parts1 wide1 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn caller t first count) same
       ∙ ap (λ log. one (parts2.offset t) (parts2.size t) parts2.limit ∷ log) logs
 
   log_moved : (i : Instr) (s : Registers) (n first count : ℕ) (h : History)
@@ -4593,7 +4596,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
         writer = it.writer; writes = it.writes;
         is_at = it.is_at
           ∙ ap (executing it.writer) (id_log_moved it.caller (parts1.first t it.n) (j - parts1.first t it.n))
-          ∙ ap (λ first. executing it.writer (id_log more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks to_system child_of unborn it.caller t first (j - first))) start_is;
+          ∙ ap (λ first. executing it.writer (id_log more abi host word_at is_image none_outside asks calls start2 parts2 wide2 origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system child_of unborn it.caller t first (j - first))) start_is;
       }) owes
 
   pub stands_moved : {task : Task (processor_of (wider more) abi)} {j : ℕ} {h : History} {owed : Owed} → Stands1 task j h owed → Stands2 task j h owed

@@ -148,7 +148,9 @@ Such a program needs one premise more, `HasThreads`: what macOS promises of the 
 What the memory order of ARM64 allows a program that does start threads is in `lemmas/Sourced.antt`
 ([see order](../order/README.md#from-a-safe-source-on-macos)): it takes `StartsAsAsked` too (assumption 21 below), and no program is
 yet shown to meet every premise of it at once. It doesn't yet cover a real program's started thread, which calls
-`pthread_self` before its function: the theorem follows a thread only up to such a call.
+`pthread_self` before its function: the theorem follows a thread only up to such a call. `lemmas/Loosest.antt` has a theorem with less to
+show of the kernel, only for a program that neither starts a thread nor makes the mapping call, which `map_pages` makes
+for a large block: every other program is to look in `Sourced.antt`.
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
