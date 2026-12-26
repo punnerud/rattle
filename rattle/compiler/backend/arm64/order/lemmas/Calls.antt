@@ -6,9 +6,22 @@
 -- kernel's table, and a call of `mmap` marks pages there that no one has and then stores zeros to them. The original has an unmapping as a
 -- write to its pages too: `plain_access` in `logic/semantics/machine/src/World.antt` says that `unmap_pages` writes the range. So a thread
 -- that touches a page while another unmaps it has a race.
+--
+-- **A call of `mprotect` with PROT_NONE (`closes`)** is one step by the caller: it stores a byte to each byte of the pages from X0 for X1
+-- bytes and answers 0 or -1; if it fails it stores nothing. The table is left as it is. PROT_NONE keeps what the pages hold, so the bytes
+-- stored are to be those that stand before the store: they are an answer (`kept_byte`), fixed beforehand as all answers are, and not a value
+-- that the thread has loaded, so the store depends on nothing. A theorem asks of the run that the answer says those bytes. That a later
+-- access faults is what makes the store harmless. The place is for that protection alone: a theorem asks of the word here that the
+-- system serves the closing of those pages, which `HasThreads` says for PROT_NONE and no other.
+--
+-- **Why the added stores of `munmap` and `mprotect` drop no run of a safe program.** For each real run there is one with the store added. Put
+-- it, at each byte, before the accesses that are ordered after the call and after all others. Those ordered after it are closed upwards, as
+-- coherence and reads-from between threads are in the order, so the place is consistent and no new cycle comes. An access that then comes
+-- after the store of an unmapping reads anything, and it is the process's safety that excludes it, as the processor's fault would. This rests on one thing
+-- of macOS: when `munmap` or `mprotect` returns, the old translations are gone on all processors.
 
 from Arm64.Decode use Instr, decode
-from Arm64.Execute use Access, Bytes, Machine, access_of, execute, set_bytes, updates, writes
+from Arm64.Execute use Access, Bytes, Machine, access_of, execute, reads, set_bytes, updates, writes
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from native.Bool use eqb, ltb
@@ -40,16 +53,87 @@ abbrev pub table_size : Sizes → ℕ
 table_size macos = 2 ^ 33
 table_size tiny = 2
 
+-- The three steps of the mapping call that `map_pages` makes (`to_map`).
+pub data MapStep : Type 0 where
+  asks_pages zeroes_pages tells_start : MapStep
+
 pub data Op : Type 0 where
   pages : Sizes → PageStep → Op
+  mapping : MapStep → Op
+  closes : Op  -- a call of `mprotect` with PROT_NONE
   chip : Instr → Op
   only_returns : Op
+  creates : Op
+  tells : Op
+  silently : (gave : ℕ) → Op
 
 -- One that touches none of the program's memory: `__ulock_wait2`, `__ulock_wake` and `sched_yield`. The kernel reads the word that a thread
 -- waits for, but nothing is claimed of what it found: a wait may come back at any time, for no reason, as the original's machine lets it
 -- (`skips_sleep`). So it orders nothing either.
 abbrev pub call_of_others : ℕ
 call_of_others = 0x100000001
+
+-- **A call of a function that shows nothing**, such as `pthread_self`, `pthread_detach` or `__error`: one step, which touches no memory and
+-- orders nothing, and after it the thread goes on at its caller, keeping what `returned_with` keeps. The layer above says at which address
+-- such a function is and which of these words stands for it (`Chosen.antt` in `arm64/darwin`), and it must show that the thread of the
+-- process can take the same step (`HasPageCalls.silent` in `arm64/theorems`): nothing here knows one function from another.
+--
+-- The word is `silent_word gave`, and `gave` says what X0 then holds: any number (0), what the chip keeps for the thread in register
+-- `gave` (32 to 127), or in its low half what the low half of such a register `gave - 128` holds, with any high half.
+abbrev pub silent_base : ℕ
+silent_base = 0x100000100
+
+abbrev pub silent_word : (gave : ℕ) → ℕ
+silent_word gave = silent_base + gave
+
+abbrev pub is_silent : (word : ℕ) → Bool
+is_silent word = ltb (silent_base - 1) word && ltb word (silent_base + 256)
+
+-- **A call of `pthread_create`, in two steps.** The first is the call: it takes any answer and touches no memory of the program (what it
+-- orders is `pthread_create_starts` in `Graph`). **This is the call with X1 null**, as the runtime makes it (`start_pthread` in
+-- `runtime/src/macos_arm64/pushed.rt`) and as macOS is asked to start a thread (`asks` in `logic/darwin`'s `PthreadCreate`): with a null
+-- X1 the call reads nothing of the program's memory. With another it would read the attributes there, and `FromRun.no_attributes` in
+-- `GatedRun` rules that out. The second step is one plain write by the calling thread of any 8 bytes at the address that it passed in X0,
+-- the new thread's ID. It is written also where the start is refused, and the value is anything. macOS may write it at any time during the
+-- call, so also after the new thread has begun, and the new thread may not rely on it: nothing here puts the write before anything that
+-- thread does. Nothing else that the program sees is written. The second step is at `pc + 2 ^ 64`, a place that no address of 64 bits
+-- reaches, so no word of a program can stand there.
+--
+-- Both steps have the same answer (`one_answer`): the start is granted by what the program then finds in X0.
+--
+-- `Created` and `WritesId` in `arm64/darwin/specs` are the same call as the process has it: 8 bytes of any value, after both answers. **The
+-- two accounts must agree**, and where the process is run beside the turns that is to be proved.
+--
+-- A program with no `to_create` word isn't touched by this.
+abbrev pub to_create : ℕ
+to_create = 0x100000020
+
+abbrev pub to_tell : ℕ
+to_tell = 0x100000021
+
+-- The place of a call of `mprotect`.
+abbrev pub to_close : ℕ
+to_close = 0x100000022
+
+-- **A call of `_kernelrpc_mach_vm_map_trap`, in three steps**, at `pc`, `pc + 2 ^ 64` and `pc + 2 ^ 65`. The arguments are the task in X0,
+-- where the start goes in X1, the size in X2, then the mask, the flags and the protection, none of which these words look at. The first step
+-- marks the pages in the table, as `takes` does with the size from X2, and leaves in X0 the start or `no_pages`. The second stores zeros to
+-- them, as `clears` does. The third is one plain write of 8 bytes at X1 and returns to X30: if the call got pages they are the start, and the
+-- answer is 0; else they are any bytes and the answer is any number whose low half, the `kern_return_t`, isn't 0. A failed call may leave
+-- anything in those 8 bytes (`WritesStart` in `arm64/darwin/specs`).
+--
+-- **The kernel also reads the 8 bytes at X1**, and no step here does: a step has one access, and the first already updates the table. It may be
+-- left out because `MayMap` in `arm64/darwin/specs` asks, at the place where the call is made, that they are the caller's own (`MayUse`):
+-- mapped, readable and no other thread's to write. So a read there races with nothing. That the pages start where the mask allows is said
+-- where the chip's mapping is (`Maps`), not here.
+abbrev pub to_map : ℕ
+to_map = 0x100000023
+
+abbrev pub to_map_zeros : ℕ
+to_map_zeros = 0x100000024
+
+abbrev pub to_map_start : ℕ
+to_map_start = 0x100000025
 
 abbrev pub to_take : ℕ
 to_take = 0x100000002
@@ -84,17 +168,25 @@ abbrev pub op_of : (word : ℕ) → Option Op
 op_of word =
     cond (eqb word call_of_others) (some only_returns)
       (cond (is_for_pages word) (some (pages (sizes_of word) (page_step word)))
-        (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))
+        (cond (eqb word to_create) (some creates)
+          (cond (eqb word to_tell) (some tells)
+          (cond (eqb word to_close) (some closes)
+          (cond (eqb word to_map) (some (mapping asks_pages))
+          (cond (eqb word to_map_zeros) (some (mapping zeroes_pages))
+          (cond (eqb word to_map_start) (some (mapping tells_start))
+            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))))))))
 
 -- Whether a number in the program's place is for a call and is no word.
 abbrev pub is_for_call : (word : ℕ) → Bool
-is_for_call word = eqb word call_of_others || is_for_pages word
+is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close
+      || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start || is_silent word
 
--- The model has registers past X31 that no word reads or writes. Here they are what the system will answer, whatever that is: X32 to X63
--- say what the first call leaves in X0 to X31, X64 to X95 what it leaves in the vector registers, and X96 to X99 the flags. Each call
--- takes 128 of them.
+-- The model has registers past X31 that no word reads or writes. X32 to X127 are left to what the chip keeps there (`Chip.antt`: the thread's
+-- error and its ID), and a call keeps them. From X128 on they are what the system will answer, whatever that is: X128 to X159 say what the
+-- first call leaves in X0 to X31, X160 to X191 what it leaves in the vector registers, and X224 to X227 the flags. Each call takes 128 of
+-- them.
 abbrev pub answer : Registers → (place : ℕ) → ℕ
-answer s place = s.x (32 + place)
+answer s place = s.x (128 + place)
 
 -- An `int`: 0, or -1 if it failed. C says nothing of the high half of its register, which is taken from X100.
 abbrev pub result : Registers → ℕ
@@ -104,7 +196,7 @@ result s = cond (eqb (answer s 0) 0) 0 (2 ^ 32 - 1) + 2 ^ 32 * (answer s 68 % 2 
 abbrev pub returned_with : (result : ℕ) → Registers → Registers
 returned_with result s = record {
   x = λ n.
-      cond (ltb n 32) (cond (eqb n 0) result (cond (ltb 18 n && ltb n 30) (s.x n) (answer s n))) (answer s (96 + n));
+      cond (ltb n 32) (cond (eqb n 0) result (cond (ltb 18 n && ltb n 30) (s.x n) (answer s n))) (cond (ltb n 128) (s.x n) (answer s n));
   q = λ n. cond (ltb 7 n && ltb n 16) (s.q n % 2 ^ 64 + 2 ^ 64 * answer s (32 + n)) (answer s (32 + n));
   sp = s.sp;
   pc = s.x 30 % 2 ^ 64;
@@ -120,6 +212,14 @@ returned s = returned_with (result s) s
 -- The others may leave any number in X0.
 abbrev pub returned_from_others : Registers → Registers
 returned_from_others s = returned_with (answer s 0) s
+
+abbrev pub given : (gave : ℕ) → Registers → ℕ
+given gave s =
+    cond (eqb gave 0) (answer s 0)
+      (cond (ltb gave 128) (s.x gave) (s.x (gave - 128) % 2 ^ 32 + 2 ^ 32 * (answer s 0 % 2 ^ 32)))
+
+abbrev pub returned_silently : (gave : ℕ) → Registers → Registers
+returned_silently gave s = returned_with (given gave s) s
 
 -- ## The table of pages
 
@@ -201,22 +301,101 @@ mod _ (its : Sizes) where
   after_pages spoils s _ = next_in_call (s.x 0) s
   after_pages gives s _ = returned s
 
+-- The mapping call's size is in X2. `takes` and `clears` look for it in X1.
+abbrev pub sized : Registers → Registers
+sized s = record s { x = λ n. cond (eqb n 1) (s.x 2) (s.x n) }
+
+-- The trap's mask of 2 MiB, which `map_pages` passes in X3 for a mapping of 2 MiB or more. The other mask that the trap takes there is 16383
+-- (`MachVmMap.is_mask`).
+abbrev pub wide_mask : ℕ
+wide_mask = 2097151
+
+abbrev pub is_misplaced : Registers → Bool
+is_misplaced s = eqb (s.x 3 % 2 ^ 64) wide_mask && not (eqb (answer s 0 % 2 ^ 21) 0)
+
+-- **The first step counts an answer that the mask forbids as none.** This is assumed of macOS, not derived by the model: the trap gives an
+-- address with no bit of the mask set, the same as `HasThreads.is_mapped` in `arm64/darwin/specs` says. It is bound to `wide_mask`: 16383 is
+-- met by every answer that `is_granted` takes, which is a multiple of 16 KiB, and no placement is claimed for another mask.
+abbrev pub asked : Registers → Registers
+asked s = record (sized s) { x = λ n. cond (eqb n 128 && is_misplaced s) 0 ((sized s).x n) }
+
+-- What the mapping call answers if it got no pages: a number whose low half isn't 0.
+abbrev pub not_mapped : Registers → ℕ
+not_mapped s = cond (eqb (answer s 70 % 2 ^ 32) 0) 1 (answer s 70)
+
+-- **The third step is the write of `tells` on other registers**: the slot in X0, in answer 0 what the call returns, and, if it got pages, the bytes
+-- of their start where the bytes that `tells` writes are (else any bytes, which are in the answer already).
+abbrev pub map_code : Registers → ℕ
+map_code s = cond (eqb (s.x 0) no_pages) (not_mapped s) 0
+
+abbrev pub start_written : Registers → Registers
+start_written s = record s {
+  x = λ n.
+      cond (eqb n 0) (s.x 1)
+        (cond (eqb n 128) (map_code s)
+          (cond (ltb 199 n && ltb n 208 && not (eqb (s.x 0) no_pages)) (s.x 0 / 256 ^ (n - 200) % 256) (s.x n)));
+}
+
+abbrev pub map_access : MapStep → Registers → Option Access
+map_access asks_pages s = page_access macos takes (asked s)
+map_access zeroes_pages s = page_access macos clears (sized s)
+map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 8)
+
+abbrev pub map_sets : MapStep → Registers → Bytes → (address : ℕ) → ℕ
+map_sets asks_pages s bytes = page_sets macos takes (asked s) bytes
+map_sets zeroes_pages s bytes = page_sets macos clears s bytes
+map_sets tells_start s _ = λ a. answer (start_written s) (72 + (a - (start_written s).x 0 % 2 ^ 64)) % 256
+
+abbrev pub after_map : MapStep → Registers → Bytes → Registers
+after_map asks_pages s bytes = next_in_call (granted macos (asked s) bytes) s
+after_map zeroes_pages s _ = next_in_call (s.x 0) s
+after_map tells_start s _ = returned_from_others (start_written s)
+
 abbrev pub accesses_of : Op → Registers → Option Access
+accesses_of (mapping it) s = map_access it s
 accesses_of (chip i) s = access_of i s
 accesses_of (pages its it) s = page_access its it s
 accesses_of only_returns _ = none
+accesses_of creates _ = none
+accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)
+accesses_of (silently _) _ = none
+accesses_of closes s = page_access macos spoils s
+
+-- What a call of `mprotect` stores `offset` bytes into its range: the byte of that number in one answer, so that each byte can be any.
+abbrev pub kept_byte : Registers → (offset : ℕ) → ℕ
+kept_byte s offset = answer s 69 / 256 ^ offset % 256
 
 -- Only the bytes of the access count, so it needn't say of the others that they stay.
 abbrev pub sets : Op → Registers → Bytes → (address : ℕ) → ℕ
+sets (mapping it) s bytes = map_sets it s bytes
 sets (chip i) s bytes = set_bytes i s bytes
 sets (pages its it) s bytes = page_sets its it s bytes
 sets only_returns _ bytes = bytes
+sets creates _ bytes = bytes
+sets tells s _ = λ a. answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256
+sets (silently _) _ bytes = bytes
+sets closes s _ = λ a. kept_byte s (a - s.x 0 % 2 ^ 64)
 
 abbrev pub carries_out : Op → Machine → Machine
+carries_out (mapping it) now =
+    record { registers = after_map it now.registers now.bytes; bytes = map_sets it now.registers now.bytes }
 carries_out (chip i) now = execute i now
 carries_out (pages its it) now =
     record { registers = after_pages its it now.registers now.bytes; bytes = page_sets its it now.registers now.bytes }
 carries_out only_returns now = record { registers = returned_from_others now.registers; bytes = now.bytes }
+-- The first step leaves the registers but the place: the second finds the call's arguments and answers there.
+carries_out creates now = record { registers = record now.registers { pc = now.registers.pc + 2 ^ 64 }; bytes = now.bytes }
+carries_out tells now =
+    record { registers = returned_from_others now.registers; bytes = sets tells now.registers now.bytes }
+carries_out (silently gave) now = record { registers = returned_silently gave now.registers; bytes = now.bytes }
+carries_out closes now = record { registers = returned now.registers; bytes = sets closes now.registers now.bytes }
+
+-- The first step of `pthread_create` leaves the answers where they are, and the program gets in X0 what decided the start.
+pub one_answer : (s : Registers) (bytes other : Bytes)
+    → let first = (carries_out creates (record { registers = s; bytes = bytes })).registers in
+      ((place : ℕ) → answer first place ≡ answer s place)
+      × ((carries_out tells (record { registers = first; bytes = other })).registers.x 0 ≡ answer s 0)
+one_answer _ _ _ = (λ _. refl, refl)
 
 -- A call that fails frees nothing.
 pub failed_frees_nothing : (its : Sizes) (s : Registers) → eqb (answer s 0) 0 ≡ false

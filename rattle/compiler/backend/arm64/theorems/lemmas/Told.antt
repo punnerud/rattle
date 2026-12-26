@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The write of a new thread's ID, as the process has it.** The calling thread is where the kernel's answer left it (`WritesID`), and may
+-- store to the 8 bytes of the ID in pieces, with the last of which it goes on as the program does after the call.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, returned_from_others
+from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleFunction.Processor use Rights, plain
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleThreads.Buffers use Action, IsPlain, IsWithin, Log, Permits, lets_write, read_by, replayed, written_by
+from RattleThreads.Machine use Host, MayBeAlone, MayRetire
+from std.Bool use Bool, false, true
+from std.List use ◌∷◌
+from std.Option use none
+from std.Path use refl, subst, ◌≡◌
+
+-- ## What a start asks of the write
+
+-- **The new thread's ID is written by one plain write of the calling thread.** `writer` is where the process has that thread once the kernel
+-- has answered. A thread that may run there has plain rights to the 8 bytes at the address that the program passed in X0, and it may go in one
+-- step to where the second step in turns leaves it, with those bytes written and no other.
+pub record WritesID (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (s writer : Registers) : Type 0 where
+  pub asks_nothing : host.kernel.service_at writer ≡ none
+  pub may : (rights : Rights) (bytes : ℕ → ℕ)
+      → (wider more).MayRun host.image rights (record { registers = writer; bytes = bytes })
+      → IsPlain rights × ((a : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ true → lets_write rights a ≡ true)
+  pub steps : (rights : Rights) (bytes other : ℕ → ℕ)
+      → (wider more).MayRun host.image rights (record { registers = writer; bytes = bytes })
+      → ((a : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ false → other a ≡ bytes a)
+      → ((a : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ true → other a ≡ answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256)
+      → (wider more).Step host.image rights (record { registers = writer; bytes = bytes })
+          (record { registers = returned_from_others s; bytes = other })
+
+-- The bytes of the ID, and what the write puts there.
+abbrev pub is_id : (s : Registers) (address : ℕ) → Bool
+is_id s a = in_range (range (s.x 0 % 2 ^ 64) 8) a
+
+abbrev pub id_byte : (s : Registers) (address : ℕ) → ℕ
+id_byte s a = answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256
+
+mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (s writer : Registers)
+    (writes : WritesID more abi host s writer) where
+  -- An action that reads nothing and stores only to the ID is one that the thread may take there.
+  pub told_permitted : {stable : ℕ → Bool} {log : Log} (action : Action)
+      → ((a : ℕ) → is_some (read_by action a) ≡ true → ⊥) → IsWithin (written_by action) (is_id s)
+      → (rights : Rights) (bytes : ℕ → ℕ) → MayBeAlone host stable writer log rights bytes → IsPlain rights × Permits rights action
+  told_permitted action reads_none stores_id rights bytes alone = go rights (writes.may rights bytes alone.may_run)
+    where
+      go : (rights : Rights) → IsPlain rights × ((a : ℕ) → is_id s a ≡ true → lets_write rights a ≡ true) → IsPlain rights × Permits rights action
+      go (plain _ _) (is_plain, may) = (is_plain, (λ a it. absurd (reads_none a it), λ a it. may a (stores_id a it)))
+      go (Rights.atomic _) (never, _) = absurd never
+
+  -- With the last of them, all 8 bytes have been stored and no other, and that is the step which `WritesID` gives.
+  pub told_retires : {stable : ℕ → Bool} {log : Log} (last : Action)
+      → ((a : ℕ) → is_some (read_by last a) ≡ true → ⊥) → IsWithin (written_by last) (is_id s)
+      → ((bytes : ℕ → ℕ) (a : ℕ) → is_id s a ≡ true → replayed (last ∷ log) bytes a ≡ id_byte s a)
+      → ((bytes : ℕ → ℕ) (a : ℕ) → is_id s a ≡ false → replayed (last ∷ log) bytes a ≡ bytes a)
+      → MayRetire host stable writer log last (returned_from_others s)
+  told_retires {log = log} last reads_none stores_id filled kept rights bytes alone =
+      ((told_permitted last reads_none stores_id rights bytes alone).1,
+        λ _. writes.steps rights bytes (replayed (last ∷ log) bytes) alone.may_run (kept bytes) (filled bytes))

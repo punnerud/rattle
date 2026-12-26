@@ -8,6 +8,8 @@
 #
 #   cc -arch arm64 PROG.o shim.o threads.o -o OUT && codesign -v OUT
 #
+# without shim.o and threads.o where no relocation of PROG.o names a `rattle_` function and there is no CC_ARG.
+#
 # shim.o is the Linux-over-libSystem shim (compiler/backend/runtime/darwin/shim.c), built here
 # unless SHIM_O names one. threads.o is the macOS runtime's C half (compiler/backend/runtime/darwin/
 # threads.c: rattle_darwin_start, pages, wait/wake, spawn), which the runtime's start calls, built
@@ -56,5 +58,17 @@ else
 fi
 
 rm -f "$out"
-cc -arch arm64 "$object" "$shim" "$threads" -o "$out" "$@"
+# Each of the runtime's C files only if something names one of its functions (tools/rattle-mac/c_halves.py).
+needed=$(python3 "$root/tools/rattle-mac/c_halves.py" need "$shim" "$threads" "$object") || fail "c_halves.py failed"
+halves=()
+# CC_ARG may be C objects that name them: then both, as before.
+if [ "$#" != 0 ]; then halves=("$shim" "$threads")
+else
+  while read -r half symbol from; do
+    [ -n "$half" ] || continue
+    if [ "$half" = shim.c ]; then halves+=("$shim"); else halves+=("$threads"); fi
+    echo "link.sh: $half, asked for by $symbol in $from" >&2
+  done <<< "$needed"
+fi
+cc -arch arm64 "$object" ${halves[@]+"${halves[@]}"} -o "$out" "$@"
 codesign -v "$out" || fail "codesign -v rejects $out"

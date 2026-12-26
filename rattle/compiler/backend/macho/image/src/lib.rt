@@ -33,12 +33,22 @@ const MAX_IMPORTS: usize = PAGE / 8;
 
 const MAX_NAME_BYTES: usize = 1023;
 
+/// The most bytes of thread locals that the theorem covers. A thread's copy starts where the system puts it, at a
+/// multiple of 4096 here, and the widest local may want 16 KiB: up to 12 KiB of the area are then skipped, and what
+/// is left of one page holds 4096 bytes.
+pub const MAX_LOCALS_BYTES: u64 = 4096;
+
 #[derive(Debug, Drop)]
 pub enum Error {
     /// `link` refuses the program.
     Link(link::Error),
     /// An item is aligned to more than a page, and macOS may load the file at any page.
     TooAligned,
+    /// The thread locals take this many bytes, more than `MAX_LOCALS_BYTES`.
+    ThreadLocals(u64),
+    /// A static holds a pointer that the program's start doesn't fill in. The file would need it rebased by `dyld`,
+    /// which this writer has no fixups for.
+    Pointers,
     /// There is no function to import, or there are more than 2048. macOS starts no program here
     /// without `_exit`.
     ImportCount,
@@ -64,6 +74,7 @@ pub fn write(
 {
     check_imports(imports)?;
     check_words(objects)?;
+    check_pointers(objects)?;
     if identifier.len() > MAX_NAME_BYTES {
         return Err(Error::LongIdentifier);
     }
@@ -73,6 +84,9 @@ pub fn write(
     };
     if layout.sizes().align() > MACOS_PAGE_BYTES {
         return Err(Error::TooAligned);
+    }
+    if layout.sizes().thread_locals() > MAX_LOCALS_BYTES {
+        return Err(Error::ThreadLocals(layout.sizes().thread_locals()));
     }
     let body = match link::body(objects, &layout, pool) {
         Ok(body) => body,
@@ -106,6 +120,23 @@ fn check_words(objects: &[Object]) -> Result<(), Error> {
                     if let Some(at) = object::misfit(code) {
                         let name = definition.declaration().name().clone();
                         return Err(Error::Link(link::Error::Misfit(name, at)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a pointer in a static that nothing would give its value: the start fills in the pointers to slots, and no
+/// other.
+fn check_pointers(objects: &[Object]) -> Result<(), Error> {
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                for pointer in definition.contents().pointers() {
+                    if !matches!(pointer.target(), Symbol::Shortcut(_)) {
+                        return Err(Error::Pointers);
                     }
                 }
             }

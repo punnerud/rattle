@@ -9,7 +9,7 @@ on:
         description: 'the commit to check (empty: the head of the branch that this is started on)'
         default: ''
       parts:
-        description: 'some of: arm64 recheck hardware x86 x86-all x86-tests o3 quick shared library. `all` is the first three, and `all o3` adds one. Only with `all` can it end in a pass'
+        description: 'some of: arm64 recheck hardware darwin x86 x86-all x86-tests o3 quick shared library. `all` is the first four, and `all o3` adds one. Only with `all` can it end in a pass'
         default: 'all'
       from_nothing:
         description: 'before a release: build all tools again, compare them with the kept ones, and take no step from an earlier run'
@@ -54,6 +54,8 @@ jobs:
       hardware-taken: ${{ steps.mac.outputs.taken }}
       arm64-theorems: ${{ steps.plan.outputs.arm64-theorems }}
       arm64-wrong: ${{ steps.plan.outputs.arm64-wrong }}
+      darwin: ${{ steps.plan.outputs.darwin }}
+      darwin-wrong: ${{ steps.plan.outputs.darwin-wrong }}
       x86-theorems: ${{ steps.plan.outputs.x86-theorems }}
       x86-all: ${{ steps.plan.outputs.x86-all }}
       x86-all-groups: ${{ steps.plan.outputs.x86-all-groups }}
@@ -122,7 +124,7 @@ jobs:
 
   build:
     needs: plan
-    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes' || needs.plan.outputs.x86-tests == 'yes' || needs.plan.outputs.o3 == 'yes' || needs.plan.outputs.quick == 'yes' || needs.plan.outputs.shared == 'yes'
+    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.darwin == 'yes' || needs.plan.outputs.x86 == 'yes' || needs.plan.outputs.x86-all == 'yes' || needs.plan.outputs.x86-tests == 'yes' || needs.plan.outputs.o3 == 'yes' || needs.plan.outputs.quick == 'yes' || needs.plan.outputs.shared == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
@@ -251,7 +253,7 @@ jobs:
   # The logic, and all crates' interfaces and contracts. The jobs below start from these.
   arm64-ground:
     needs: [plan, build]
-    if: needs.plan.outputs.arm64 == 'yes'
+    if: needs.plan.outputs.arm64 == 'yes' || needs.plan.outputs.darwin == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
@@ -340,6 +342,32 @@ jobs:
         with:
           job: arm64-wrong-${{ matrix.group }}
           tools-sum: ${{ needs.build.outputs.tools-sum }}
+          ground: arm64-ground
+          ground-sum: ${{ needs.arm64-ground.outputs.sum }}
+
+  # The wrong variants of arm64_darwin. A row is taken from an earlier run where neither its files nor the row has changed.
+  darwin-wrong:
+    needs: [plan, build, arm64-ground]
+    if: needs.plan.outputs.darwin == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.darwin-wrong) }}
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/proof-part
+        with:
+          job: darwin-wrong-${{ matrix.group }}
+          tools-sum: ${{ needs.build.outputs.tools-sum }}
+          reuse: ${{ needs.plan.outputs.reuse }}
           ground: arm64-ground
           ground-sum: ${{ needs.arm64-ground.outputs.sum }}
 
@@ -788,10 +816,13 @@ jobs:
 
   # It always runs, and fails unless every expected step has a result from this run. A skipped job is a fault too.
   verdict:
-    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, arm64-model, x86-ground, x86-theorems, x86-original, antt-tests, library, x86-shared, x86-all, x86-tests, o3-ground, o3-theorems, o3-wrong, o3-recheck, quick-ground, quick-theorems, quick-wrong, quick-recheck, recheck, hardware]
+    needs: [plan, build, arm64-ground, arm64-theorems, arm64-wrong, darwin-wrong, arm64-model, x86-ground, x86-theorems, x86-original, antt-tests, library, x86-shared, x86-all, x86-tests, o3-ground, o3-theorems, o3-wrong, o3-recheck, quick-ground, quick-theorems, quick-wrong, quick-recheck, recheck, hardware]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      said: ${{ steps.verdict.outputs.said }}
+      full: ${{ steps.verdict.outputs.full }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -802,6 +833,7 @@ jobs:
           pattern: result-*
           path: ${{ runner.temp }}/results
       - name: Every step has a result, and all of it is of this run
+        id: verdict
         env:
           GH_TOKEN: ${{ github.token }}  # for the result of the pinned run on a Mac
           NEEDS: ${{ toJSON(needs) }}
@@ -817,3 +849,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/results"
           printf '%s' "$NEEDS" > "$RUNNER_TEMP/needs"
           RUN=$GITHUB_RUN_ID python3 -B rattle/tools/ci-proofs/ci_proofs.py verdict "$PARTS" "$RUNNER_TEMP/results" "$RUNNER_TEMP/needs"
+
+  # A green run isn't always a full check. This job's name says what was accepted. A release asks for `full: yes`.
+  answer:
+    needs: [verdict]
+    if: always() && needs.verdict.result == 'success'
+    name: "${{ needs.verdict.outputs.said }} (full: ${{ needs.verdict.outputs.full }})"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: 'true'

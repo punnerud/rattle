@@ -193,7 +193,7 @@ The processor may read a byte only where it has the right to read. So a byte tha
 
     RATTLE=... ANTT=... performs/prove.py OUT --wrong [--about FILE…]
 
-This proves everything that these theorems need, with no axiom, and has to see 367 wrong variants refused and two
+This proves everything that these theorems need, with no axiom, and has to see every wrong variant in the list refused and two
 controls accepted. An exchange without its barrier was accepted until the processor's model asked for it, and is refused now. The newer ones haven't all run on GitHub. The 239 that there were first were refused on 24 December 2026, at `184664777` and
 `3d5c580ae`, and on GitHub at `5f1f21c37`. **But only 151 of the
 refusals show that the variant is wrong**: 63 at the changed function's postcondition, 70 at a claim about what the

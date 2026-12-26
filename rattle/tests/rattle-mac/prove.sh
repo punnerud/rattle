@@ -12,28 +12,30 @@
 #   changed  two crates without std, one of whose sources becomes another program when the verdict has ended. The
 #        driver's program is still the proved one and exits 42. With --objects, which compiles the sources, the
 #        driver refuses and leaves no program.
+#   o3   one crate without std, built with -O3 and without: both exit with the same status, and the verdict's note
+#        counts at least one function from each of O3, Quick and the baseline generator. The program has a function
+#        too large for O3.
 #   io   a proved hello on std (prove-io.crates), built with --prove and without it: both print
-#        `Hello, world!`; with RATTLE_SHIM_LOG=2, the proved one's write goes through the runtime's shim (the
-#        Linux-call layer) and the unproved one's doesn't (std's libSystem layer).
+#        `Hello, world!`; with RATTLE_SHIM_LOG=2, neither makes a call through the runtime's shim.
 #   c    the same crates and a C file that they don't call (prove-c.crates): the driver stops before the link
 #        (--no-link), and build.sh links exactly the driver's objects, in its order (link.objects against
 #        objects.tsv), and its runtime C half, with the C object; OUT exits 42 and the C constructor's line shows.
 #        Every object that the driver lists is what its recorded words (NAME.object.words) compile to when run
-#        again here, and std's words have --feature std/linux-calls, the feature it was proved with; without that
-#        feature, std compiles to other bytes, and those are the unproved build's std (its selfbuild store): the
-#        proved build has the Linux-call layer, the unproved one libSystem's.
+#        again here, and std's words name the Mac's std that the driver laid (mac-std/).
 #   ffi  tests/ffi/rust/handles with its Rust crate (handles.crates), whose own crate calls Rust: a verdict for
 #        aarch64-macos takes no foreign code, so the prover refuses it, build.sh exits 5 and writes no OUT. (If
 #        a later prover takes it, OUT must link the driver's objects and exit 42.)
+#   locals  a program without std with 8192 bytes of thread locals (stubs/large_locals.rt): the verdict holds, and
+#        the writer of executables refuses it by name, with its size and the limit.
 #
 # RATTLE_BIN, STORE and JOBS go to build.sh, and RATTLE_PROVE_ARGS to the driver (e.g. "--threads 4 --cache DIR").
 # The first --prove with a new rattle proves the library into the driver's cache: about an hour on 4 threads.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../../tools/rattle-mac/build.sh
-[ $# -ge 1 ] || { sed -n '5,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || { sed -n '5,35p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 work=$1; shift
-cases=${*:-changed std io c ffi}
+cases=${*:-changed o3 std io c ffi locals}
 mkdir -p "$work" && work=$(cd "$work" && pwd)
 RATTLE_BIN=${RATTLE_BIN:-$(command -v rattle || true)}
 [ -x "$RATTLE_BIN" ] || { echo "prove.sh: no rattle (set RATTLE_BIN)" >&2; exit 2; }
@@ -46,16 +48,13 @@ check() { # NAME OK? TEXT
 run() { (cd "$(dirname "$1")" && perl -e 'alarm 60; exec @ARGV' "$1" > /dev/null 2>&1 < /dev/null); echo $?; }
 sha() { shasum -a 256 "$1" | cut -c 1-16; }
 
-# again WORDS-FILE OUT [drop-feature]: runs `rattle object` with the recorded words, --output OUT in place of the
-# recorded one; with drop-feature, without --feature and its value.
+# again WORDS-FILE OUT: runs `rattle object` with the recorded words, --output OUT in place of the recorded one.
 again() {
-  local w=() line skip=0 next_out=0
+  local w=() line next_out=0
   while IFS= read -r line; do
     if [ $next_out = 1 ]; then w+=("$2"); next_out=0; continue; fi
-    if [ $skip = 1 ]; then skip=0; continue; fi
     case $line in
       --output) w+=("$line"); next_out=1 ;;
-      --feature) if [ "${3:-}" = drop-feature ]; then skip=1; else w+=("$line"); fi ;;
       *) w+=("$line") ;;
     esac
   done < "$1"
@@ -73,6 +72,18 @@ answers() {
 
 for c in $cases; do
   case $c in
+  locals)
+    d=$work/locals driver=${RATTLE_PROVE:-$here/../../tools/prove/rattle-prove}
+    rm -rf "$d"; mkdir -p "$d"
+    cp "$here/stubs/large_locals.rt" "$d/app.rt"
+    # shellcheck disable=SC2086
+    "$driver" --rattle "$RATTLE_BIN" --work "$d/work" --library-crates core,global ${RATTLE_PROVE_ARGS:-} \
+      --output "$d/app" app="$d/app.rt" > "$d/prove.log" 2>&1
+    st=$?
+    [ $st != 0 ] && [ ! -e "$d/app" ] &&
+      grep -q 'thread locals take 8192 bytes, and a verified program for aarch64-macos may have at most 4096' "$d/prove.log"
+    check locals/refused $? "exit $st, refused by name, and no program ($d/prove.log)"
+    ;;
   changed)
     d=$work/changed driver=${RATTLE_PROVE:-$here/../../tools/prove/rattle-prove}
     rm -rf "$d"; mkdir -p "$d"
@@ -109,8 +120,8 @@ END
         check changed/objects $? "the driver refuses with exit $st, and there is no program"
       fi
     done
-    # Only the baseline generator has a promise about a Mac program. The options of the other two are refused at once.
-    for way in -O3 "--fuel 3" --no-fallback; do
+    # A build that compiles the sources again uses the baseline generator. The options of the other two are refused at once.
+    for way in "--fuel 3" --no-fallback; do
       tag=${way%% *}
       # shellcheck disable=SC2086
       "$driver" $way --rattle "$d/rattle" --work "$d/refused$tag" --output "$d/app$tag" low="$d/low.rt" app="$d/app.rt",low \
@@ -124,6 +135,21 @@ END
     st=$?
     [ "$st" != 0 ] && [ ! -e "$d/app-quick" ] && grep -qF -- '--quick cannot be combined with --prove' "$d/refused-quick.log"
     check changed/refuses--quick $? "exit $st, and no program ($d/refused-quick.log)"
+    ;;
+  o3)
+    d=$work/o3 driver=${RATTLE_PROVE:-$here/../../tools/prove/rattle-prove}
+    rm -rf "$d"; mkdir -p "$d"
+    bash "$here/o3.sh" > "$d/app.rt"
+    for way in -O3 --baseline; do
+      # shellcheck disable=SC2086
+      "$driver" $way --notes --rattle "$RATTLE_BIN" --work "$d/work$way" ${RATTLE_PROVE_ARGS:-} --output "$d/app$way" \
+        app="$d/app.rt",core > "$d/$way.log" 2>&1
+      check "o3/prove$way" $? "the driver with $way ($d/$way.log)"
+    done
+    a=$(run "$d/app-O3") b=$(run "$d/app--baseline")
+    [ -x "$d/app-O3" ] && [ "$a" = "$b" ]; check o3/same $? "exit $a with -O3, $b without"
+    grep -qE 'generators: [1-9][0-9]* functions from O3, [1-9][0-9]* from Quick, [1-9][0-9]* from the baseline' "$d/-O3.log"
+    check o3/generators $? "$(grep -o 'generators: .*' "$d/-O3.log")"
     ;;
   std)
     d=$work/std
@@ -163,10 +189,8 @@ END
     [ "$(cat "$d/hi.status")" = 0 ] && [ "$(cat "$d/hi.stdout")" = "Hello, world!" ] &&
       [ "$(cat "$d/hi-unproved.status")" = 0 ] && [ "$(cat "$d/hi-unproved.stdout")" = "Hello, world!" ]
     check io/runs $? "both print Hello, world! and exit 0"
-    grep -q '^rattle-shim: write(0x1, ' "$d/hi.shim"
-    check io/proved-shim $? "the proved program's write goes through the shim: $(grep -m1 '^rattle-shim: ' "$d/hi.shim")"
-    ! grep -q '^rattle-shim: ' "$d/hi-unproved.shim"
-    check io/unproved-libsystem $? "the unproved program makes no call through the shim ($(grep -c '^rattle-shim: ' "$d/hi-unproved.shim") lines)"
+    ! grep -q '^rattle-shim: ' "$d/hi.shim" "$d/hi-unproved.shim"
+    check io/no-shim $? "neither program makes a call through the shim"
     ;;
   c)
     d=$work/c
@@ -181,8 +205,8 @@ END
     cmp -s <(awk -F '\t' '$1 == "crate" { print $3 "/" $2 ".rto" }' "$list") "$d/app.build/link.objects"
     check c/objects $? "rattle link took the driver's $(grep -c '^crate' "$list") objects, in its order"
     rt=$(awk -F '\t' '$1 == "runtime" { print $2 }' "$list")
-    grep -q -- "$rt/shim.o" "$d/app.build/cc.cmd" && grep -q -- "$rt/threads.o" "$d/app.build/cc.cmd"
-    check c/runtime $? "cc linked the driver's shim.o and threads.o ($rt)"
+    ! grep -E '/(shim|threads)\.o$' "$d/app.build/cc.cmd" | grep -qv "^$rt/"
+    check c/runtime $? "any shim.o or threads.o that cc linked is the driver's ($rt)"
     s=$(cd "$d" && perl -e 'alarm 60; exec @ARGV' "$d/app" 2> "$d/app.stderr" > /dev/null < /dev/null; echo $?)
     [ "$s" = 42 ] && grep -q 'the C object is linked' "$d/app.stderr"
     check c/runs $? "the program exits $s, and its C constructor ran: $(cat "$d/app.stderr")"
@@ -195,19 +219,13 @@ END
       check "c/object-$name" $? "$name.rto ($(sha "$dir/$name.rto")) is what its recorded words compile to"
     done < "$list"
     stdir=$(awk -F '\t' '$1 == "crate" && $2 == "std" { print $3 }' "$list")
-    paste -s -d ' ' "$stdir/std.object.words" | grep -q -- '--feature std/linux-calls'
-    check c/feature $? "std's object words have --feature std/linux-calls"
-    again "$stdir/std.object.words" "$d/std-libsystem.rto" drop-feature
-    ! cmp -s "$d/std-libsystem.rto" "$stdir/std.rto"
-    check c/feature-matters $? "without the feature, std compiles to other bytes ($(sha "$d/std-libsystem.rto"))"
+    grep -q '/mac-std/' "$stdir/std.object.words"
+    check c/laid $? "std's object words name the laid std"
     "$build" "$here/prove-std.crates" -o "$d/app-unproved" "${opts[@]}" > "$d/unproved.build.log" 2>&1
     st=$?
     check c/unproved "$st" "build.sh without --prove exit $st ($d/unproved.build.log)"
     if [ $st = 0 ]; then
-      store=$(sed -n 's/^rattle-mac: rattle .*, store \(.*\), work .*/\1/p' "$d/unproved.build.log")
-      key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"]["std"])' "$d/app-unproved.build/last-build.json")
-      cmp -s "$store/crates/std/$key/std.object" "$d/std-libsystem.rto"
-      check c/unproved-std $? "the unproved build's std object is the libSystem one, not the proved one"
+      s=$(run "$d/app-unproved"); [ "$s" = 42 ]; check c/unproved-runs $? "the unproved program exits $s"
     fi
     ;;
   ffi)

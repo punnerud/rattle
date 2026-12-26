@@ -145,6 +145,13 @@ stack. A refused spawn is one that was refused a thread or memory, and here "a t
 its machine has the memory order of x86, and an ARM64 processor allows more (see [What is assumed](#what-is-assumed)).
 Such a program needs one premise more, `HasThreads`: what macOS promises of the functions that the six routines call.
 `ThreadedWhole.antt` has a program with the six routines that meets every premise, but its `main` starts no thread.
+What the memory order of ARM64 allows a program that does start threads is in `lemmas/Sourced.antt`
+([see order](../order/README.md#from-a-safe-source-on-macos)): it takes `StartsAsAsked` too (`lemmas/AskedStarts.antt`, assumption
+21 below), that a new thread of the run begins as `pthread_create` was asked to begin it. No program is yet shown to meet every
+premise of it at once. It doesn't yet cover a real program's started thread, which calls
+`pthread_self` before its function: the theorem follows a thread only up to such a call. `lemmas/Loosest.antt` has a theorem with less to
+show of the kernel, only for a program that neither starts a thread nor makes the mapping call, which `map_pages` makes
+for a large block: every other program is to look in `Sourced.antt`.
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
@@ -329,6 +336,18 @@ theorem above.
   to start the program. It can't make it do something else.
 - `arm64_loading`'s `linked_implements` takes `HasProgram`, which is about a process of x86's Linux. On macOS
   `linked_image` stands in its place, and `image_implements` does the rest.
+- A program linked with C that has `_Thread_local` isn't covered: nothing here says what `dyld`'s call through a
+  `__thread_vars` descriptor gives or keeps, and `parse` refuses such a file. `shim.c` has one (`current`), so a program
+  linked with it isn't covered. A program that calls no C of its own can be linked without `shim.c` once `std` uses macOS's
+  calls by name (M7.6). Rattle's own thread locals don't go through `dyld`.
+- A program whose start fills tables isn't covered. A table comes from a static that holds a `dyn` pointer or a pointer
+  to an instance of a generic function, as `static SHOWN: &(dyn Display + Sync) = &7u32;` or
+  `static TWICE: fn(u64) -> u64 = double::<u64>;`. The start of such a program calls `_table_0` and so on.
+- Not covered: a stack limit under 128 KiB (`ulimit -s`). `IsLoaded` promises 64 KiB and 208 bytes below SP at the
+  start, and macOS gives the process a stack of the limit's size, which the arguments and the environment take from too.
+  With a limit of 64 KiB, `main` of a C program had about 59 KiB below it, and writing further down ended it with
+  SIGSEGV. A Rattle program that was tried ran at 32 KiB all the same, since what it called used less, but nothing says
+  that it has to.
 
 ### A trial: calls by name from one routine
 
@@ -364,7 +383,8 @@ for a program that has them. What that takes for granted:
   aren't public: that text is from XNU's published source, and a later macOS may change them. The public calls that do
   the same need macOS 14.4, and macOS 13 is supported.
 - **`_kernelrpc_mach_vm_map_trap` and `task_self_trap`** do as `MachVmMap.antt` there says. `map_pages` uses the first
-  for its mask: a mapping of 2 MiB or more starts at a multiple of 2 MiB, which `mmap` can't be asked for. They are a
+  for its mask: a mapping of 2 MiB or more starts at a multiple of 2 MiB, which `mmap` can't be asked for (the words of
+  `order` assume this too, and count an answer that the mask forbids as a refusal: `asked` in `Calls`). The two calls are a
   lower level than `mach_vm_map`. Apple's header declares them with no version, and they are in the published XNU of macOS 11
   to 15 and 26. The trial has passed on macOS 26.7.1 and 26.7.2. Without either name no program would start.
   - The rule asks more of the caller than that text does (`MayMap`): the 8 bytes for the start are mapped, readable,
@@ -505,7 +525,10 @@ following.
 20. `pthread_create` with no attributes, `pthread_exit`, `mprotect`, `mmap`, `munmap`, `sched_yield`, `__ulock_wait2`, `__ulock_wake`
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
-21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16.
+21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16. The theorem about a
+    program's threads in turns (`Sourced.antt`) takes this as `StartsAsAsked` in `lemmas/AskedStarts.antt`, of the threads of its run.
+    It follows from `HasThreads` where the kernel started them with the run's registers (`starts_as_the_kernel_gave` in
+    `Starting.antt`).
 22. **A thread doesn't run before the call of `pthread_create` that starts it.** A call that is granted stores something,
     after the caller's instructions before it, and the new thread loads it before its first instruction. Neither is taken
     to be a release or an acquire. POSIX asks for more (XBD 4.12 in POSIX.1-2017). With Arm's rules this puts each `DMB

@@ -1,0 +1,1024 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start's fifth part, `reads_setting`: the first variable of the environment that starts with
+-- "RATTLE_STACK_BYTES=", and the number that its value writes in decimal digits.
+
+use Arm64.Execute
+use Arm64.RicherRuns
+from Arm64.Decode use
+    Instr, add, add_stack, branch, branch_if, branch_nonzero, decode, decode_more, madd, movk, movz,
+    richer, sub, sub_immediate, subs, sum
+from Arm64.Execute use execute, holds, invert, signed, total, with_flags
+from Arm64.Richer use Transfer, ahead, branch_zero, decode_richer, moves, sum_constant
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.arm64_darwin.specs.Lemmas.Asking
+from Rattle.arm64_darwin.specs.Lemmas.Asking use same_load_bytes, same_stored_bytes, up_to
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows, is_free, still
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use either_way, find, found, is_zero_or, without
+from Rattle.arm64_processor.specs.Lemmas.Steps use first_step_there
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, is_ordinary, machine_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, on, word_at
+from Rattle.assembler.specs.Follows use AllPass, Allows, Runs, arrives
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load-one, load_cong, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.runtime_theory.specs.Lemmas.Copying use HasList
+from Rattle.runtime_theory.specs.Lemmas.Environment use HasText
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Nat use div-div-eq-div-mul, pow-succ'
+from native.Bool use eqb, ltb
+from native.Bits use zero-bit_or
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## What the environment says
+
+-- "RATTLE_STACK_BYTES="
+abbrev pub name_bytes : List ℕ
+name_bytes = [ 82, 65, 84, 84, 76, 69, 95, 83, 84, 65, 67, 75, 95, 66, 89, 84, 69, 83, 61 ]
+
+-- What follows `pattern` in an entry that starts with it.
+abbrev pub after_name : (pattern entry : List ℕ) → Option (List ℕ)
+after_name [] entry = some entry
+after_name (_ ∷ _) [] = none
+after_name (wanted_byte ∷ pattern) (byte ∷ entry) =
+    cond (eqb wanted_byte byte) (after_name pattern entry) none
+
+-- The value of the first entry that has the name, as `getenv`'s.
+abbrev pub setting_of : List (List ℕ) → Option (List ℕ)
+setting_of [] = none
+setting_of (entry ∷ rest) =
+    elim (after_name name_bytes entry) [ some value ↦ some value | none ↦ setting_of rest ]
+
+-- The number that these decimal digits write after `so_far`, if none of them is something else and it never passes 2^40.
+abbrev pub digits : (so_far : ℕ) (value : List ℕ) → Option ℕ
+digits so_far [] = some so_far
+digits so_far (byte ∷ rest) =
+    cond (ltb byte 48 || ltb 57 byte || ltb (2 ^ 40) (so_far * 10 + (byte - 48))) none
+      (digits (so_far * 10 + (byte - 48)) rest)
+
+-- The main stack's size after the setting, or none where the start refuses the value.
+abbrev pub picked : (main : ℕ) (setting : Option (List ℕ)) → Option ℕ
+picked main none = some main
+picked main (some []) = some main
+picked _ (some (byte ∷ rest)) = digits 0 (byte ∷ rest)
+
+-- ## Memory
+
+-- The byte at offset `k` of a stored word.
+stored_byte : (count address word k : ℕ) (ram : ℕ → ℕ) → k < count
+    → stored count address word ram (address + k) ≡ word / 256 ^ k % 256
+unfolding stored
+stored_byte zero _ _ k _ below = absurd (omega only below)
+stored_byte (suc count) address word zero ram _ = grind_qf
+stored_byte (suc count) address word (suc k) ram below =
+    let rest = stored_byte count (address + 1) (word / 256) k ram (omega only below) in
+    let split : word / 256 ^ suc k ≡ word / 256 / 256 ^ k =
+      rw (pow-succ' 256 k, ← div-div-eq-div-mul word 256 (256 ^ k)) refl in
+    grind_qf only (rest, split)
+
+pub part_of : {allows : (address : ℕ) → Bool} {start size : ℕ} (inner length : ℕ)
+    → start ≤ inner → inner + length ≤ start + size
+    → AllPass allows (range start size)
+    → AllPass allows (range inner length)
+part_of inner length above below whole = record {
+  each = λ address low high. whole.each address (omega only (low, above))
+      (omega only (high, below));
+  is_low = omega only (whole.is_low, below);
+}
+
+-- Strings and their list stay what they were where their bytes do.
+mod _ (source readable : ℕ → Bool) (old new : ℕ → ℕ)
+    (same : (address : ℕ) → source address ≡ true
+      → (readable address ≡ true) × (new address ≡ old address)) where
+  pub moved_part : (start size : ℕ) → AllPass source (range start size)
+      → AllPass readable (range start size) × (load size start new ≡ load size start old)
+  moved_part start size whole =
+      (record {
+        each = λ address low high. (same address (whole.each address low high)).0;
+        is_low = whole.is_low;
+      }, load_cong size start start old new λ i inside.
+        ap (◌% 256) (same (start + i)
+          (whole.each (start + i) (omega only) (omega only inside))).1)
+
+  pub moved_text : (at : ℕ) (text : List ℕ) → HasText source old at text
+      → HasText readable new at text
+  moved_text at [] (part, ends) =
+      ((moved_part at 1 part).0, (moved_part at 1 part).1 ∙ ends)
+  moved_text at (code ∷ rest) (part, is, not_zero, more) =
+      ((moved_part at 1 part).0, (moved_part at 1 part).1 ∙ is, not_zero,
+        moved_text (at + 1) rest more)
+
+  pub moved_variables : (entries : List (List ℕ)) (list : ℕ)
+      → HasList source old entries list
+      → HasList readable new entries list
+  moved_variables [] list (part, ends) =
+      ((moved_part list 8 part).0, (moved_part list 8 part).1 ∙ ends)
+  moved_variables (entry ∷ rest) list (part, not_null, has_entry, more) =
+      let kept : load 8 list new ≡ load 8 list old = (moved_part list 8 part).1 in
+      ((moved_part list 8 part).0, (λ null. not_null (sym kept ∙ null)),
+        subst⁻¹ (λ (at : ℕ). HasText readable new at entry) kept
+          (moved_text (load 8 list old) entry has_entry),
+        moved_variables rest (list + 8) more)
+
+-- ## Words
+
+-- Up to the branch over the message.
+abbrev pub name_words : List ℕ
+name_words = [
+  0xD2882A49, 0xF2AA8A89, 0xF2C8A989, 0xF2EA6BE9, 0xF90003E9, 0xD2882A89, 0xF2A96869, 0xF2C84BE9,
+  0xF2EA8B29, 0xF90007E9, 0xD28A68A9, 0xF2A007A9, 0xF2C00009, 0xF2E00009, 0xF9000BE9, 0xAA1403F7 ]
+
+abbrev pub entry_words : List ℕ
+entry_words = [ 0xF94002FA, 0x910022F7, 0xB40009FA, 0x910003EB ]
+
+abbrev pub compare_words : List ℕ
+compare_words = [
+  0x39400169, 0xB40000E9, 0x3940034A, 0xCB0A0129, 0xB5FFFF09, 0x9100075A, 0x9100056B, 0x17FFFFF9 ]
+
+abbrev pub found_words : List ℕ
+found_words = [ 0x39400349, 0xB4000889, 0xD2800008, 0xD280014A, 0xD2C0200B ]
+
+abbrev pub digit_words : List ℕ
+digit_words = [
+  0x39400349, 0xB4000149, 0xD100C129, 0xEB0A013F, 0x54000122, 0x9B0A7D08, 0x8B090108, 0xEB0B011F,
+  0x540000A8, 0x9100075A, 0x17FFFFF6, 0xAA0803F8, 0x14000034 ]
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Goal
+
+  abbrev At : (k : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  At k = Knows (base + 4 * k) sp
+
+  -- A load whose base is not SP.
+  loads : {word value start place count : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ}
+      {now : Cpu Registers}
+      (k d n size offset : ℕ)
+      → At k known ram now
+      → k < 900
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer (moves Transfer.load size (ahead n offset) d))
+      → eqb n 31 ≡ false
+      → 2 ^ size ≡ count
+      → find n known ≡ some start
+      → (start + offset) % 2 ^ 64 ≡ place
+      → AllPass readable (range place count)
+      → (load count place ram ≡ value) × (value < 2 ^ 64)
+      → ((after : Cpu Registers) → At (suc k) ((d, value) ∷ without d known) ram after → Goes after)
+      → Goes now
+  loads {value} {start} {place} {count} {known} {ram} {now} k d n size offset knows is_near word
+        means is_plain is_count is_there is_place can_read (is, fits) rest =
+      let has : now.registers.x n % 2 ^ 64 ≡ start =
+        found n known now.registers.x is_there knows.has in
+      let place_is : (now.registers.x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ place = rw has is_place in
+      Entering.sets {readable = readable} {writable = writable} Goal base sp {value = value}
+        {i = richer (moves Transfer.load size (ahead n offset) d)} {known = without d known} (4 * k)
+        (4 * suc k) d
+        (RicherRuns.load_bytes (2 ^ size) ((now.registers.x n % 2 ^ 64 + offset) % 2 ^ 64) now.bytes)
+        (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal base sp
+          (Library.fewer d known now.registers.x) knows)
+        (is_aligned, omega only, omega only (is_low, is_near), omega only) word means
+        (rw is_plain refl) (rw (is_plain, place_is, is_count) can_read) (rw is_plain refl)
+        (rw (place_is, is_count, knows.has_ram, same_load_bytes count place ram, is)
+          (omega only fits))
+        (Library.is_without d known) rest
+
+  -- `STR XT, [SP, #]`.
+  pub stores_stack :
+      {word value place offset : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k t : ℕ)
+      → At k known ram now
+      → k < 900
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer (moves Transfer.store 3 (ahead 31 offset) t))
+      → eqb t 31 ≡ false
+      → find t known ≡ some value
+      → (sp % 16 ≡ 0) × (sp + offset + 8 < 2 ^ 47)
+      → sp + offset ≡ place
+      → AllPass writable (range place 8)
+      → ((after : Cpu Registers) → At (suc k) known (stored 8 place value ram) after → Goes after)
+      → Goes now
+  stores_stack {value} {place} {offset} {known} {ram} {now} k t knows is_near word means is_plain
+        is_there (square, small) is_place can_write rest =
+      let has : now.registers.x t % 2 ^ 64 ≡ value =
+        found t known now.registers.x is_there knows.has in
+      let place_is : (sp % 2 ^ 64 + offset) % 2 ^ 64 ≡ place = omega only (small, is_place) in
+      on (first_step_there {image = image} {rights = plain readable writable} {now = now}
+        {i = richer (moves Transfer.store 3 (ahead 31 offset) t)}
+        (rw knows.at (word_at omega word)) (rw knows.at (omega only is_aligned)) means
+        (rw (knows.has_sp, square) refl) refl tt (rw (knows.has_sp, place_is) can_write)
+        (rest _ (record {
+          at = rw knows.at (omega only (is_low, is_near));
+          has_sp = knows.has_sp;
+          has = knows.has;
+          has_ram = rw (knows.has_sp, place_is, is_plain, has, knows.has_ram)
+              (same_stored_bytes (2 ^ 3) place value ram);
+        })))
+
+  itself : (byte : ℕ) → eqb byte byte ≡ true
+  itself byte = grind_qf
+
+  -- Words 22 to 27: the entry's byte against the name's, which isn't the end.
+  compares_bytes : (words : HasWords image (base + 80) compare_words)
+      {list x19 x20 x21 x22 main other : ℕ} {ram : ℕ → ℕ}
+      (wanted_byte : ℕ) (pattern entry : List ℕ) (name_at entry_at : ℕ) {now : Cpu Registers}
+      → ¬ (wanted_byte ≡ 0) → wanted_byte < 256 → name_at + 1 < 2 ^ 47
+      → HasText readable ram entry_at entry
+      → At 22
+          [ (9, wanted_byte), (11, name_at), (26, entry_at), (23, list), (19, x19), (20, x20),
+            (21, x21), (22, x22), (24, main), (25, other) ]
+          ram now
+      → ((value : List ℕ) (value_at : ℕ) (after : Cpu Registers)
+          → after_name (wanted_byte ∷ pattern) entry ≡ some value
+          → HasText readable ram value_at value
+          → At 28
+              [ (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+              ram after
+          → Goes after)
+      → ((after : Cpu Registers)
+          → after_name (wanted_byte ∷ pattern) entry ≡ none
+          → At 16
+              [ (23, list), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+              ram after
+          → Goes after)
+      → ((rest : List ℕ) → entry ≡ wanted_byte ∷ rest → HasText readable ram (entry_at + 1) rest
+          → (after : Cpu Registers)
+          → At 20
+              [ (11, name_at + 1), (26, entry_at + 1), (23, list), (19, x19), (20, x20), (21, x21),
+                (22, x22), (24, main), (25, other) ]
+              ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer
+  compares_bytes words {list} {x19} {x20} {x21} {x22} {main} {other} {ram} wanted_byte pattern []
+        name_at entry_at {now = now} not_end small name_low (entry_read, entry_ends) knows _ differs
+        _ =
+      loads {value = 0} {count = 1} 22 10 26 0 0 knows omega
+        (word_at omega (Entering.word_of words 2 omega)) refl refl refl refl
+        (omega only entry_read.is_low) entry_read (entry_ends, omega)
+        λ one a.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = wanted_byte} {i = sum sub 9 9 10} 23 9 _ a omega
+            (word_at omega (Entering.word_of words 3 omega)) refl refl refl refl
+            (rw (a.has.1.0, a.has.0) (omega only small))
+            λ two b.
+              Asking.branches_unless {readable = readable} {writable = writable} Goal base sp
+                is_aligned is_low {value = wanted_byte} 24 9 524280 16 b omega
+                (word_at omega (Entering.word_of words 4 omega)) refl refl refl (omega only is_low)
+                (λ _ three c. differs three refl
+                  (Asking.narrows
+                    [ (23, list), (19, x19), (20, x20), (21, x21), (22, x22), (24, main),
+                      (25, other) ]
+                    [ (9, wanted_byte), (10, 0), (11, name_at), (26, entry_at), (23, list),
+                      (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                    (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))) c))
+                λ zero. absurd (not_end zero)
+  compares_bytes words {list} {x19} {x20} {x21} {x22} {main} {other} {ram} wanted_byte pattern
+        (byte ∷ rest) name_at entry_at {now = now} not_end small name_low
+        (entry_read, is_byte, not_zero, more) knows found_it differs again =
+      let byte_small : byte < 256 = omega only (load-lt 1 entry_at ram, is_byte) in
+      let entry_low : entry_at + 1 < 2 ^ 47 = omega only entry_read.is_low in
+      let gap : ℕ = (wanted_byte + 2 ^ 64 - byte) % 2 ^ 64 in
+      loads {value = byte} {count = 1} 22 10 26 0 0 knows omega
+        (word_at omega (Entering.word_of words 2 omega)) refl refl refl refl
+        (omega only entry_low) entry_read (is_byte, omega only byte_small)
+        λ one a.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = gap} {i = sum sub 9 9 10} 23 9 _ a omega
+            (word_at omega (Entering.word_of words 3 omega)) refl refl refl refl
+            (rw (a.has.1.0, a.has.0) (omega only (small, byte_small)))
+            λ two b.
+              Asking.branches_unless {readable = readable} {writable = writable} Goal base sp
+                is_aligned is_low {value = gap} 24 9 524280 16 b omega
+                (word_at omega (Entering.word_of words 4 omega)) refl refl refl (omega only is_low)
+                (λ other_byte three c.
+                  let differ : eqb wanted_byte byte ≡ false =
+                    grind_qf only (other_byte, small, byte_small) in
+                  differs three (rw differ refl)
+                    (Asking.narrows
+                      [ (23, list), (19, x19), (20, x20), (21, x21), (22, x22), (24, main),
+                        (25, other) ]
+                      [ (9, gap), (10, byte), (11, name_at), (26, entry_at), (23, list),
+                        (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                      (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))) c))
+                λ same_byte three c.
+                  let same : byte ≡ wanted_byte = omega only (same_byte, small, byte_small) in
+                  Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                    (omega only is_low) {value = entry_at + 1}
+                    {i = richer (sum_constant true false false 1 26 26)} 25 26 _ c omega
+                    (word_at omega (Entering.word_of words 5 omega)) refl refl refl refl
+                    (rw c.has.1.1.1.0 (omega only entry_low))
+                    λ four d.
+                      Library.gives {readable = readable} {writable = writable} Goal base sp
+                        is_aligned (omega only is_low) {value = name_at + 1}
+                        {i = richer (sum_constant true false false 1 11 11)} 26 11 _ d omega
+                        (word_at omega (Entering.word_of words 6 omega)) refl refl refl refl
+                        (rw d.has.1.1.1.0 (omega only name_low))
+                        λ five e.
+                          Asking.jumps {readable = readable} {writable = writable} Goal base sp
+                            is_aligned is_low 27 67108857 20 e
+                            (word_at omega (Entering.word_of words 7 omega)) refl (omega only is_low)
+                            λ six f.
+                              again rest (ap (λ (it : ℕ). it ∷ rest) same) more six
+                                (Asking.narrows
+                                  [ (11, name_at + 1), (26, entry_at + 1), (23, list), (19, x19),
+                                    (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                                  [ (11, name_at + 1), (26, entry_at + 1), (9, gap), (10, byte),
+                                    (23, list), (19, x19), (20, x20), (21, x21), (22, x22),
+                                    (24, main), (25, other) ]
+                                  (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+                                    (refl, tt))))))))) f)
+
+  -- ## The comparison with the name
+  --
+  -- From word 20, with x11 on the rest of the name and x26 on the rest of an entry: at word 28 with x26 on the value, or
+  -- back at word 16 for the next entry.
+  pub compares_names : (words : HasWords image (base + 80) compare_words)
+      {list x19 x20 x21 x22 main other : ℕ} {ram : ℕ → ℕ}
+      (pattern entry : List ℕ) (name_at entry_at : ℕ) {now : Cpu Registers}
+      → HasText readable ram name_at pattern
+      → HasText readable ram entry_at entry
+      → At 20
+          [ (11, name_at), (26, entry_at), (23, list), (19, x19), (20, x20), (21, x21), (22, x22),
+            (24, main), (25, other) ]
+          ram now
+      → ((value : List ℕ) (value_at : ℕ) (after : Cpu Registers)
+          → after_name pattern entry ≡ some value
+          → HasText readable ram value_at value
+          → At 28
+              [ (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+              ram after
+          → Goes after)
+      → ((after : Cpu Registers)
+          → after_name pattern entry ≡ none
+          → At 16
+              [ (23, list), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+              ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer
+  compares_names words {list} {x19} {x20} {x21} {x22} {main} {other} {ram} [] entry name_at entry_at
+        {now = now} (name_read, name_ends) has_entry knows found_it differs =
+      loads {value = 0} {count = 1} 20 9 11 0 0 knows omega
+        (word_at omega (Entering.word_of words 0 omega)) refl refl refl refl
+        (omega only name_read.is_low) name_read (name_ends, omega)
+        λ one a.
+          Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = 0} 21 9 7 28 a (omega only)
+            (word_at omega (Entering.word_of words 1 omega)) refl refl refl (omega only is_low)
+            (λ _ two b.
+              found_it entry entry_at two refl has_entry
+                (Asking.narrows
+                  [ (26, entry_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main),
+                    (25, other) ]
+                  [ (9, 0), (11, name_at), (26, entry_at), (23, list), (19, x19), (20, x20),
+                    (21, x21), (22, x22), (24, main), (25, other) ]
+                  (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))) b))
+            λ never _ _. absurd (never refl)
+  compares_names words {list} {x19} {x20} {x21} {x22} {main} {other} {ram}
+        (wanted_byte ∷ pattern) entry name_at entry_at {now = now}
+        (name_read, is_wanted, not_end, more_name) has_entry knows found_it differs =
+      let small : wanted_byte < 256 = omega only (load-lt 1 name_at ram, is_wanted) in
+      loads {value = wanted_byte} {count = 1} 20 9 11 0 0 knows omega
+        (word_at omega (Entering.word_of words 0 omega)) refl refl refl refl
+        (omega only name_read.is_low) name_read (is_wanted, omega only small)
+        λ one a.
+          Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = wanted_byte} 21 9 7 28 a (omega only)
+            (word_at omega (Entering.word_of words 1 omega)) refl refl refl (omega only is_low)
+            (λ zero. absurd (not_end zero))
+            λ _ two b.
+              compares_bytes words wanted_byte pattern entry name_at entry_at not_end small
+                name_read.is_low has_entry b found_it differs
+                λ rest is_rest has_rest there c.
+                  let same : after_name (wanted_byte ∷ pattern) entry ≡ after_name pattern rest =
+                    rw (is_rest, itself wanted_byte) refl in
+                  compares_names words pattern rest (name_at + 1) (entry_at + 1) more_name has_rest c
+                    (λ value value_at here is_value has. found_it value value_at here
+                      (same ∙ is_value) has)
+                    λ here is_none. differs here (same ∙ is_none)
+
+
+  -- ## The number
+  --
+  -- From word 33, with the number so far in x8.
+  pub reads_digits : (words : HasWords image (base + 132) digit_words)
+      {x19 x20 x21 x22 main other : ℕ} {ram : ℕ → ℕ}
+      (value : List ℕ) (so_far value_at : ℕ) {now : Cpu Registers}
+      → HasText readable ram value_at value
+      → so_far ≤ 2 ^ 40
+      → At 33 [ (8, so_far), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ] ram now
+      → ((k : ℕ) (after : Cpu Registers) → digits so_far value ≡ some k
+          → At 97 [ (24, k), (19, x19), (20, x20), (21, x21), (22, x22), (25, other) ] ram after → Goes after)
+      → ((after : Cpu Registers) → digits so_far value ≡ none
+          → At 46 [ (19, x19), (20, x20), (21, x21), (22, x22), (25, other) ] ram after → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer
+  reads_digits words {x19} {x20} {x21} {x22} {main} {other} {ram} [] so_far value_at {now = now}
+        (read, ends) small knows done_with _ =
+      loads {value = 0} {count = 1} 33 9 26 0 0 knows omega
+        (word_at omega (Entering.word_of words 0 omega)) refl refl refl refl
+        (omega only read.is_low) read (ends, omega)
+        λ one a.
+          Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = 0} 34 9 10 44 a (omega only)
+            (word_at omega (Entering.word_of words 1 omega)) refl refl refl (omega only is_low)
+            (λ _ two b.
+              Library.moves {readable = readable} {writable = writable} Goal base sp is_aligned
+                (omega only is_low) {value = so_far} 44 24 8 b (omega only)
+                (word_at omega (Entering.word_of words 11 omega)) refl refl refl (omega only small)
+                λ three c.
+                  Asking.jumps {readable = readable} {writable = writable} Goal base sp is_aligned
+                    is_low 45 52 97 c (word_at omega (Entering.word_of words 12 omega)) refl
+                    (omega only is_low)
+                    λ four d. done_with so_far four refl (Asking.narrows
+                      [ (24, so_far), (19, x19), (20, x20), (21, x21), (22, x22), (25, other) ]
+                      [ (24, so_far), (9, 0), (8, so_far), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (25, other) ]
+                      (refl, (refl, (refl, (refl, (refl, (refl, tt)))))) d))
+            λ never _ _. absurd (never refl)
+  reads_digits words {x19} {x20} {x21} {x22} {main} {other} {ram} (byte ∷ rest) so_far value_at
+        {now = now} (read, is_byte, not_end, more) small knows done_with refused =
+      let byte_small : byte < 256 = omega only (load-lt 1 value_at ram, is_byte) in
+      let next_low : value_at + 1 < 2 ^ 47 = omega only read.is_low in
+      let digit : ℕ = (byte + 2 ^ 64 - 48) % 2 ^ 64 in
+      loads {value = byte} {count = 1} 33 9 26 0 0 knows omega
+        (word_at omega (Entering.word_of words 0 omega)) refl refl refl refl
+        (omega only next_low) read (is_byte, omega only byte_small)
+        λ one a.
+          Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = byte} 34 9 10 44 a (omega only)
+            (word_at omega (Entering.word_of words 1 omega)) refl refl refl (omega only is_low)
+            (λ zero. absurd (not_end zero))
+            λ _ two b.
+              Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                (omega only is_low) {value = digit} {i = sub_immediate 9 9 48} 35 9 _ b omega
+                (word_at omega (Entering.word_of words 2 omega)) refl refl refl refl
+                (rw b.has.0 (omega only byte_small))
+                λ three c.
+                  checks_digit
+                    (λ four within above below d.
+                      let same : digits so_far (byte ∷ rest)
+                          ≡ digits (so_far * 10 + (byte - 48)) rest =
+                        grind_qf only (above, below, within) in
+                      reads_digits words rest (so_far * 10 + (byte - 48)) (value_at + 1) more within d
+                        (λ k after is_value has. done_with k after (same ∙ is_value) has)
+                        λ after is_none has. refused after (same ∙ is_none) has)
+                    (Asking.narrows
+                    [ (9, digit), (8, so_far), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                    [ (9, digit), (8, so_far), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))))) c)
+    where
+      digit : ℕ
+      digit = (byte + 2 ^ 64 - 48) % 2 ^ 64
+
+      -- Words 36 and 37.
+      checks_digit : ((after : Cpu Registers)
+                → so_far * 10 + (byte - 48) ≤ 2 ^ 40 → 48 ≤ byte → byte ≤ 57
+                → At 33
+                    [ (8, so_far * 10 + (byte - 48)), (10, 10), (11, 2 ^ 40), (26, value_at + 1),
+                      (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                    ram after
+                → Goes after)
+          → {here : Cpu Registers}
+          → At 36 [ (9, digit), (8, so_far), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ] ram here
+          → Goes here
+      checks_digit again {here} there =
+          let has_digit : here.registers.x 9 % 2 ^ 64 ≡ digit = there.has.0 in
+          let has_ten : here.registers.x 10 % 2 ^ 64 ≡ 10 = there.has.1.1.0 in
+          let kept =
+            still 31 (total (reg here.registers 9) (invert (reg here.registers 10)) 1 % 2 ^ 64)
+              [ (9, digit), (8, so_far), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ] here.registers.x refl there.has in
+          let flags =
+            with_flags (reg here.registers 9) (invert (reg here.registers 10)) 1 here.registers in
+          let byte_small : byte < 256 = omega only (load-lt 1 value_at ram, is_byte) in
+          Entering.step {readable = readable} {writable = writable} Goal base sp {i = sum subs 31 9 10}
+            there.at (omega only is_aligned) (word_at omega (Entering.word_of words 3 omega)) refl
+            refl tt
+            (Entering.step {readable = readable} {writable = writable} Goal base sp
+              {pc = base + 148} {i = branch_if 2 9} (rw there.at (omega only is_low))
+              (omega only is_aligned) (word_at omega (Entering.word_of words 4 omega)) refl refl tt
+              (either_way (up_to 10 digit)
+                (λ large.
+                  let taken : holds 2 flags ≡ true = grind_qf only (has_digit, has_ten, large) in
+                  let outside : (byte < 48) ⊎ (57 < byte) =
+                    elim (up_to 48 byte) [
+                      | inl above ↦ inr (omega only (large, above, byte_small))
+                      | inr under ↦ inl under
+                    ] in
+                  refused _ (grind_qf only (outside))
+                    (Asking.narrows
+                      [ (19, x19), (20, x20), (21, x21), (22, x22), (25, other) ]
+                      [ (9, digit), (8, so_far), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                      (refl, (refl, (refl, (refl, (refl, tt)))))
+                      (record {
+                        at = rw (taken, there.at) (omega only is_low);
+                        has_sp = there.has_sp;
+                        has = kept;
+                        has_ram = there.has_ram;
+                      })))
+                λ little.
+                  let falls : holds 2 flags ≡ false = grind_qf only (has_digit, has_ten, little) in
+                  takes_digit again (omega only (little, byte_small)) (record {
+                    at = rw (falls, there.at) (omega only is_low);
+                    has_sp = there.has_sp;
+                    has = kept;
+                    has_ram = there.has_ram;
+                  })))
+        where
+          checks_size : ((after : Cpu Registers)
+                    → so_far * 10 + (byte - 48) ≤ 2 ^ 40 → 48 ≤ byte → byte ≤ 57
+                    → At 33
+                        [ (8, so_far * 10 + (byte - 48)), (10, 10), (11, 2 ^ 40), (26, value_at + 1),
+                          (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                        ram after
+                    → Goes after)
+              → {later : Cpu Registers}
+              → 48 ≤ byte → byte ≤ 57
+              → At 40 [ (8, so_far * 10 + (byte - 48)), (9, digit), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ] ram later
+              → Goes later
+          checks_size again {later} above below there =
+              let grown : ℕ = so_far * 10 + (byte - 48) in
+              let fits : grown < 2 ^ 64 = omega only (small, above, below) in
+              let has_grown : later.registers.x 8 % 2 ^ 64 ≡ grown = there.has.0 in
+              let has_bound : later.registers.x 11 % 2 ^ 64 ≡ 2 ^ 40 = there.has.1.1.1.0 in
+              let kept =
+                still 31 (total (reg later.registers 8) (invert (reg later.registers 11)) 1 % 2 ^ 64)
+                  [ (8, so_far * 10 + (byte - 48)), (9, digit), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ] later.registers.x refl there.has in
+              let flags =
+                with_flags (reg later.registers 8) (invert (reg later.registers 11)) 1
+                  later.registers in
+              Entering.step {readable = readable} {writable = writable} Goal base sp
+                {i = sum subs 31 8 11} there.at (omega only is_aligned)
+                (word_at omega (Entering.word_of words 7 omega)) refl refl tt
+                (Entering.step {readable = readable} {writable = writable} Goal base sp
+                  {pc = base + 164} {i = branch_if 8 5} (rw there.at (omega only is_low))
+                  (omega only is_aligned) (word_at omega (Entering.word_of words 8 omega)) refl refl
+                  tt
+                  (either_way (up_to grown (2 ^ 40))
+                    (λ within.
+                      let falls : holds 8 flags ≡ false =
+                        grind_qf only (has_grown, has_bound, within) in
+                      Library.gives {readable = readable} {writable = writable} Goal base sp
+                        is_aligned (omega only is_low) {value = value_at + 1}
+                        {i = richer (sum_constant true false false 1 26 26)}
+                        {known =
+                          [ (8, grown), (9, digit), (10, 10), (11, 2 ^ 40), (26, value_at),
+                            (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]}
+                        42 26 _ (record {
+                          at = rw (falls, there.at) (omega only is_low);
+                          has_sp = there.has_sp;
+                          has = kept;
+                          has_ram = there.has_ram;
+                        }) omega (word_at omega (Entering.word_of words 9 omega)) refl refl refl refl
+                        (rw there.has.1.1.1.1.0 (omega only read.is_low))
+                        λ one a.
+                          Asking.jumps {readable = readable} {writable = writable} Goal base sp
+                            is_aligned is_low 43 67108854 33 a
+                            (word_at omega (Entering.word_of words 10 omega)) refl
+                            (omega only is_low)
+                            λ two b.
+                              again two within above below
+                                (Asking.narrows
+                                  [ (8, grown), (10, 10), (11, 2 ^ 40), (26, value_at + 1), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                                  [ (26, value_at + 1), (8, grown), (9, digit), (10, 10), (11, 2 ^ 40), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                                  (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))))) b))
+                    λ over.
+                      let taken : holds 8 flags ≡ true =
+                        grind_qf only (has_grown, has_bound, over, fits) in
+                      let none_of : digits so_far (byte ∷ rest) ≡ none =
+                        grind_qf only (above, below, over) in
+                      refused _ none_of
+                        (Asking.narrows
+                          [ (19, x19), (20, x20), (21, x21), (22, x22), (25, other) ]
+                          [ (8, so_far * 10 + (byte - 48)), (9, digit), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                          (refl, (refl, (refl, (refl, (refl, tt)))))
+                          (record {
+                            at = rw (taken, there.at) (omega only is_low);
+                            has_sp = there.has_sp;
+                            has = kept;
+                            has_ram = there.has_ram;
+                          }))))
+
+          -- Words 38 to 43.
+          takes_digit : ((after : Cpu Registers)
+                    → so_far * 10 + (byte - 48) ≤ 2 ^ 40 → 48 ≤ byte → byte ≤ 57
+                    → At 33
+                        [ (8, so_far * 10 + (byte - 48)), (10, 10), (11, 2 ^ 40), (26, value_at + 1),
+                          (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                        ram after
+                    → Goes after)
+              → {later : Cpu Registers}
+              → (48 ≤ byte) × (byte ≤ 57)
+              → At 38 [ (9, digit), (8, so_far), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ] ram later
+              → Goes later
+          takes_digit again (above, below) there =
+              let value_digit : ℕ = byte - 48 in
+              let grown : ℕ = so_far * 10 + value_digit in
+              let is_digit : digit ≡ value_digit = omega only (above, below) in
+              let fits : grown < 2 ^ 64 = omega only (small, above, below) in
+              Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                (omega only is_low) {value = so_far * 10} {i = madd 8 8 10 31} 38 8 _ there omega
+                (word_at omega (Entering.word_of words 5 omega)) refl refl refl refl
+                (rw (there.has.1.0, there.has.1.1.0) (omega only small))
+                λ one a.
+                  Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                    (omega only is_low) {value = grown} {i = sum add 8 8 9} 39 8 _ a omega
+                    (word_at omega (Entering.word_of words 6 omega)) refl refl refl refl
+                    (rw (a.has.0, a.has.1.0) (omega only (is_digit, fits)))
+                    λ two b.
+                      checks_size again above below (Asking.narrows
+                        [ (8, so_far * 10 + (byte - 48)), (9, digit), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                        [ (8, so_far * 10 + (byte - 48)), (9, digit), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                        (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))))))) b)
+
+  -- ## The environment's entries
+  --
+  -- From word 16, with x23 on the rest of the list and the name at SP: at word 28 with x26 on the first such value, or at
+  -- word 97 with the main stack's size as it was.
+  pub finds_setting : (first : HasWords image (base + 64) entry_words)
+      (second : HasWords image (base + 80) compare_words)
+      {x19 x20 x21 x22 main other : ℕ} {ram : ℕ → ℕ}
+      (entries : List (List ℕ)) (list : ℕ) {now : Cpu Registers}
+      → HasList readable ram entries list
+      → HasText readable ram sp name_bytes
+      → sp + 24 < 2 ^ 47
+      → At 16
+          [ (23, list), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+          ram now
+      → ((value : List ℕ) (value_at : ℕ) (after : Cpu Registers)
+          → setting_of entries ≡ some value
+          → HasText readable ram value_at value
+          → At 28 [ (26, value_at), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ] ram after
+          → Goes after)
+      → ((after : Cpu Registers)
+          → setting_of entries ≡ none
+          → At 97 [ (24, main), (19, x19), (20, x20), (21, x21), (22, x22), (25, other) ] ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer
+  finds_setting first second {x19} {x20} {x21} {x22} {main} {other} {ram} [] list {now = now}
+        (list_read, ends) _ _ knows _ none_of =
+      loads {value = 0} {count = 8} 16 26 23 3 0 knows omega
+        (word_at omega (Entering.word_of first 0 omega)) refl refl refl refl
+        (omega only list_read.is_low) list_read (ends, omega)
+        λ one a.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = list + 8}
+            {i = richer (sum_constant true false false 8 23 23)} 17 23 _ a omega
+            (word_at omega (Entering.word_of first 1 omega)) refl refl refl refl
+            (rw a.has.1.0 (omega only list_read.is_low))
+            λ two b.
+              Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+                (omega only is_low) {value = 0} 18 26 79 97 b (omega only)
+                (word_at omega (Entering.word_of first 2 omega)) refl refl refl (omega only is_low)
+                (λ _ three c.
+                  none_of three refl
+                    (Asking.narrows
+                      [ (24, main), (19, x19), (20, x20), (21, x21), (22, x22), (25, other) ]
+                      [ (23, list + 8), (26, 0), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                      (refl, (refl, (refl, (refl, (refl, (refl, tt)))))) c))
+                λ never _ _. absurd (never refl)
+  finds_setting first second {x19} {x20} {x21} {x22} {main} {other} {ram} (entry ∷ rest) list
+        {now = now} (list_read, not_null, has_entry, more) has_name sp_low knows found_it none_of =
+      loads {value = load 8 list ram} {count = 8} 16 26 23 3 0 knows omega
+        (word_at omega (Entering.word_of first 0 omega)) refl refl refl refl
+        (omega only list_read.is_low) list_read (refl, omega only (load-lt 8 list ram))
+        λ one a.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = list + 8}
+            {i = richer (sum_constant true false false 8 23 23)} 17 23 _ a omega
+            (word_at omega (Entering.word_of first 1 omega)) refl refl refl refl
+            (rw a.has.1.0 (omega only list_read.is_low))
+            λ two b.
+              Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+                (omega only is_low) {value = load 8 list ram} 18 26 79 97 b (omega only)
+                (word_at omega (Entering.word_of first 2 omega)) refl refl refl (omega only is_low)
+                (λ null _ _. absurd (not_null null))
+                λ _ three c.
+                  points_at_name
+                    (λ four is_none d.
+                      finds_setting first second rest (list + 8) more has_name sp_low d
+                        (λ value value_at here is_value has. found_it value value_at here
+                          (rw is_none is_value) has)
+                        λ here is_value. none_of here (rw is_none is_value))
+                    (Asking.narrows
+                    [ (26, load 8 list ram), (23, list + 8), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                    [ (23, list + 8), (26, load 8 list ram), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ]
+                    (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))) c)
+    where
+      -- Words 19 on.
+      points_at_name : ((after : Cpu Registers)
+                → after_name name_bytes entry ≡ none
+                → At 16 [ (23, list + 8), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ] ram after
+                → Goes after)
+          → {here : Cpu Registers}
+          → At 19 [ (26, load 8 list ram), (23, list + 8), (19, x19), (20, x20), (21, x21), (22, x22), (24, main), (25, other) ] ram here
+          → Goes here
+      points_at_name again there =
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = sp} {i = add_stack 11 31 0} 19 11 _ there omega
+            (word_at omega (Entering.word_of first 3 omega)) refl refl refl refl
+            (rw there.has_sp (omega only sp_low))
+            λ one a.
+              compares_names second name_bytes entry sp (load 8 list ram) has_name has_entry a
+                (λ value value_at here is_value has. found_it value value_at here
+                  (rw is_value refl) has)
+                again
+
+
+
+  -- The three words that the start stores spell the name.
+  spells_name : (ram : ℕ → ℕ) → AllPass readable (range sp 24)
+      → HasText readable
+          (stored 8 (sp + 16) 0x3D5345
+            (stored 8 (sp + 8) 0x5459425F4B434154 (stored 8 sp 0x535F454C54544152 ram)))
+          sp name_bytes
+  spells_name ram space =
+      (part_of _ 1 (omega only) (omega only) space,
+      in_first _ 0 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_first _ 1 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_first _ 2 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_first _ 3 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_first _ 4 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_first _ 5 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_first _ 6 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_first _ 7 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_second _ 0 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_second _ 1 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_second _ 2 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_second _ 3 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_second _ 4 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_second _ 5 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_second _ 6 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_second _ 7 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_third _ 0 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_third _ 1 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space,
+      in_third _ 2 (omega only) (omega only), omega only,
+      (part_of _ 1 (omega only) (omega only) space, in_third _ 3 (omega only) (omega only)))))))))))))))))))))
+    where
+      spelled_ram : ℕ → ℕ
+      spelled_ram =
+          stored 8 (sp + 16) 0x3D5345
+            (stored 8 (sp + 8) 0x5459425F4B434154 (stored 8 sp 0x535F454C54544152 ram))
+
+      in_first : (address k : ℕ) → address ≡ sp + 0 + k → k < 8
+          → load 1 address spelled_ram ≡ 0x535F454C54544152 / 256 ^ k % 256
+      in_first address k is small =
+          let inner = stored 8 sp 0x535F454C54544152 ram in
+          let middle = stored 8 (sp + 8) 0x5459425F4B434154 inner in
+          let one = stored_byte 8 sp 0x535F454C54544152 k ram small in
+          let two = (stored_writes 8 (sp + 8) 0x5459425F4B434154 inner).keeps address (omega only (is, small)) in
+          let three = (stored_writes 8 (sp + 16) 0x3D5345 middle).keeps address (omega only (is, small)) in
+          let moved : address ≡ sp + k = omega only is in
+          let here : spelled_ram address ≡ 0x535F454C54544152 / 256 ^ k % 256 =
+            three ∙ two ∙ rw moved one in
+          load-one address spelled_ram ∙ ap (◌% 256) here ∙ omega only
+
+      in_second : (address k : ℕ) → address ≡ sp + 8 + k → k < 8
+          → load 1 address spelled_ram ≡ 0x5459425F4B434154 / 256 ^ k % 256
+      in_second address k is small =
+          let inner = stored 8 sp 0x535F454C54544152 ram in
+          let middle = stored 8 (sp + 8) 0x5459425F4B434154 inner in
+          let one = stored_byte 8 (sp + 8) 0x5459425F4B434154 k inner small in
+          let three = (stored_writes 8 (sp + 16) 0x3D5345 middle).keeps address (omega only (is, small)) in
+          let moved : address ≡ sp + 8 + k = omega only is in
+          let here : spelled_ram address ≡ 0x5459425F4B434154 / 256 ^ k % 256 =
+            three ∙ rw moved one in
+          load-one address spelled_ram ∙ ap (◌% 256) here ∙ omega only
+
+      in_third : (address k : ℕ) → address ≡ sp + 16 + k → k < 8
+          → load 1 address spelled_ram ≡ 0x3D5345 / 256 ^ k % 256
+      in_third address k is small =
+          let middle = stored 8 (sp + 8) 0x5459425F4B434154 (stored 8 sp 0x535F454C54544152 ram) in
+          let one = stored_byte 8 (sp + 16) 0x3D5345 k middle small in
+          let moved : address ≡ sp + 16 + k = omega only is in
+          let here : spelled_ram address ≡ 0x3D5345 / 256 ^ k % 256 =
+            rw moved one in
+          load-one address spelled_ram ∙ ap (◌% 256) here ∙ omega only
+
+  -- ## `reads_setting`
+  pub reads_setting : (first : HasWords image base name_words)
+      (second : HasWords image (base + 64) entry_words)
+      (third : HasWords image (base + 80) compare_words)
+      (fourth : HasWords image (base + 112) found_words)
+      (fifth : HasWords image (base + 132) digit_words)
+      {source : ℕ → Bool} {x19 envp x21 x22 main other : ℕ} {ram : ℕ → ℕ}
+      (entries : List (List ℕ)) {now : Cpu Registers}
+      → HasList source ram entries envp
+      → ((address : ℕ) → source address ≡ true
+          → (readable address ≡ true) × ((address < sp) ⊎ (sp + 24 ≤ address)))
+      → (sp % 16 ≡ 0) × (sp + 24 < 2 ^ 47)
+      → AllPass readable (range sp 24) → AllPass writable (range sp 24)
+      → At 0 [ (19, x19), (20, envp), (21, x21), (22, x22), (24, main), (25, other) ] ram now
+      → ((k : ℕ) (after : Cpu Registers) (new : ℕ → ℕ)
+          → picked main (setting_of entries) ≡ some k
+          → ((address : ℕ) → (address < sp) ⊎ (sp + 24 ≤ address) → new address ≡ ram address)
+          → At 97 [ (24, k), (19, x19), (20, envp), (21, x21), (22, x22), (25, other) ] new after
+          → Goes after)
+      → ((after : Cpu Registers) (new : ℕ → ℕ)
+          → picked main (setting_of entries) ≡ none
+          → ((address : ℕ) → (address < sp) ⊎ (sp + 24 ≤ address) → new address ≡ ram address)
+          → At 46 [ (19, x19), (20, envp), (21, x21), (22, x22), (25, other) ] new after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer
+  reads_setting first second third fourth fifth {source} {x19} {envp} {x21} {x22} {main} {other}
+        {ram} entries {now = now} has_variables apart (square, low) can_read can_write knows done
+        refused =
+      Asking.spells {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+        0 9 0x4152 0x5454 0x454C 0x535F knows (omega only) refl
+        (record {
+          are_small = (omega only, omega only, omega only, omega only);
+          first = 0xD2882A49; second = 0xF2AA8A89; third = 0xF2C8A989; fourth = 0xF2EA6BE9;
+          has_first = word_at omega (Entering.word_of first 0 omega);
+          has_second = word_at omega (Entering.word_of first 1 omega);
+          has_third = word_at omega (Entering.word_of first 2 omega);
+          has_fourth = word_at omega (Entering.word_of first 3 omega);
+          first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+        })
+        λ one a.
+          stores_stack {value = 0x535F454C54544152} {place = sp} 4 9 a omega
+            (word_at omega (Entering.word_of first 4 omega)) refl refl refl (square, omega only low)
+            omega (part_of sp 8 omega omega can_write)
+            λ two b.
+              Asking.spells {readable = readable} {writable = writable} Goal base sp is_aligned
+                is_low 5 9 0x4154 0x4B43 0x425F 0x5459 b (omega only) refl
+                (record {
+                  are_small = (omega only, omega only, omega only, omega only);
+                  first = 0xD2882A89; second = 0xF2A96869; third = 0xF2C84BE9; fourth = 0xF2EA8B29;
+                  has_first = word_at omega (Entering.word_of first 5 omega);
+                  has_second = word_at omega (Entering.word_of first 6 omega);
+                  has_third = word_at omega (Entering.word_of first 7 omega);
+                  has_fourth = word_at omega (Entering.word_of first 8 omega);
+                  first_means = refl; second_means = refl; third_means = refl; fourth_means = refl;
+                })
+                λ three c.
+                  stores_stack {value = 0x5459425F4B434154} {place = sp + 8} 9 9 c omega
+                    (word_at omega (Entering.word_of first 9 omega)) refl refl refl
+                    (square, omega only low) omega (part_of (sp + 8) 8 omega omega can_write)
+                    λ four d.
+                      Asking.spells {readable = readable} {writable = writable} Goal base sp
+                        is_aligned is_low 10 9 0x5345 0x3D 0 0 d (omega only) refl
+                        (record {
+                          are_small = (omega only, omega only, omega only, omega only);
+                          first = 0xD28A68A9; second = 0xF2A007A9; third = 0xF2C00009;
+                          fourth = 0xF2E00009;
+                          has_first = word_at omega (Entering.word_of first 10 omega);
+                          has_second = word_at omega (Entering.word_of first 11 omega);
+                          has_third = word_at omega (Entering.word_of first 12 omega);
+                          has_fourth = word_at omega (Entering.word_of first 13 omega);
+                          first_means = refl; second_means = refl; third_means = refl;
+                          fourth_means = refl;
+                        })
+                        λ five e.
+                          stores_stack {value = 0x3D5345} {place = sp + 16} 14 9 e omega
+                            (word_at omega (Entering.word_of first 14 omega)) refl refl refl
+                            (square, omega only low) omega
+                            (part_of (sp + 16) 8 omega omega can_write)
+                            λ six f.
+                              Library.moves {readable = readable} {writable = writable} Goal base sp
+                                is_aligned (omega only is_low) {value = envp} 15 23 20 f
+                                (omega only) (word_at omega (Entering.word_of first 15 omega)) refl
+                                refl refl (envp_small has_variables)
+                                λ seven g. walks (Asking.narrows
+                                  [ (23, envp), (19, x19), (20, envp), (21, x21), (22, x22),
+                                    (24, main), (25, other) ]
+                                  [ (23, envp), (9, 0x3D5345), (19, x19), (20, envp), (21, x21),
+                                    (22, x22), (24, main), (25, other) ]
+                                  (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt))))))) g)
+    where
+      spelled : ℕ → ℕ
+      spelled =
+          stored 8 (sp + 16) 0x3D5345
+            (stored 8 (sp + 8) 0x5459425F4B434154 (stored 8 sp 0x535F454C54544152 ram))
+
+      keeps : (address : ℕ) → (address < sp) ⊎ (sp + 24 ≤ address) → spelled address ≡ ram address
+      keeps address outside =
+          let inner = stored 8 sp 0x535F454C54544152 ram in
+          let middle = stored 8 (sp + 8) 0x5459425F4B434154 inner in
+          (stored_writes 8 (sp + 16) 0x3D5345 middle).keeps address (omega only outside)
+          ∙ (stored_writes 8 (sp + 8) 0x5459425F4B434154 inner).keeps address (omega only outside)
+          ∙ (stored_writes 8 sp 0x535F454C54544152 ram).keeps address (omega only outside)
+
+      envp_small : HasList source ram entries envp → envp < 2 ^ 64
+      envp_small has = omega only (list_low entries has)
+        where
+          list_low : (these : List (List ℕ)) → HasList source ram these envp → envp + 8 < 2 ^ 47
+          list_low [] (part, _) = omega only part.is_low
+          list_low (_ ∷ _) (part, _, _, _) = omega only part.is_low
+
+      there_is : (address : ℕ) → source address ≡ true
+          → (readable address ≡ true) × (spelled address ≡ ram address)
+      there_is address is = ((apart address is).0, keeps address (apart address is).1)
+
+      counts : (byte : ℕ) (rest : List ℕ) (value_at : ℕ)
+          → setting_of entries ≡ some (byte ∷ rest)
+          → HasText readable spelled value_at (byte ∷ rest)
+          → {here : Cpu Registers}
+          → At 33
+              [ (8, 0), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19), (20, envp), (21, x21),
+                (22, x22), (24, main), (25, other) ]
+              spelled here
+          → Goes here
+      counts byte rest value_at is_value has there =
+          reads_digits fifth (byte ∷ rest) 0 value_at has omega there
+            (λ k after is_k a. done k after spelled (rw is_value is_k) keeps a)
+            λ after is_none a. refused after spelled (rw is_value is_none) keeps a
+
+      -- Words 28 on: the value.
+      valued : (value : List ℕ) (value_at : ℕ) → setting_of entries ≡ some value
+          → HasText readable spelled value_at value
+          → {here : Cpu Registers}
+          → At 28 [ (26, value_at), (19, x19), (20, envp), (21, x21), (22, x22), (24, main), (25, other) ]
+              spelled here
+          → Goes here
+      valued [] value_at is_value (read, ends) there =
+          loads {value = 0} {count = 1} 28 9 26 0 0 there omega
+            (word_at omega (Entering.word_of fourth 0 omega)) refl refl refl refl
+            (omega only read.is_low) read (ends, omega)
+            λ one a.
+              Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+                (omega only is_low) {value = 0} 29 9 68 97 a (omega only)
+                (word_at omega (Entering.word_of fourth 1 omega)) refl refl refl (omega only is_low)
+                (λ _ two b.
+                  done main two spelled (rw is_value refl) keeps
+                    (Asking.narrows
+                      [ (24, main), (19, x19), (20, envp), (21, x21), (22, x22), (25, other) ]
+                      [ (9, 0), (26, value_at), (19, x19), (20, envp), (21, x21), (22, x22),
+                        (24, main), (25, other) ]
+                      (refl, (refl, (refl, (refl, (refl, (refl, tt)))))) b))
+                λ never _ _. absurd (never refl)
+      valued (byte ∷ rest) value_at is_value (read, is_byte, not_zero, more) there =
+          let small : byte < 256 = omega only (load-lt 1 value_at spelled, is_byte) in
+          loads {value = byte} {count = 1} 28 9 26 0 0 there omega
+            (word_at omega (Entering.word_of fourth 0 omega)) refl refl refl refl
+            (omega only read.is_low) read (is_byte, omega only small)
+            λ one a.
+              Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+                (omega only is_low) {value = byte} 29 9 68 97 a (omega only)
+                (word_at omega (Entering.word_of fourth 1 omega)) refl refl refl (omega only is_low)
+                (λ zero. absurd (not_zero zero))
+                λ _ two b.
+                  Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                    (omega only is_low) {value = 0} {i = movz 8 0 0} 30 8 _ b omega
+                    (word_at omega (Entering.word_of fourth 2 omega)) refl refl refl refl omega
+                    λ three c.
+                      Library.gives {readable = readable} {writable = writable} Goal base sp
+                        is_aligned (omega only is_low) {value = 10} {i = movz 10 10 0} 31 10 _ c
+                        omega (word_at omega (Entering.word_of fourth 3 omega)) refl refl refl refl
+                        omega
+                        λ four d.
+                          Library.gives {readable = readable} {writable = writable} Goal base sp
+                            is_aligned (omega only is_low) {value = 2 ^ 40} {i = movz 11 0x100 2}
+                            32 11 _ d omega (word_at omega (Entering.word_of fourth 4 omega)) refl
+                            refl refl refl omega
+                            λ five e.
+                              counts byte rest value_at is_value (read, is_byte, not_zero, more)
+                                (Asking.narrows
+                                  [ (8, 0), (10, 10), (11, 2 ^ 40), (26, value_at), (19, x19),
+                                    (20, envp), (21, x21), (22, x22), (24, main), (25, other) ]
+                                  [ (11, 2 ^ 40), (10, 10), (8, 0), (9, byte), (26, value_at),
+                                    (19, x19), (20, envp), (21, x21), (22, x22), (24, main),
+                                    (25, other) ]
+                                  (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+                                    (refl, tt)))))))))) e)
+
+      walks : {here : Cpu Registers}
+          → At 16
+              [ (23, envp), (19, x19), (20, envp), (21, x21), (22, x22), (24, main), (25, other) ]
+              spelled here
+          → Goes here
+      walks there =
+          finds_setting second third entries envp
+            (moved_variables source readable ram spelled there_is entries envp has_variables)
+            (spells_name ram can_read) low there
+            (λ value value_at after is_value has a.
+              valued value value_at is_value has a)
+            λ after is_none a.
+              done main after spelled (rw is_none refl) keeps a

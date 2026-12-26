@@ -18,7 +18,7 @@ from RattleLanguage.Bytes use Range, end_of, in_range, overlap, range
 from RattleLanguage.Options use any
 from native.Bool use eqb, ltb
 from native.List use get_or, length
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use some
@@ -118,6 +118,12 @@ pub record HasStrings (bytes : ℕ → ℕ) (at start : ℕ) (strings : List (Li
       → i < length (get_or strings index [])
       → let byte = get_or (get_or strings index []) i 0 in (0 < byte) × (byte < 256)
 
+-- The most that the start of a program keeps below SP while it calls a function (`begin.rt`): 128 bytes of its own,
+-- which it has while it calls `getrlimit`, `sysconf` and, for a bad setting, `write`, and the 80 bytes of that
+-- refusal's message below them.
+abbrev pub kept_below_sp : ℕ
+kept_below_sp = 208
+
 pub record IsLoaded (file : File) (process : Process) : Type 0 where
   pub macho : MachO
   pub parses : parse file ≡ some macho
@@ -153,12 +159,14 @@ pub record IsLoaded (file : File) (process : Process) : Type 0 where
         × (in_segments process.slide macho.segments (process.address_of name) ≡ false)
   -- `dyld` calls the entry point as a C function: `main(argc, argv, envp, apple)`.
   pub starts : process.registers.pc ≡ origin process.slide macho + macho.entry
-  -- The room below SP is for libSystem, which the program may call without moving SP.
+  -- The room below SP is for libSystem: 2^16 bytes are what a function of it may use (`library_room` in
+  -- `System.antt`), below what the start keeps there itself while it calls one (`kept_below_sp`). A process whose stack
+  -- limit leaves less isn't covered (see `../README.md`).
   pub has_stack :
       (process.stack.start % page ≡ 0)
       × (process.registers.sp % 16 ≡ 0)
       × (process.stack.start + macho.stack ≤ end_of process.stack)
-      × (process.stack.start + 2 ^ 16 ≤ process.registers.sp)
+      × (process.stack.start + 2 ^ 16 + kept_below_sp ≤ process.registers.sp)
       × (process.registers.sp ≤ end_of process.stack)
       × (end_of process.stack ≤ user_end)
       -- The arguments and the environment are above SP, and `execve` takes at most 1 MiB of them.
@@ -184,3 +192,14 @@ pub record IsLoaded (file : File) (process : Process) : Type 0 where
       × (x 1 % 8 ≡ 0)
       × (x 2 + 8 * suc (length process.environment) ≤ start)
       × (variables + strings_size process.environment < end_of process.stack)
+
+-- ## `dyld`'s stack on the machine
+--
+-- The start reads and writes `dyld`'s stack, and asks `mmap` for memory afterwards, to which it copies what it finds there.
+-- So the machine that a program runs on has to count that stack as loaded memory, of which the model gives no page to an
+-- `mmap` or `mremap`: the host's `is_loaded` and `is_loaded_writable` have to be these. That macOS keeps the stack so for as
+-- long as the process lives is assumed. No more of it is counted than `IsLoaded` says the process may read and write
+-- (`stack_is_writable`). The arguments and the environment lie in this same range (`has_arguments`), so they are counted
+-- with it.
+abbrev pub counting_stack : (process : Process) (memory : (address : ℕ) → Bool) (address : ℕ) → Bool
+counting_stack process memory address = memory address || in_range process.stack address

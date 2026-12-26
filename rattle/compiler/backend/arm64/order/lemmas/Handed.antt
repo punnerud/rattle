@@ -3,9 +3,9 @@
 -- **All that `threads_in_turns` of `Spawned` asks can be met at once.** The first thread stores a word and starts a thread, the new
 -- thread loads the word, both with plain accesses:
 --
---     str    w1, [x0]        the four bytes at 64 to 67 get 1, 2, 3 and 4
+--     str    w5, [x4]        the four bytes at 64 to 67 get 1, 2, 3 and 4
 --     dmb    ish
---     bl     pthread_create  the place that stands for the call, which starts thread 1
+--     bl     pthread_create  the place that stands for the call, in two steps: thread 1 is started, and its ID is written at 80 to 87
 --     b      .
 --
 -- and the new thread
@@ -14,11 +14,12 @@
 --     ldr    w2, [x0]
 --     b      .
 --
--- All bytes are 0 at first. The events 0 to 3 are what the word's bytes have first, 4 to 7 the store, 8 and 9 the two barriers, and 10
--- to 13 the load. The theorem applies (`in_turns`), and `child_reads` says that the new thread's load gives what the first thread
--- stored.
+-- All bytes are 0 at first. The events 0 to 3 are what the word's bytes have first, 4 to 7 the store, 8 and 9 the two barriers, 10
+-- to 13 the load, 14 to 21 what the bytes of the ID have first and 22 to 29 the write of the ID. The theorem applies (`in_turns`), and
+-- `child_reads` says that the new thread's load gives what the first thread stored. X1 is 0 at the call, so there are no attributes, and
+-- the store is made through other registers than the call's.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌*◌, ◌%◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌*◌, ◌%◌, ◌^◌
 from Arm64.Decode use decode, decode_more, richer
 use Arm64.Richer
 use Arm64.RicherRuns
@@ -27,7 +28,7 @@ from Rattle.arm64_order.specs.Graph use
     Graph, IsAllowed, IsFormed, Kind, Loads, Stores, fence, initial, plain_load, plain_store, up_to
 from Rattle.arm64_order.specs.Lemmas.ByWords use
     ByWords, fewer_are_allowed, has_of_words, is_run_of_words, of_words, run_of_words, still_formed
-from Rattle.arm64_order.specs.Lemmas.Calls use call_of_others, op_of
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, op_of, to_create
 from Rattle.arm64_order.specs.Lemmas.Example use
     one_access_test, all_below, allowed, apart_first_test, distinct_test, first_first_test, formed, implied, no_later_test, none_between_test,
     none_missed_test, none_reversed_test, once_test, one_more, paired_test, rises_test, same, sources_test, test, with_load_test
@@ -49,7 +50,7 @@ from Rattle.arm64_order.specs.Lemmas.Started use base, bound, child_low, gets, h
 from Rattle.arm64_order.specs.Lemmas.Starting use
     Lag, at_gate, awaiting, behind, is_as_before, is_gate, is_gate_means, lag, lag_opened, lag_waits, opened, opened_low, opening, runs
 from Rattle.arm64_order.specs.Lemmas.Stepped use
-    Does, Parts, code, does_load, does_order, found, loads, puts, quiet, same_state_loaded, state, state_first, stores, touches
+    Does, Parts, code, does_load, does_order, finds, found, loads, puts, quiet, same_state_loaded, state, state_first, state_next, stores, touches
 from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, Code, Done, History, SameBelow, State, and_next, gave_below, gave_here, run
 from Rattle.arm64_order.specs.Lemmas.Widened use first_wide, limit_is, more, more_first, more_next, offset_at_slot, size_at_slot, state_wide, view
 from native.Bool use eqb, ltb
@@ -64,38 +65,37 @@ from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡�
 
 abbrev pub word_at : (address : ℕ) → ℕ
 word_at pc =
-    cond (eqb pc 0) 0xB9000001 (cond (eqb pc 4) 0xD5033BBF (cond (eqb pc 8) 0x94000002 (cond (eqb pc 12) 0x14000000
-      (cond (eqb pc 16) 0x100000001 (cond (eqb pc 20) 0xD5033BBF (cond (eqb pc 24) 0xB9400002 (cond (eqb pc 28) 0x14000000 0)))))))
-
--- The place that stands for `pthread_create`.
-abbrev pub is_spawn : (address : ℕ) → Bool
-is_spawn pc = eqb pc 16
+    cond (eqb pc 0) 0xB9000085 (cond (eqb pc 4) 0xD5033BBF (cond (eqb pc 8) 0x94000002 (cond (eqb pc 12) 0x14000000
+      (cond (eqb pc 16) 0x100000020 (cond (eqb pc (16 + 2 ^ 64)) 0x100000021
+      (cond (eqb pc 20) 0xD5033BBF (cond (eqb pc 24) 0xB9400002 (cond (eqb pc 28) 0x14000000 0))))))))
 
 abbrev pub ram : (address : ℕ) → ℕ
 ram _ = 0
 
 -- The system will answer the call with 0 and with 1 as the new thread's number (X32 and X103, see `answer`). The other threads stand at
--- a branch to itself, and nothing starts them.
+-- a branch to itself, and nothing starts them. The call asks for thread 1 as it begins: the routine at 20 in X2 and the argument 64 in X3 (`HandedStarts`
+-- of darwin says so).
 abbrev pub start : (thread : ℕ) → Registers
-start zero = record blank { x = λ n. cond (eqb n 0) 64 (cond (eqb n 1) 0x04030201 (cond (eqb n 103) 1 0)); }
+start zero = record blank { x = λ n. cond (eqb n 0) 80 (cond (eqb n 2) 20 (cond (eqb n 3) 64 (cond (eqb n 4) 64 (cond (eqb n 5) 0x04030201 (cond (eqb n 199) 1 0))))); }
 start (suc zero) = record blank { pc = 20; x = λ n. cond (eqb n 0) 64 0; }
 start (suc (suc _)) = record blank { pc = 28 }
 
 -- ## The graph
 
 abbrev of_class : (event : ℕ) → ℕ
-of_class x = cond (ltb x 4) x (cond (ltb x 8) 4 (cond (ltb x 10) x 5))
+of_class x = cond (ltb x 4) x (cond (ltb x 8) 4 (cond (ltb x 10) x (cond (ltb x 14) 5 (cond (ltb x 22) x 6))))
 
 abbrev pub graph : Graph
 graph = record {
-  size = up_to 14;
-  kind = λ x. cond (ltb x 4) initial (cond (ltb x 8) plain_store (cond (ltb x 10) fence plain_load));
-  thread = λ x. cond (ltb x 4) 0 (cond (ltb x 9) 1 2);
-  slot = λ x. cond (ltb x 8) 0 (cond (eqb x 8) 1 (cond (eqb x 9) 0 1));
-  location = λ x. cond (ltb x 4) (64 + x) (cond (ltb x 8) (60 + x) (54 + x));
+  size = up_to 30;
+  kind = λ x. cond (ltb x 4) initial (cond (ltb x 8) plain_store (cond (ltb x 10) fence (cond (ltb x 14) plain_load
+    (cond (ltb x 22) initial plain_store))));
+  thread = λ x. cond (ltb x 4) 0 (cond (ltb x 9) 1 (cond (ltb x 14) 2 (cond (ltb x 22) 0 1)));
+  slot = λ x. cond (ltb x 8) 0 (cond (eqb x 8) 1 (cond (eqb x 9) 0 (cond (ltb x 14) 1 (cond (ltb x 22) 0 4))));
+  location = λ x. cond (ltb x 4) (64 + x) (cond (ltb x 8) (60 + x) (cond (ltb x 14) (54 + x) (cond (ltb x 22) (66 + x) (58 + x))));
   source = λ x. x - 6;
-  version = λ x. cond (ltb x 4) 0 1;
-  value = λ x. cond (ltb x 4) 0 (x - 3);
+  version = λ x. cond (ltb x 4) 0 (cond (ltb x 14) 1 (cond (ltb x 22) 0 1));
+  value = λ x. cond (ltb x 4) 0 (cond (ltb x 14) (x - 3) 0);
   depends = λ _ _. false;
   is_one = λ one other. eqb (of_class one) (of_class other);
   by_system = λ _. false;
@@ -106,17 +106,18 @@ graph = record {
 
 -- One order that has all of Arm's in it.
 abbrev in_order : ℕ → ℕ
-in_order x = cond (ltb x 4) 0 (cond (ltb x 8) 1 (cond (eqb x 8) 2 (cond (eqb x 9) 3 4)))
+in_order x =
+    cond (ltb x 4) 0 (cond (ltb x 8) 1 (cond (eqb x 8) 2 (cond (eqb x 9) 3 (cond (ltb x 14) 4 (cond (ltb x 22) 0 3)))))
 
 pub is_a_run : IsFormed graph × IsAllowed graph
 unfolding implied one_more all_below both either negated number_of kind_of is is_true is_not_so all_three stores_test loads_test
     accesses acquires releases fences load_fences before apart reads_from overwrites pairs observed some_below steps holds
     dec_in dec_lt dec_le ℕ_discrete same rises_test apart_first_test first_first_test sources_test distinct_test paired_test once_test with_load_test no_later_test none_missed_test none_reversed_test none_between_test one_access_test test
-is_a_run = (formed _ 14 refl in_order refl, allowed _ 14 refl in_order refl)
+is_a_run = (formed _ 30 refl in_order refl, allowed _ 30 refl in_order refl)
 
 -- ## The accesses
 
--- The first thread has one, in its step 0, and the second one, in its step 1.
+-- The first thread has two, the store of the word in its step 0 and the write of the ID in its step 4, and the second one, in its step 1.
 abbrev of_thread : {A : Type 0} → (one other rest : A) → (thread : ℕ) → A
 of_thread one _ _ zero = one
 of_thread _ other _ (suc zero) = other
@@ -124,7 +125,11 @@ of_thread _ _ rest (suc (suc _)) = rest
 
 abbrev first_0 : (step : ℕ) → ℕ
 first_0 zero = 0
-first_0 (suc _) = 1
+first_0 (suc zero) = 1
+first_0 (suc (suc zero)) = 1
+first_0 (suc (suc (suc zero))) = 1
+first_0 (suc (suc (suc (suc zero)))) = 1
+first_0 (suc (suc (suc (suc (suc _))))) = 2
 
 abbrev first_1 : (step : ℕ) → ℕ
 first_1 zero = 0
@@ -137,17 +142,34 @@ first_of (suc zero) n = first_1 n
 first_of (suc (suc _)) _ = 0
 
 abbrev number_of_slot : (thread slot : ℕ) → ℕ
-number_of_slot t _ = of_thread 0 1 0 t
+number_of_slot zero zero = 0
+number_of_slot zero (suc _) = 4
+number_of_slot (suc zero) _ = 1
+number_of_slot (suc (suc _)) _ = 0
+
+abbrev offset_of : (thread slot : ℕ) → ℕ
+offset_of zero zero = 0
+offset_of zero (suc zero) = 0
+offset_of zero (suc (suc _)) = 8
+offset_of (suc _) zero = 0
+offset_of (suc _) (suc _) = 4
+
+abbrev size_of : (thread slot : ℕ) → ℕ
+size_of zero zero = 4
+size_of zero (suc zero) = 8
+size_of zero (suc (suc _)) = 0
+size_of (suc _) zero = 4
+size_of (suc _) (suc _) = 0
 
 abbrev pub parts : Parts
 parts = record {
   first = first_of;
   number = number_of_slot;
-  offset = λ _ j. cond (eqb j 0) 0 4;
-  size = λ _ j. cond (eqb j 0) 4 0;
+  offset = offset_of;
+  size = size_of;
   limit = 128;
   is_first = begins;
-  numbers_rise = λ _ _ _ _. omega;
+  numbers_rise = rise;
   rises = first_rises;
   is_begun = begun;
   is_in = inside;
@@ -159,37 +181,59 @@ parts = record {
     begins (suc zero) = refl
     begins (suc (suc _)) = refl
 
+    rise : (t j later : ℕ) → j ≤ later → number_of_slot t j ≤ number_of_slot t later
+    rise zero zero zero _ = omega
+    rise zero zero (suc _) _ = omega
+    rise zero (suc _) zero low = absurd (omega only low)
+    rise zero (suc _) (suc _) _ = omega
+    rise (suc zero) _ _ _ = omega
+    rise (suc (suc _)) _ _ _ = omega
+
     first_rises : (t n : ℕ) → first_of t n ≤ first_of t (suc n)
     first_rises zero zero = omega
-    first_rises zero (suc _) = omega
+    first_rises zero (suc zero) = omega
+    first_rises zero (suc (suc zero)) = omega
+    first_rises zero (suc (suc (suc zero))) = omega
+    first_rises zero (suc (suc (suc (suc zero)))) = omega
+    first_rises zero (suc (suc (suc (suc (suc _))))) = omega
     first_rises (suc zero) zero = omega
     first_rises (suc zero) (suc zero) = omega
     first_rises (suc zero) (suc (suc _)) = omega
     first_rises (suc (suc _)) _ = omega
 
     begun : (t j : ℕ) → first_of t (number_of_slot t j) ≤ j
-    begun zero _ = omega
+    begun zero zero = omega
+    begun zero (suc _) = omega
     begun (suc zero) _ = omega
     begun (suc (suc _)) _ = omega
 
     inside : (t n j : ℕ) → first_of t n ≤ j → j < first_of t (suc n) → number_of_slot t j ≡ n
-    inside zero zero _ _ _ = refl
-    inside zero (suc _) _ from to = absurd (omega only (from, to))
+    inside zero zero zero _ _ = refl
+    inside zero zero (suc _) _ to = absurd (omega only to)
+    inside zero (suc zero) _ from to = absurd (omega only (from, to))
+    inside zero (suc (suc zero)) _ from to = absurd (omega only (from, to))
+    inside zero (suc (suc (suc zero))) _ from to = absurd (omega only (from, to))
+    inside zero (suc (suc (suc (suc zero)))) zero from _ = absurd (omega only from)
+    inside zero (suc (suc (suc (suc zero)))) (suc _) _ _ = refl
+    inside zero (suc (suc (suc (suc (suc _))))) _ from to = absurd (omega only (from, to))
     inside (suc zero) zero _ _ to = absurd (omega only to)
     inside (suc zero) (suc zero) _ _ _ = refl
     inside (suc zero) (suc (suc _)) _ from to = absurd (omega only (from, to))
     inside (suc (suc _)) _ _ _ to = absurd (omega only to)
 
     one_by_one : (t j later : ℕ) → j < later → number_of_slot t j ≡ number_of_slot t later
-        → cond (eqb j 0) 0 4 + cond (eqb j 0) 4 0 ≤ cond (eqb later 0) 0 4
-    one_by_one _ j later less _ = go (eqb j 0) (eqb later 0) refl
-      where
-        go : (one other : Bool) → eqb later 0 ≡ other → cond one 0 4 + cond one 4 0 ≤ cond other 0 4
-        go true false _ = omega
-        go false false _ = omega
-        go _ true is =
-            let zero_later : later ≡ 0 = grind_qf only is in
-            absurd (omega only (less, zero_later))
+        → offset_of t j + size_of t j ≤ offset_of t later
+    one_by_one zero zero zero less _ = absurd (omega only less)
+    one_by_one zero zero (suc _) _ same = absurd (omega only same)
+    one_by_one zero (suc _) zero less _ = absurd (omega only less)
+    one_by_one zero (suc zero) (suc zero) less _ = absurd (omega only less)
+    one_by_one zero (suc zero) (suc (suc _)) _ _ = omega
+    one_by_one zero (suc (suc _)) (suc zero) less _ = absurd (omega only less)
+    one_by_one zero (suc (suc _)) (suc (suc _)) _ _ = omega
+    one_by_one (suc _) zero zero less _ = absurd (omega only less)
+    one_by_one (suc _) zero (suc _) _ _ = omega
+    one_by_one (suc _) (suc _) zero less _ = absurd (omega only less)
+    one_by_one (suc _) (suc _) (suc _) _ _ = omega
 
 -- ## The run
 
@@ -197,10 +241,14 @@ abbrev load_of : (address : ℕ) → ℕ
 load_of a = a - 54
 
 abbrev store_of : (address : ℕ) → ℕ
-store_of a = a - 60
+store_of a = cond (ltb a 80) (a - 60) (a - 58)
 
 abbrev does_store : (thread step : ℕ) → Bool
-does_store t n = of_thread (eqb n 0) false false t
+does_store t n = of_thread (eqb n 0 || eqb n 4) false false t
+
+-- The slot with a step's access.
+abbrev piece : (thread step : ℕ) → ℕ
+piece t n = of_thread (cond (eqb n 4) 1 0) 0 0 t
 
 -- What a thread in this state finds, so that each state can come from the one before.
 abbrev finds_here : Registers → (address : ℕ) → ℕ
@@ -212,7 +260,7 @@ state_of t zero = start t
 state_of t (suc n) = (arm64 word_at).next (state_of t n) (finds_here (state_of t n))
 
 abbrev pub count_of : (thread : ℕ) → ℕ
-count_of = of_thread 4 2 0
+count_of = of_thread 5 2 0
 
 abbrev pub the_run : Run (arm64 word_at) start parts graph
 the_run = record {
@@ -220,23 +268,24 @@ the_run = record {
   before = state_of;
   load = λ _ _ a. load_of a;
   store = λ _ _ a. store_of a;
-  piece_of = λ _ _ _. 0;
+  piece_of = λ t n _. piece t n;
   stores_too = does_store;
 }
 
 abbrev here : (thread step : ℕ) → Does
 here t n = (arm64 word_at).does (state_of t n)
 
-each : (P : (t n : ℕ) → Type 0) → P 0 0 → P 0 1 → P 0 2 → P 0 3 → P 1 0 → P 1 1 → (t n : ℕ) → n < count_of t → P t n
-each _ a _ _ _ _ _ zero zero _ = a
-each _ _ a _ _ _ _ zero (suc zero) _ = a
-each _ _ _ a _ _ _ zero (suc (suc zero)) _ = a
-each _ _ _ _ a _ _ zero (suc (suc (suc zero))) _ = a
-each _ _ _ _ _ _ _ zero (suc (suc (suc (suc _)))) high = absurd (omega only high)
-each _ _ _ _ _ a _ (suc zero) zero _ = a
-each _ _ _ _ _ _ a (suc zero) (suc zero) _ = a
-each _ _ _ _ _ _ _ (suc zero) (suc (suc _)) high = absurd (omega only high)
-each _ _ _ _ _ _ _ (suc (suc _)) _ high = absurd (omega only high)
+each : (P : (t n : ℕ) → Type 0) → P 0 0 → P 0 1 → P 0 2 → P 0 3 → P 0 4 → P 1 0 → P 1 1 → (t n : ℕ) → n < count_of t → P t n
+each _ a _ _ _ _ _ _ zero zero _ = a
+each _ _ a _ _ _ _ _ zero (suc zero) _ = a
+each _ _ _ a _ _ _ _ zero (suc (suc zero)) _ = a
+each _ _ _ _ a _ _ _ zero (suc (suc (suc zero))) _ = a
+each _ _ _ _ _ a _ _ zero (suc (suc (suc (suc zero)))) _ = a
+each _ _ _ _ _ _ _ _ zero (suc (suc (suc (suc (suc _))))) high = absurd (omega only high)
+each _ _ _ _ _ _ a _ (suc zero) zero _ = a
+each _ _ _ _ _ _ _ a (suc zero) (suc zero) _ = a
+each _ _ _ _ _ _ _ _ (suc zero) (suc (suc _)) high = absurd (omega only high)
+each _ _ _ _ _ _ _ _ (suc (suc _)) _ high = absurd (omega only high)
 
 mod _ where
   unfolding decode decode_more Richer.decode_richer state_of Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
@@ -253,28 +302,32 @@ mod _ where
   p3 : here 0 3 ≡ quiet
   p3 = refl
 
+  p4 : here 0 4 ≡ stores false 80 8
+  p4 = refl
+
   c0 : here 1 0 ≡ quiet
   c0 = refl
 
   c1 : here 1 1 ≡ loads false 64 4
   c1 = refl
 
--- Of what a step does, one of the six.
-by_step : (P : (t n : ℕ) → Does → Type 0) → P 0 0 (stores false 64 4) → P 0 1 quiet → P 0 2 quiet → P 0 3 quiet → P 1 0 quiet
-    → P 1 1 (loads false 64 4) → (t n : ℕ) → n < count_of t → P t n (here t n)
-by_step P a b c d e f =
+-- Of what a step does, one of the seven.
+by_step : (P : (t n : ℕ) → Does → Type 0) → P 0 0 (stores false 64 4) → P 0 1 quiet → P 0 2 quiet → P 0 3 quiet
+    → P 0 4 (stores false 80 8) → P 1 0 quiet → P 1 1 (loads false 64 4) → (t n : ℕ) → n < count_of t → P t n (here t n)
+by_step P a b c d e f g =
     each (λ t n. P t n (here t n)) (subst⁻¹ (P 0 0) p0 a) (subst⁻¹ (P 0 1) p1 b) (subst⁻¹ (P 0 2) p2 c) (subst⁻¹ (P 0 3) p3 d)
-      (subst⁻¹ (P 1 0) c0 e) (subst⁻¹ (P 1 1) c1 f)
+      (subst⁻¹ (P 0 4) p4 e) (subst⁻¹ (P 1 0) c0 f) (subst⁻¹ (P 1 1) c1 g)
 
 nothing : {A : Type 0} → false ≡ true → A
 nothing it = grind only it
 
 abbrev HasIt : (t n : ℕ) → Does → Type 0
 HasIt t n d = (a : ℕ) → in_all 128 d a ≡ true
-    → (parts.first t n ≤ 0) × (0 < parts.first t (suc n)) × (touches 128 d 0 4 a ≡ true)
+    → (parts.first t n ≤ piece t n) × (piece t n < parts.first t (suc n))
+      × (touches 128 d (parts.offset t (piece t n)) (parts.size t (piece t n)) a ≡ true)
 
 abbrev OneOf : (t n : ℕ) → Does → Type 0
-OneOf t n _ = (slot : ℕ) → parts.first t n ≤ slot → slot < parts.first t (suc n) → slot ≡ 0
+OneOf t n _ = (slot : ℕ) → parts.first t n ≤ slot → slot < parts.first t (suc n) → slot ≡ piece t n
 
 abbrev SomeOf : (t n : ℕ) → Does → Type 0
 SomeOf t n d = (slot : ℕ) → parts.first t n ≤ slot → slot < parts.first t (suc n)
@@ -285,12 +338,13 @@ AloneOf t n d = does_order d ≡ true → parts.first t (suc n) ≡ suc (parts.f
 
 has_words : (t n : ℕ) → n < count_of t → (arm64 word_at).knows (state_of t n) ≡ true
 unfolding decode decode_more Richer.decode_richer state_of
-has_words = each (λ t n. (arm64 word_at).knows (state_of t n) ≡ true) refl refl refl refl refl refl
+has_words = each (λ t n. (arm64 word_at).knows (state_of t n) ≡ true) refl refl refl refl refl refl refl
 
 the_one : (t n : ℕ) → n < count_of t → OneOf t n (here t n)
 the_one =
     by_step OneOf (λ _ _ to. omega only to) (λ _ from to. absurd (omega only (from, to))) (λ _ from to. absurd (omega only (from, to)))
-      (λ _ from to. absurd (omega only (from, to))) (λ _ _ to. absurd (omega only to)) (λ _ _ to. omega only to)
+      (λ _ from to. absurd (omega only (from, to))) (λ _ from to. omega only (from, to)) (λ _ _ to. absurd (omega only to))
+      (λ _ _ to. omega only to)
 
 pub is_run : IsRun (arm64 word_at) start parts graph the_run
 unfolding state_of
@@ -300,20 +354,25 @@ is_run = record {
   from_the_start = λ t n low ran under. omega only (ran, under);
   is_known = has_words;
   has_all = λ t n a ran.
-      by_step HasIt (λ _ it. (omega, omega, it)) (λ _ it. nothing it) (λ _ it. nothing it) (λ _ it. nothing it) (λ _ it. nothing it)
-        (λ _ it. (omega, omega, it)) t n ran a;
+      by_step HasIt (λ _ it. (omega, omega, it)) (λ _ it. nothing it) (λ _ it. nothing it) (λ _ it. nothing it) (λ _ it. (omega, omega, it))
+        (λ _ it. nothing it) (λ _ it. (omega, omega, it)) t n ran a;
   has_once = λ t n slot a ran from to _. the_one t n ran slot from to;
   not_empty = λ t n slot ran.
       by_step SomeOf single (λ _ from to. absurd (omega only (from, to))) (λ _ from to. absurd (omega only (from, to)))
-        (λ _ from to. absurd (omega only (from, to))) (λ _ _ to. absurd (omega only to)) second t n ran slot;
+        (λ _ from to. absurd (omega only (from, to))) told (λ _ _ to. absurd (omega only to)) second t n ran slot;
   orders_alone = λ t n ran.
       by_step AloneOf (λ wrong. nothing wrong) (λ wrong. nothing wrong) (λ wrong. nothing wrong) (λ wrong. nothing wrong)
-        (λ wrong. nothing wrong) (λ wrong. nothing wrong) t n ran;
+        (λ wrong. nothing wrong) (λ wrong. nothing wrong) (λ wrong. nothing wrong) t n ran;
 }
   where
     single : SomeOf 0 0 (stores false 64 4)
     single zero _ _ = (64, refl)
     single (suc _) _ to = absurd (omega only to)
+
+    told : SomeOf 0 4 (stores false 80 8)
+    told zero from _ = absurd (omega only from)
+    told (suc zero) _ _ = (80, refl)
+    told (suc (suc _)) _ to = absurd (omega only to)
 
     second : SomeOf 1 1 (loads false 64 4)
     second zero _ _ = (64, refl)
@@ -334,6 +393,26 @@ four P a b c d x low high = go (ℕ_discrete x 64) (ℕ_discrete x 65) (ℕ_disc
     go (no _) (no _) (yes is) _ = subst⁻¹ P is c
     go (no _) (no _) (no _) (yes is) = subst⁻¹ P is d
     go (no one) (no two) (no three) (no other) = absurd (omega only (low, high, one, two, three, other))
+
+-- The eight bytes of the ID.
+eight : (P : (a : ℕ) → Type 0) → P 80 → P 81 → P 82 → P 83 → P 84 → P 85 → P 86 → P 87 → (a : ℕ) → 80 ≤ a → a < 88 → P a
+eight P a b c d e f g h x low high =
+    let at : x ≡ 80 + (x - 80) = omega only low in
+    subst⁻¹ P at (go (x - 80) (omega only (low, high)))
+  where
+    go : (k : ℕ) → k < 8 → P (80 + k)
+    go zero _ = a
+    go (suc zero) _ = b
+    go (suc (suc zero)) _ = c
+    go (suc (suc (suc zero))) _ = d
+    go (suc (suc (suc (suc zero)))) _ = e
+    go (suc (suc (suc (suc (suc zero))))) _ = f
+    go (suc (suc (suc (suc (suc (suc zero)))))) _ = g
+    go (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = h
+    go (suc (suc (suc (suc (suc (suc (suc (suc n)))))))) under = absurd (omega only under)
+
+in_id : (a : ℕ) → touches 128 (stores false 80 8) 0 8 a ≡ true → (80 ≤ a) × (a < 88)
+in_id a it = (grind_qf only it, grind_qf only it)
 
 -- What an access of the word touches is in the word.
 in_word : (a : ℕ) → touches 128 (stores false 64 4) 0 4 a ≡ true → (64 ≤ a) × (a < 68)
@@ -369,6 +448,31 @@ mod _ where
   left_67 : 4 ≡ Leaves 0 0 67
   left_67 = refl
 
+  -- The ID that the system writes here is 0 in each byte.
+  left_80 : 0 ≡ Leaves 0 4 80
+  left_80 = refl
+
+  left_81 : 0 ≡ Leaves 0 4 81
+  left_81 = refl
+
+  left_82 : 0 ≡ Leaves 0 4 82
+  left_82 = refl
+
+  left_83 : 0 ≡ Leaves 0 4 83
+  left_83 = refl
+
+  left_84 : 0 ≡ Leaves 0 4 84
+  left_84 = refl
+
+  left_85 : 0 ≡ Leaves 0 4 85
+  left_85 = refl
+
+  left_86 : 0 ≡ Leaves 0 4 86
+  left_86 = refl
+
+  left_87 : 0 ≡ Leaves 0 4 87
+  left_87 = refl
+
   load_leaves : (a : ℕ) → Leaves 1 1 a ≡ got (arm64 word_at) start parts graph the_run 1 1 a
   load_leaves _ = refl
 
@@ -379,7 +483,7 @@ mod _ where
   barrier_c = refl
 
   never_calls : (t n : ℕ) → n < count_of t → (arm64 word_at).calls (state_of t n) ≡ false
-  never_calls = each (λ t n. (arm64 word_at).calls (state_of t n) ≡ false) refl refl refl refl refl refl
+  never_calls = each (λ t n. (arm64 word_at).calls (state_of t n) ≡ false) refl refl refl refl refl refl refl
 
   only_barriers : (t n : ℕ) → n < count_of t → (kind : Kind) → (arm64 word_at).orders (state_of t n) ≡ some kind
       → (fence ≡ kind) × (((t ≡ 0) × (n ≡ 1)) ⊎ ((t ≡ 1) × (n ≡ 0)))
@@ -387,7 +491,7 @@ mod _ where
       each (λ t n. (kind : Kind) → (arm64 word_at).orders (state_of t n) ≡ some kind
           → (fence ≡ kind) × (((t ≡ 0) × (n ≡ 1)) ⊎ ((t ≡ 1) × (n ≡ 0))))
         (λ _ it. grind only it) (λ _ it. (some-injective _ _ it, inl (refl, refl))) (λ _ it. grind only it) (λ _ it. grind only it)
-        (λ _ it. (some-injective _ _ it, inr (refl, refl))) (λ _ it. grind only it)
+        (λ _ it. grind only it) (λ _ it. (some-injective _ _ it, inr (refl, refl))) (λ _ it. grind only it)
 
   -- Where the threads are.
   pc_p0 : (state_of 0 0).pc ≡ 0
@@ -402,8 +506,15 @@ mod _ where
   pc_p3 : (state_of 0 3).pc ≡ 16
   pc_p3 = refl
 
-  pc_p4 : (state_of 0 4).pc ≡ 12
+  pc_p4 : (state_of 0 4).pc ≡ 16 + 2 ^ 64
   pc_p4 = refl
+
+  pc_p5 : (state_of 0 5).pc ≡ 12
+  pc_p5 = refl
+
+  -- The call passes no attributes.
+  no_attributes_here : (state_of 0 3).x 1 ≡ 0
+  no_attributes_here = refl
 
   pc_c0 : (state_of 1 0).pc ≡ 20
   pc_c0 = refl
@@ -415,7 +526,7 @@ mod _ where
   pc_c2 = refl
 
   -- The call is granted, and the new thread's number is 1.
-  calls_here : spawns_at word_at is_spawn (state_of 0 3) ≡ some 1
+  calls_here : spawns_at word_at (state_of 0 3) ≡ some 1
   calls_here = refl
 
 -- A branch to itself stays where it is.
@@ -430,7 +541,15 @@ mod _ where
       let third : (s.pc + 0) % 18446744073709551616 ≡ 12 = ap (λ pc. (pc + 0) % 18446744073709551616) is in
       first ∙ second ∙ third
 
-  stays_28 : (s : Registers) (bytes : ℕ → ℕ) → s.pc ≡ 28 → ((arm64 word_at).next s bytes).pc ≡ 28
+  goes_28 : (s : Registers) (bytes : ℕ → ℕ) → s.pc ≡ 24 → ((arm64 word_at).next s bytes).pc ≡ 28
+  goes_28 s bytes is =
+      let first : ((arm64 word_at).next s bytes).pc ≡ (after (op_of (word_at 24)) s bytes).registers.pc =
+        ap (λ pc. (after (op_of (word_at pc)) s bytes).registers.pc) is in
+      let second : (after (op_of (word_at 24)) s bytes).registers.pc ≡ (s.pc + 4) % 18446744073709551616 = refl in
+      let third : (s.pc + 4) % 18446744073709551616 ≡ 28 = ap (λ pc. (pc + 4) % 18446744073709551616) is in
+      first ∙ second ∙ third
+
+  pub stays_28 : (s : Registers) (bytes : ℕ → ℕ) → s.pc ≡ 28 → ((arm64 word_at).next s bytes).pc ≡ 28
   stays_28 s bytes is =
       let first : ((arm64 word_at).next s bytes).pc ≡ (after (op_of (word_at 28)) s bytes).registers.pc =
         ap (λ pc. (after (op_of (word_at pc)) s bytes).registers.pc) is in
@@ -438,12 +557,12 @@ mod _ where
       let third : (s.pc + 0) % 18446744073709551616 ≡ 28 = ap (λ pc. (pc + 0) % 18446744073709551616) is in
       first ∙ second ∙ third
 
--- From its fifth step on the first thread stands at 12, and from its third the second at 28. The others never leave 28.
-parent_stays : (n : ℕ) → (state_of 0 (suc (suc (suc (suc n))))).pc ≡ 12
+-- From its sixth step on the first thread stands at 12, and from its third the second at 28. The others never leave 28.
+parent_stays : (n : ℕ) → (state_of 0 (suc (suc (suc (suc (suc n)))))).pc ≡ 12
 unfolding state_of
-parent_stays zero = pc_p4
+parent_stays zero = pc_p5
 parent_stays (suc n) =
-    let s = state_of 0 (suc (suc (suc (suc n)))) in
+    let s = state_of 0 (suc (suc (suc (suc (suc n))))) in
     stays_12 s (finds_here s) (parent_stays n)
 
 child_stays : (n : ℕ) → (state_of 1 (suc (suc n))).pc ≡ 28
@@ -460,38 +579,158 @@ others_stay t (suc n) =
     let s = state_of (suc (suc t)) n in
     stays_28 s (finds_here s) (others_stay t n)
 
-no_spawn : (s : Registers) → eqb s.pc 16 ≡ false → spawns_at word_at is_spawn s ≡ none
-no_spawn s is = ap (λ b. cond (b && eqb (word_at s.pc) call_of_others && eqb (Rattle.arm64_order.specs.Lemmas.Calls.answer s 0) 0) (some (Rattle.arm64_order.specs.Lemmas.Calls.answer s 71)) none) is
+-- ## Over any pieces
+--
+-- What the turns ask of the words (`StartsAsAsked` of darwin) is said over the pieces of the turns. Over any, and whatever they gave the
+-- threads, only the first thread comes to the call, and at its fourth step, with the registers that the run has there.
 
-not_16 : (s : Registers) (pc : ℕ) → s.pc ≡ pc → eqb pc 16 ≡ false → spawns_at word_at is_spawn s ≡ none
-not_16 s pc is other = no_spawn s (ap (λ p. eqb p 16) is ∙ other)
+abbrev over : (pieces : Parts) (thread step : ℕ) → History → Registers
+over pieces t n h = state (arm64 word_at) start pieces t n h
+
+mod _ (pieces : Parts) (h : History) where
+  -- A step that loads nothing finds nothing.
+  no_bytes : (t slot count : ℕ) (d : Does) (a : ℕ) → does_load d ≡ false
+      → found (arm64 word_at) start pieces t slot count d h a ≡ 0
+  unfolding found
+  no_bytes _ _ zero _ _ _ = refl
+  no_bytes t slot (suc count) d a none_loaded =
+      let not_here : does_load d && touches pieces.limit d (pieces.offset t slot) (pieces.size t slot) a ≡ false =
+        ap (λ b. b && touches pieces.limit d (pieces.offset t slot) (pieces.size t slot) a) none_loaded in
+      ap (λ b. cond b (h slot a) (found (arm64 word_at) start pieces t (suc slot) count d h a)) not_here
+      ∙ no_bytes t (suc slot) count d a none_loaded
+
+  -- So there the two come to the same.
+  one_more_same : (t n : ℕ) → over pieces t n h ≡ state_of t n → does_load (here t n) ≡ false
+      → over pieces t (suc n) h ≡ state_of t (suc n)
+  unfolding state_of
+  one_more_same t n same none_loaded =
+      let nothing : finds (arm64 word_at) start pieces t n (state_of t n) h ≡ finds_here (state_of t n) =
+        fun_ext (λ a.
+            no_bytes t (pieces.first t n) (pieces.first t (suc n) - pieces.first t n) (here t n) a none_loaded
+            ∙ sym (ap (λ b. cond (b && in_all 128 (here t n) a) (graph.value (graph.source (load_of a))) 0) none_loaded)) in
+      state_next (arm64 word_at) start pieces t n h
+      ∙ ap (λ s. (arm64 word_at).next s (finds (arm64 word_at) start pieces t n s h)) same
+      ∙ ap ((arm64 word_at).next (state_of t n)) nothing
+
+  first_same : (t : ℕ) → over pieces t 0 h ≡ state_of t 0
+  unfolding state_of
+  first_same t = state_first (arm64 word_at) start pieces t h
+
+  parent_1 : over pieces 0 1 h ≡ state_of 0 1
+  parent_1 = one_more_same 0 0 (first_same 0) (ap does_load p0)
+
+  parent_2 : over pieces 0 2 h ≡ state_of 0 2
+  parent_2 = one_more_same 0 1 parent_1 (ap does_load p1)
+
+  parent_3 : over pieces 0 3 h ≡ state_of 0 3
+  parent_3 = one_more_same 0 2 parent_2 (ap does_load p2)
+
+  parent_4 : over pieces 0 4 h ≡ state_of 0 4
+  parent_4 = one_more_same 0 3 parent_3 (ap does_load p3)
+
+  parent_5 : over pieces 0 5 h ≡ state_of 0 5
+  parent_5 = one_more_same 0 4 parent_4 (ap does_load p4)
+
+  parent_after : (n : ℕ) → (over pieces 0 (suc (suc (suc (suc (suc n))))) h).pc ≡ 12
+  parent_after zero = ap (λ s. s.pc) parent_5 ∙ pc_p5
+  parent_after (suc n) =
+      let s = over pieces 0 (suc (suc (suc (suc (suc n))))) h in
+      let bytes = finds (arm64 word_at) start pieces 0 (suc (suc (suc (suc (suc n))))) s h in
+      ap (λ s. s.pc) (state_next (arm64 word_at) start pieces 0 (suc (suc (suc (suc (suc n))))) h)
+      ∙ stays_12 s bytes (parent_after n)
+
+  child_1 : over pieces 1 1 h ≡ state_of 1 1
+  child_1 = one_more_same 1 0 (first_same 1) (ap does_load c0)
+
+  -- The load: what the thread finds differs, and where it goes doesn't.
+  child_after : (n : ℕ) → (over pieces 1 (suc (suc n)) h).pc ≡ 28
+  child_after zero =
+      let s = over pieces 1 1 h in
+      let bytes = finds (arm64 word_at) start pieces 1 1 s h in
+      ap (λ s. s.pc) (state_next (arm64 word_at) start pieces 1 1 h)
+      ∙ goes_28 s bytes (ap (λ s. s.pc) child_1 ∙ pc_c1)
+  child_after (suc n) =
+      let s = over pieces 1 (suc (suc n)) h in
+      let bytes = finds (arm64 word_at) start pieces 1 (suc (suc n)) s h in
+      ap (λ s. s.pc) (state_next (arm64 word_at) start pieces 1 (suc (suc n)) h) ∙ stays_28 s bytes (child_after n)
+
+  others_after : (t n : ℕ) → (over pieces (suc (suc t)) n h).pc ≡ 28
+  others_after t zero = ap (λ s. s.pc) (state_first (arm64 word_at) start pieces (suc (suc t)) h)
+  others_after t (suc n) =
+      let s = over pieces (suc (suc t)) n h in
+      let bytes = finds (arm64 word_at) start pieces (suc (suc t)) n s h in
+      ap (λ s. s.pc) (state_next (arm64 word_at) start pieces (suc (suc t)) n h) ∙ stays_28 s bytes (others_after t n)
+
+  not_the_call : (s : Registers) (pc : ℕ) → s.pc ≡ pc → ¬ (word_at pc ≡ to_create) → ¬ (word_at s.pc ≡ to_create)
+  not_the_call _ _ at other is = other (sym (ap word_at at) ∙ is)
+
+  pub only_the_first_calls : (t n : ℕ) → word_at (over pieces t n h).pc ≡ to_create
+      → (t ≡ 0) × (n ≡ 3) × (over pieces t n h ≡ state_of 0 3)
+  only_the_first_calls zero zero is = absurd (not_the_call (over pieces 0 0 h) 0 (ap (λ s. s.pc) (first_same 0) ∙ pc_p0) (λ wrong. absurd (omega only wrong)) is)
+  only_the_first_calls zero (suc zero) is = absurd (not_the_call (over pieces 0 1 h) 4 (ap (λ s. s.pc) parent_1 ∙ pc_p1) (λ wrong. absurd (omega only wrong)) is)
+  only_the_first_calls zero (suc (suc zero)) is =
+      absurd (not_the_call (over pieces 0 2 h) 8 (ap (λ s. s.pc) parent_2 ∙ pc_p2) (λ wrong. absurd (omega only wrong)) is)
+  only_the_first_calls zero (suc (suc (suc zero))) _ = (refl, refl, parent_3)
+  only_the_first_calls zero (suc (suc (suc (suc zero)))) is =
+      absurd (not_the_call (over pieces 0 4 h) (16 + 2 ^ 64) (ap (λ s. s.pc) parent_4 ∙ pc_p4) (λ wrong. absurd (omega only wrong)) is)
+  only_the_first_calls zero (suc (suc (suc (suc (suc n))))) is =
+      absurd (not_the_call (over pieces 0 (suc (suc (suc (suc (suc n))))) h) 12 (parent_after n) (λ wrong. absurd (omega only wrong)) is)
+  only_the_first_calls (suc zero) zero is =
+      absurd (not_the_call (over pieces 1 0 h) 20 (ap (λ s. s.pc) (first_same 1) ∙ pc_c0) (λ wrong. absurd (omega only wrong)) is)
+  only_the_first_calls (suc zero) (suc zero) is =
+      absurd (not_the_call (over pieces 1 1 h) 24 (ap (λ s. s.pc) child_1 ∙ pc_c1) (λ wrong. absurd (omega only wrong)) is)
+  only_the_first_calls (suc zero) (suc (suc n)) is =
+      absurd (not_the_call (over pieces 1 (suc (suc n)) h) 28 (child_after n) (λ wrong. absurd (omega only wrong)) is)
+  only_the_first_calls (suc (suc t)) n is =
+      absurd (not_the_call (over pieces (suc (suc t)) n h) 28 (others_after t n) (λ wrong. absurd (omega only wrong)) is)
+
+-- What the call passes: the routine in X2, the argument in X3 and, of the system's answer, the number.
+mod _ where
+  unfolding decode decode_more Richer.decode_richer state_of Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
+
+  pub asks_routine : (state_of 0 3).x 2 ≡ 20
+  asks_routine = refl
+
+  pub asks_argument : (state_of 0 3).x 3 ≡ 64
+  asks_argument = refl
+
+  pub gets_number : answer (state_of 0 3) 71 ≡ 1
+  gets_number = refl
+
+no_spawn : (s : Registers) → eqb (word_at s.pc) to_create ≡ false → spawns_at word_at s ≡ none
+no_spawn s is = ap (λ b. cond (b && eqb (Rattle.arm64_order.specs.Lemmas.Calls.answer s 0 % 2 ^ 32) 0) (some (Rattle.arm64_order.specs.Lemmas.Calls.answer s 71)) none) is
+
+not_16 : (s : Registers) (pc : ℕ) → s.pc ≡ pc → eqb (word_at pc) to_create ≡ false → spawns_at word_at s ≡ none
+not_16 s pc is other = no_spawn s (ap (λ p. eqb (word_at p) to_create) is ∙ other)
 
 -- **The one call that starts a thread** is the first thread's step 3.
-parent_calls : (n : ℕ) → ¬ (n ≡ 3) → spawns_at word_at is_spawn (state_of 0 n) ≡ none
+parent_calls : (n : ℕ) → ¬ (n ≡ 3) → spawns_at word_at (state_of 0 n) ≡ none
 parent_calls zero _ = not_16 (state_of 0 0) 0 pc_p0 refl
 parent_calls (suc zero) _ = not_16 (state_of 0 1) 4 pc_p1 refl
 parent_calls (suc (suc zero)) _ = not_16 (state_of 0 2) 8 pc_p2 refl
 parent_calls (suc (suc (suc zero))) other = absurd (other refl)
-parent_calls (suc (suc (suc (suc n)))) _ = not_16 (state_of 0 (suc (suc (suc (suc n))))) 12 (parent_stays n) refl
+parent_calls (suc (suc (suc (suc zero)))) _ = not_16 (state_of 0 4) (16 + 2 ^ 64) pc_p4 refl
+parent_calls (suc (suc (suc (suc (suc n))))) _ = not_16 (state_of 0 (suc (suc (suc (suc (suc n)))))) 12 (parent_stays n) refl
 
-child_calls : (n : ℕ) → spawns_at word_at is_spawn (state_of 1 n) ≡ none
+child_calls : (n : ℕ) → spawns_at word_at (state_of 1 n) ≡ none
 child_calls zero = not_16 (state_of 1 0) 20 pc_c0 refl
 child_calls (suc zero) = not_16 (state_of 1 1) 24 pc_c1 refl
 child_calls (suc (suc n)) = not_16 (state_of 1 (suc (suc n))) 28 (child_stays n) refl
 
-others_call : (t n : ℕ) → spawns_at word_at is_spawn (state_of (suc (suc t)) n) ≡ none
+others_call : (t n : ℕ) → spawns_at word_at (state_of (suc (suc t)) n) ≡ none
 others_call t n = not_16 (state_of (suc (suc t)) n) 28 (others_stay t n) refl
 
 none_isn't : {A : Type 0} (n : A) → none ≡ some n → ⊥
 none_isn't _ wrong = subst (λ (o : Option _). elim o [ | none ↦ Unit | some _ ↦ ⊥ ]) wrong tt
 
-one_call : (t n k : ℕ) → n < count_of t → spawns_at word_at is_spawn (state_of t n) ≡ some k → (t ≡ 0) × (n ≡ 3) × (k ≡ 1)
+one_call : (t n k : ℕ) → n < count_of t → spawns_at word_at (state_of t n) ≡ some k → (t ≡ 0) × (n ≡ 3) × (k ≡ 1)
 one_call t n k ran says =
-    each (λ t n. spawns_at word_at is_spawn (state_of t n) ≡ some k → (t ≡ 0) × (n ≡ 3) × (k ≡ 1))
+    each (λ t n. spawns_at word_at (state_of t n) ≡ some k → (t ≡ 0) × (n ≡ 3) × (k ≡ 1))
       (λ it. absurd (none_isn't k (sym (parent_calls 0 (λ is. omega only is)) ∙ it)))
       (λ it. absurd (none_isn't k (sym (parent_calls 1 (λ is. omega only is)) ∙ it)))
       (λ it. absurd (none_isn't k (sym (parent_calls 2 (λ is. omega only is)) ∙ it)))
       (λ it. (refl, refl, sym (some-injective _ _ (sym calls_here ∙ it))))
+      (λ it. absurd (none_isn't k (sym (parent_calls 4 (λ is. omega only is)) ∙ it)))
       (λ it. absurd (none_isn't k (sym (child_calls 0) ∙ it)))
       (λ it. absurd (none_isn't k (sym (child_calls 1) ∙ it)))
       t n ran says
@@ -507,25 +746,33 @@ loaded_touches a low high =
     subst⁻¹ (λ d. in_all 128 d a ≡ true) c1
       (four (λ a. in_all 128 (loads false 64 4) a ≡ true) refl refl refl refl a low high)
 
+told_touches : (a : ℕ) → 80 ≤ a → a < 88 → in_all 128 (here 0 4) a ≡ true
+told_touches a low high =
+    subst⁻¹ (λ d. in_all 128 d a ≡ true) p4
+      (eight (λ a. in_all 128 (stores false 80 8) a ≡ true) refl refl refl refl refl refl refl refl a low high)
+
 -- Which events are of which kind.
 data Where : (x : ℕ) → Type 0 where
   first_value : {x : ℕ} → x < 4 → graph.kind x ≡ initial → Where x
   a_store : {x : ℕ} → 4 ≤ x → x < 8 → graph.kind x ≡ plain_store → Where x
   a_barrier : {x : ℕ} → (x ≡ 8) ⊎ (x ≡ 9) → graph.kind x ≡ fence → Where x
-  a_load : {x : ℕ} → 10 ≤ x → graph.kind x ≡ plain_load → Where x
+  a_load : {x : ℕ} → 10 ≤ x → x < 14 → graph.kind x ≡ plain_load → Where x
+  first_id : {x : ℕ} → 14 ≤ x → x < 22 → graph.kind x ≡ initial → Where x
+  id_store : {x : ℕ} → 22 ≤ x → graph.kind x ≡ plain_store → Where x
 
 where_is_it : (x : ℕ) → Where x
-where_is_it x = go (ltb x 4) refl (ltb x 8) refl (ltb x 10) refl
+where_is_it x = go (ltb x 4) refl (ltb x 8) refl (ltb x 10) refl (ltb x 14) refl (ltb x 22) refl
   where
-    go : (a : Bool) → ltb x 4 ≡ a → (b : Bool) → ltb x 8 ≡ b → (c : Bool) → ltb x 10 ≡ c → Where x
-    go true one _ _ _ _ =
+    go : (a : Bool) → ltb x 4 ≡ a → (b : Bool) → ltb x 8 ≡ b → (c : Bool) → ltb x 10 ≡ c → (d : Bool) → ltb x 14 ≡ d
+        → (e : Bool) → ltb x 22 ≡ e → Where x
+    go true one _ _ _ _ _ _ _ _ =
         let low : x < 4 = grind_qf only one in
         first_value low (rw one refl)
-    go false one true two _ _ =
+    go false one true two _ _ _ _ _ _ =
         let low : 4 ≤ x = grind_qf only one in
         let high : x < 8 = grind_qf only two in
         a_store low high (rw (one, two) refl)
-    go false one false two true three =
+    go false one false two true three _ _ _ _ =
         let low : 8 ≤ x = grind_qf only two in
         let high : x < 10 = grind_qf only three in
         let which : (x ≡ 8) ⊎ (x ≡ 9) = elim (ℕ_discrete x 8) [
@@ -533,9 +780,17 @@ where_is_it x = go (ltb x 4) refl (ltb x 8) refl (ltb x 10) refl
             | no other ↦ inr (omega only (low, high, other))
           ] in
         a_barrier which (rw (one, two, three) refl)
-    go false one false two false three =
+    go false one false two false three true four _ _ =
         let low : 10 ≤ x = grind_qf only three in
-        a_load low (rw (one, two, three) refl)
+        let high : x < 14 = grind_qf only four in
+        a_load low high (rw (one, two, three, four) refl)
+    go false one false two false three false four true five =
+        let low : 14 ≤ x = grind_qf only four in
+        let high : x < 22 = grind_qf only five in
+        first_id low high (rw (one, two, three, four, five) refl)
+    go false one false two false three false four false five =
+        let low : 22 ≤ x = grind_qf only five in
+        id_store low (rw (one, two, three, four, five) refl)
 
 is_store : Kind → Bool
 is_store initial = true
@@ -570,7 +825,9 @@ stores_kind x it = go (where_is_it x)
     go (first_value _ is) = inl is
     go (a_store _ _ is) = inr is
     go (a_barrier _ is) = absurd (wrong fence is (inl refl))
-    go (a_load _ is) = absurd (wrong plain_load is (inr refl))
+    go (a_load _ _ is) = absurd (wrong plain_load is (inr refl))
+    go (first_id _ _ is) = inl is
+    go (id_store _ is) = inr is
 
 load_from : (x : ℕ) → Loads graph x
     → (t : ℕ) × (n : ℕ) × (a : ℕ) × (n < count_of t) × (does_load (here t n) ≡ true) × (in_all 128 (here t n) a ≡ true)
@@ -589,8 +846,9 @@ load_from x it = go (where_is_it x)
     go (first_value _ is) = absurd (wrong initial is (λ w. grind only w) (λ w. grind only w) (λ w. grind only w))
     go (a_store _ _ is) = absurd (wrong plain_store is (λ w. grind only w) (λ w. grind only w) (λ w. grind only w))
     go (a_barrier _ is) = absurd (wrong fence is (λ w. grind only w) (λ w. grind only w) (λ w. grind only w))
-    go (a_load low _) =
-        let high : x < 14 = it.0 in
+    go (first_id _ _ is) = absurd (wrong initial is (λ w. grind only w) (λ w. grind only w) (λ w. grind only w))
+    go (id_store _ is) = absurd (wrong plain_store is (λ w. grind only w) (λ w. grind only w) (λ w. grind only w))
+    go (a_load low high _) =
         let a : ℕ = x + 54 in
         (1, 1, a, omega, ap does_load c1, loaded_touches a (omega only low) (omega only high), omega)
 
@@ -602,11 +860,12 @@ only_stores x stores_x past = go (where_is_it x)
     go : Where x → (t : ℕ) × (n : ℕ) × (n < count_of t) × (does_store t n ≡ true)
         × (in_all 128 (here t n) (graph.location x) ≡ true) × (store_of (graph.location x) ≡ x)
     go (first_value _ is) = absurd (past is)
+    go (first_id _ _ is) = absurd (past is)
     go (a_barrier _ is) = absurd (elim (stores_kind x stores_x) [
       | inl w ↦ grind only (sym is ∙ w)
       | inr w ↦ grind only (sym is ∙ w)
     ])
-    go (a_load _ is) = absurd (elim (stores_kind x stores_x) [
+    go (a_load _ _ is) = absurd (elim (stores_kind x stores_x) [
       | inl w ↦ grind only (sym is ∙ w)
       | inr w ↦ grind only (sym is ∙ w)
     ])
@@ -614,9 +873,27 @@ only_stores x stores_x past = go (where_is_it x)
         let below : ltb x 4 ≡ false = grind_qf only low in
         let under : ltb x 8 ≡ true = grind_qf only high in
         let at : graph.location x ≡ 60 + x = rw (below, under) refl in
+        let small : ltb (60 + x) 80 ≡ true =
+          let l : 60 + x < 80 = omega only high in
+          grind_qf only l in
+        let back : store_of (60 + x) ≡ x = rw small (omega) in
         (0, 0, omega, refl,
           subst⁻¹ (λ a. in_all 128 (here 0 0) a ≡ true) at (stored_touches (60 + x) (omega only low) (omega only high)),
-          ap store_of at ∙ omega)
+          ap store_of at ∙ back)
+    go (id_store low _) =
+        let high : x < 30 = stores_x.0 in
+        let one : ltb x 4 ≡ false = grind_qf only low in
+        let two : ltb x 8 ≡ false = grind_qf only low in
+        let three : ltb x 14 ≡ false = grind_qf only low in
+        let four_ : ltb x 22 ≡ false = grind_qf only low in
+        let at : graph.location x ≡ 58 + x = rw (one, two, three, four_) refl in
+        let large : ltb (58 + x) 80 ≡ false =
+          let l : 80 ≤ 58 + x = omega only low in
+          grind_qf only l in
+        let back : store_of (58 + x) ≡ x = rw large (omega) in
+        (0, 4, omega, refl,
+          subst⁻¹ (λ a. in_all 128 (here 0 4) a ≡ true) at (told_touches (58 + x) (omega only low) (omega only high)),
+          ap store_of at ∙ back)
 
 first_values : (x : ℕ) → Stores graph x → graph.kind x ≡ initial → graph.value x ≡ 0
 first_values x _ first = go (where_is_it x)
@@ -627,9 +904,14 @@ first_values x _ first = go (where_is_it x)
         rw is refl
     go (a_store _ _ is) = absurd (grind only (sym is ∙ first))
     go (a_barrier _ is) = absurd (grind only (sym is ∙ first))
-    go (a_load _ is) = absurd (grind only (sym is ∙ first))
+    go (a_load _ _ is) = absurd (grind only (sym is ∙ first))
+    go (id_store _ is) = absurd (grind only (sym is ∙ first))
+    go (first_id low high _) =
+        let one : ltb x 4 ≡ false = grind_qf only low in
+        let two : ltb x 14 ≡ false = grind_qf only low in
+        rw (one, two) refl
 
-the_fences : (f : ℕ) → f < 14 → (graph.kind f ≡ fence) ⊎ (graph.kind f ≡ Kind.load_fence) → (f ≡ 8) ⊎ (f ≡ 9)
+the_fences : (f : ℕ) → f < 30 → (graph.kind f ≡ fence) ⊎ (graph.kind f ≡ Kind.load_fence) → (f ≡ 8) ⊎ (f ≡ 9)
 the_fences f _ is = go (where_is_it f)
   where
     wrong : (k : Kind) → graph.kind f ≡ k → (k ≡ fence → ⊥) → (k ≡ Kind.load_fence → ⊥) → ⊥
@@ -639,9 +921,11 @@ the_fences f _ is = go (where_is_it f)
     go (first_value _ k) = absurd (wrong initial k (λ w. grind only w) (λ w. grind only w))
     go (a_store _ _ k) = absurd (wrong plain_store k (λ w. grind only w) (λ w. grind only w))
     go (a_barrier which _) = which
-    go (a_load _ k) = absurd (wrong plain_load k (λ w. grind only w) (λ w. grind only w))
+    go (a_load _ _ k) = absurd (wrong plain_load k (λ w. grind only w) (λ w. grind only w))
+    go (first_id _ _ k) = absurd (wrong initial k (λ w. grind only w) (λ w. grind only w))
+    go (id_store _ k) = absurd (wrong plain_store k (λ w. grind only w) (λ w. grind only w))
 
-pub has_events : HasEvents (arm64 word_at) start parts graph the_run ram (spawns_at word_at is_spawn)
+pub has_events : HasEvents (arm64 word_at) start parts graph the_run ram (spawns_at word_at)
 has_events = record {
   loads_belong = λ x loads. load_from x loads;
   starts_it = λ t n k ran says.
@@ -650,7 +934,7 @@ has_events = record {
   started_from = started_from;
   loads_it = λ t n a ran.
       by_step LoadsOf (λ _ it. nothing it) (λ _ it. nothing it) (λ _ it. nothing it) (λ _ it. nothing it) (λ _ it. nothing it)
-        (λ a _ it. of_load a (loaded_in_word a it).0 (loaded_in_word a it).1) t n ran a;
+        (λ _ it. nothing it) (λ a _ it. of_load a (loaded_in_word a it).0 (loaded_in_word a it).1) t n ran a;
   stores_it = λ t n a ran.
       each (λ t n. does_store t n ≡ true → in_all 128 (here t n) a ≡ true
           → Stores graph (store_of a) × (graph.kind (store_of a) ≡ store_kind (here t n)) × IsAt t n a (store_of a)
@@ -659,11 +943,15 @@ has_events = record {
           let both = in_word a (subst (λ d. in_all 128 d a ≡ true) p0 it) in
           let its = of_store a both.0 both.1 in
           (its.0, its.1 ∙ sym (ap store_kind p0), its.2, value_is a both.0 both.1))
-        (λ wrong _. nothing wrong) (λ wrong _. nothing wrong) (λ wrong _. nothing wrong) (λ wrong _. nothing wrong)
-        (λ wrong _. nothing wrong) t n ran;
+        (λ wrong _. nothing wrong) (λ wrong _. nothing wrong) (λ wrong _. nothing wrong)
+        (λ _ it.
+          let both = in_id a (subst (λ d. in_all 128 d a ≡ true) p4 it) in
+          let its = of_id_store a both.0 both.1 in
+          (its.0, its.1 ∙ sym (ap store_kind p4), its.2, id_value_is a both.0 both.1))
+        (λ wrong _. nothing wrong) (λ wrong _. nothing wrong) t n ran;
   loads_by = λ t n a ran loads touched. load_by t n a ran loads touched;
   stores_by = λ t n a ran stores touched. store_by t n a ran stores touched;
-  which_store = λ t n ran. by_step (λ t n d. may_store d (does_store t n)) refl refl refl refl refl refl t n ran;
+  which_store = λ t n ran. by_step (λ t n d. may_store d (does_store t n)) refl refl refl refl refl refl refl t n ran;
   leaves_it = λ t n a ran.
       each (λ t n. does_store t n ≡ false → does_load (here t n) ≡ true → in_all 128 (here t n) a ≡ true
           → Leaves t n a ≡ got (arm64 word_at) start parts graph the_run t n a)
@@ -671,22 +959,25 @@ has_events = record {
         (λ _ wrong _. nothing (subst (λ d. does_load d ≡ true) p1 wrong))
         (λ _ wrong _. nothing (subst (λ d. does_load d ≡ true) p2 wrong))
         (λ _ wrong _. nothing (subst (λ d. does_load d ≡ true) p3 wrong))
+        (λ wrong _ _. nothing (sym wrong))
         (λ _ wrong _. nothing (subst (λ d. does_load d ≡ true) c0 wrong))
         (λ _ _ _. load_leaves a) t n ran;
   belongs = λ x stores_x past. only_stores x stores_x past;
   starts_with = λ x stores_x first. first_values x stores_x first;
   one_load = λ t n a b ran.
-      by_step (λ t n d. does_load d ≡ true → in_all 128 d a ≡ true → in_all 128 d b ≡ true → ◌≡◌ {A = ℕ} 0 0
+      by_step (λ t n d. does_load d ≡ true → in_all 128 d a ≡ true → in_all 128 d b ≡ true → ◌≡◌ {A = ℕ} (piece t n) (piece t n)
           → graph.is_one (load_of a) (load_of b) ≡ true)
-        (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it)
+        (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it)
         (λ _ one two _. together_loads a b (loaded_in_word a one) (loaded_in_word b two)) t n ran;
   one_store = λ t n a b ran.
-      each (λ t n. does_store t n ≡ true → in_all 128 (here t n) a ≡ true → in_all 128 (here t n) b ≡ true → ◌≡◌ {A = ℕ} 0 0
+      each (λ t n. does_store t n ≡ true → in_all 128 (here t n) a ≡ true → in_all 128 (here t n) b ≡ true → ◌≡◌ {A = ℕ} (piece t n) (piece t n)
           → graph.is_one (store_of a) (store_of b) ≡ true)
         (λ _ one two _. together_stores a b (in_word a (subst (λ d. in_all 128 d a ≡ true) p0 one))
           (in_word b (subst (λ d. in_all 128 d b ≡ true) p0 two)))
-        (λ wrong _ _ _. nothing wrong) (λ wrong _ _ _. nothing wrong) (λ wrong _ _ _. nothing wrong) (λ wrong _ _ _. nothing wrong)
-        (λ wrong _ _ _. nothing wrong) t n ran;
+        (λ wrong _ _ _. nothing wrong) (λ wrong _ _ _. nothing wrong) (λ wrong _ _ _. nothing wrong)
+        (λ _ one two _. together_ids a b (in_id a (subst (λ d. in_all 128 d a ≡ true) p4 one))
+          (in_id b (subst (λ d. in_all 128 d b ≡ true) p4 two)))
+        (λ wrong _ _ _. nothing wrong) (λ wrong _ _ _. nothing wrong) t n ran;
   fences_it = λ t n kind ran it.
       let here = only_barriers t n ran kind it in
       elim here.1 [
@@ -703,17 +994,18 @@ has_events = record {
   always_stores = λ t n ran.
       by_step (λ t n d. Rattle.arm64_order.specs.Lemmas.OfRun.is_update d ≡ true → (arm64 word_at).may_fail (state_of t n) ≡ false
           → does_store t n ≡ true)
-        (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) t n ran;
+        (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it) (λ it. nothing it)
+        t n ran;
   is_fenced_before = λ t _ call _ ran _ is_call _. nothing (sym (never_calls t call ran) ∙ is_call);
   is_fenced_after = λ t call n _ ran less is_call _. nothing (sym (never_calls t call (omega only (ran, less))) ∙ is_call);
 }
   where
     started_from : (u : ℕ) → 0 < graph.started_at u
-        → (t : ℕ) × (n : ℕ) × (k : ℕ) × (n < count_of t) × (spawns_at word_at is_spawn (state_of t n) ≡ some k) × (u ≡ suc k)
+        → (t : ℕ) × (n : ℕ) × (k : ℕ) × (n < count_of t) × (spawns_at word_at (state_of t n) ≡ some k) × (u ≡ suc k)
     started_from u late = go (eqb u 2) refl
       where
         go : (b : Bool) → eqb u 2 ≡ b
-            → (t : ℕ) × (n : ℕ) × (k : ℕ) × (n < count_of t) × (spawns_at word_at is_spawn (state_of t n) ≡ some k) × (u ≡ suc k)
+            → (t : ℕ) × (n : ℕ) × (k : ℕ) × (n < count_of t) × (spawns_at word_at (state_of t n) ≡ some k) × (u ≡ suc k)
         go true is =
             let two : u ≡ 2 = grind_qf only is in
             (0, 3, 1, omega, calls_here, two)
@@ -737,6 +1029,26 @@ has_events = record {
 
     value_is : (a : ℕ) → 64 ≤ a → a < 68 → graph.value (store_of a) ≡ Leaves 0 0 a
     value_is = four (λ a. graph.value (store_of a) ≡ Leaves 0 0 a) left_64 left_65 left_66 left_67
+
+    of_id_store : (a : ℕ) → 80 ≤ a → a < 88
+        → Stores graph (store_of a) × (graph.kind (store_of a) ≡ plain_store) × IsAt 0 4 a (store_of a)
+    of_id_store =
+        eight (λ a. Stores graph (store_of a) × (graph.kind (store_of a) ≡ plain_store) × IsAt 0 4 a (store_of a))
+          ((omega, inr (inl refl)), refl, (refl, refl, refl)) ((omega, inr (inl refl)), refl, (refl, refl, refl))
+          ((omega, inr (inl refl)), refl, (refl, refl, refl)) ((omega, inr (inl refl)), refl, (refl, refl, refl))
+          ((omega, inr (inl refl)), refl, (refl, refl, refl)) ((omega, inr (inl refl)), refl, (refl, refl, refl))
+          ((omega, inr (inl refl)), refl, (refl, refl, refl)) ((omega, inr (inl refl)), refl, (refl, refl, refl))
+
+    id_value_is : (a : ℕ) → 80 ≤ a → a < 88 → graph.value (store_of a) ≡ Leaves 0 4 a
+    id_value_is =
+        eight (λ a. graph.value (store_of a) ≡ Leaves 0 4 a) left_80 left_81 left_82 left_83 left_84 left_85 left_86 left_87
+
+    class_of_id : (a : ℕ) → 80 ≤ a → a < 88 → of_class (store_of a) ≡ 6
+    class_of_id = eight (λ a. of_class (store_of a) ≡ 6) refl refl refl refl refl refl refl refl
+
+    together_ids : (a b : ℕ) → (80 ≤ a) × (a < 88) → (80 ≤ b) × (b < 88) → graph.is_one (store_of a) (store_of b) ≡ true
+    together_ids a b one two =
+        ap (λ c. eqb c (of_class (store_of b))) (class_of_id a one.0 one.1) ∙ ap (λ c. eqb 6 c) (class_of_id b two.0 two.1)
 
     class_of_load : (a : ℕ) → 64 ≤ a → a < 68 → of_class (load_of a) ≡ 5
     class_of_load = four (λ a. of_class (load_of a) ≡ 5) refl refl refl refl
@@ -788,7 +1100,19 @@ mod _ where
 abbrev Dependency : (load store : ℕ) → Type 0
 Dependency = ByWords word_at start parts graph the_run is_run ram has_events is_known
 
--- No thread has both a load and a store, so no store depends on a load.
+-- No thread has both a load and a store, so no store depends on a load. The first thread's slots are in its steps 0 and 4.
+first_loads_nothing : (slot : ℕ)
+    → does_load ((arm64 word_at).does (state (arm64 word_at) start parts 0 (parts.number 0 slot)
+        (gave (arm64 word_at) start parts graph the_run 0))) ≡ false
+first_loads_nothing zero =
+    ap (λ (s : Registers). does_load ((arm64 word_at).does s))
+      (state_first (arm64 word_at) start parts 0 (gave (arm64 word_at) start parts graph the_run 0))
+    ∙ no_load_first
+first_loads_nothing (suc _) =
+    ap (λ (s : Registers). does_load ((arm64 word_at).does s))
+      (state_is (arm64 word_at) start parts graph the_run is_run 0 4 (λ m less. omega only (less)))
+    ∙ ap does_load p4
+
 nothing_depends : (load store : ℕ) → Dependency load store → ⊥
 nothing_depends _ _ it = go it.thread refl
   where
@@ -796,12 +1120,9 @@ nothing_depends _ _ it = go it.thread refl
     go zero is =
         let reads = subst (λ t. (code (arm64 word_at) start parts).reads t it.from
               (gave (arm64 word_at) start parts graph the_run t) it.loaded ≡ true) is it.does_read in
-        let at_start : state (arm64 word_at) start parts 0 0 (gave (arm64 word_at) start parts graph the_run 0) ≡ start 0 =
-          state_first (arm64 word_at) start parts 0 (gave (arm64 word_at) start parts graph the_run 0) in
-        nothing (sym (ap (λ (s : Registers). does_load ((arm64 word_at).does s)
-              && touches 128 ((arm64 word_at).does s) (parts.offset 0 it.from) (parts.size 0 it.from) it.loaded) at_start
-            ∙ ap (λ b. b && touches 128 ((arm64 word_at).does (start 0)) (parts.offset 0 it.from) (parts.size 0 it.from) it.loaded)
-              no_load_first) ∙ reads)
+        nothing (sym (ap (λ b. b && touches 128 ((arm64 word_at).does (state (arm64 word_at) start parts 0 (parts.number 0 it.from)
+              (gave (arm64 word_at) start parts graph the_run 0))) (parts.offset 0 it.from) (parts.size 0 it.from) it.loaded)
+            (first_loads_nothing it.from)) ∙ reads)
     go (suc zero) is =
         let stored : does_store 1 (parts.number 1 it.to) ≡ true =
           subst (λ t. does_store t (parts.number t it.to) ≡ true) is it.does_store in
@@ -824,7 +1145,7 @@ its_run = run_of_words word_at start parts graph the_run is_run ram has_events i
 abbrev pub its_is_run : IsRun (arm64 word_at) start parts its_graph its_run
 its_is_run = is_run_of_words word_at start parts graph the_run is_run ram has_events is_known is_dependency
 
-abbrev pub its_events : HasEvents (arm64 word_at) start parts its_graph its_run ram (spawns_at word_at is_spawn)
+abbrev pub its_events : HasEvents (arm64 word_at) start parts its_graph its_run ram (spawns_at word_at)
 its_events = has_of_words word_at start parts graph the_run is_run ram has_events is_known is_dependency
 
 pub its_formed : IsFormed its_graph
@@ -853,6 +1174,7 @@ at_16 =
     each (λ t n. (state_of t n).pc ≡ 16 → (m : ℕ) × (n ≡ suc m) × ((state_of t m).pc ≡ 8))
       (λ it. absurd (omega only (sym pc_p0 ∙ it))) (λ it. absurd (omega only (sym pc_p1 ∙ it)))
       (λ it. absurd (omega only (sym pc_p2 ∙ it))) (λ _. (2, refl, pc_p2))
+      (λ it. absurd (omega only (sym pc_p4 ∙ it)))
       (λ it. absurd (omega only (sym pc_c0 ∙ it))) (λ it. absurd (omega only (sym pc_c1 ∙ it)))
 
 at_8 : (t n : ℕ) → n < count_of t → (state_of t n).pc ≡ 8 → (m : ℕ) × (n ≡ suc m) × ((state_of t m).pc ≡ 4)
@@ -860,27 +1182,38 @@ at_8 =
     each (λ t n. (state_of t n).pc ≡ 8 → (m : ℕ) × (n ≡ suc m) × ((state_of t m).pc ≡ 4))
       (λ it. absurd (omega only (sym pc_p0 ∙ it))) (λ it. absurd (omega only (sym pc_p1 ∙ it)))
       (λ _. (1, refl, pc_p1)) (λ it. absurd (omega only (sym pc_p3 ∙ it)))
+      (λ it. absurd (omega only (sym pc_p4 ∙ it)))
       (λ it. absurd (omega only (sym pc_c0 ∙ it))) (λ it. absurd (omega only (sym pc_c1 ∙ it)))
 
-pub asked : FromRun word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl
+-- A step at the call's word is the first thread's step 3.
+passes_nothing : (t n : ℕ) → n < count_of t → word_at (state_of t n).pc ≡ to_create → (state_of t n).x 1 ≡ 0
+passes_nothing =
+    each (λ t n. word_at (state_of t n).pc ≡ to_create → (state_of t n).x 1 ≡ 0)
+      (λ it. absurd (omega only (sym (ap word_at pc_p0) ∙ it))) (λ it. absurd (omega only (sym (ap word_at pc_p1) ∙ it)))
+      (λ it. absurd (omega only (sym (ap word_at pc_p2) ∙ it))) (λ _. no_attributes_here)
+      (λ it. absurd (omega only (sym (ap word_at pc_p4) ∙ it)))
+      (λ it. absurd (omega only (sym (ap word_at pc_c0) ∙ it))) (λ it. absurd (omega only (sym (ap word_at pc_c1) ∙ it)))
+
+pub asked : FromRun word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl
 asked = record {
   never_first = λ t n ran says. let it = one_call t n 0 ran says in absurd (omega only (it.2));
+  no_attributes = λ t n ran there. passes_nothing t n ran there;
   barrier_at = λ _. 4;
-  is_form = λ _ _ _. the_form;
-  to_call = λ place is _ t n ran there.
+  is_form = λ _ _. the_form;
+  to_call = λ place is t n ran there.
       let at : place ≡ 16 = grind_qf only is in
       at_16 t n ran (there ∙ at);
-  to_link = λ _ _ _ t n ran there. at_8 t n ran there;
+  to_link = λ _ _ t n ran there. at_8 t n ran there;
   child_begins = λ t n k ran says _.
       let it = one_call t n k ran says in
       subst⁻¹ (λ k. word_at (start k).pc ≡ 0xD5033BBF) it.2 refl;
 }
 
 pub all_started : (t n : ℕ) → its_run.ran t n → ¬ (t ≡ 0)
-    → (u : ℕ) × (m : ℕ) × (its_run.ran u m) × (spawns_at word_at is_spawn (its_run.before u m) ≡ some t)
+    → (u : ℕ) × (m : ℕ) × (its_run.ran u m) × (spawns_at word_at (its_run.before u m) ≡ some t)
 all_started t n ran not_first = go (dec_lt 1 t)
   where
-    go : Dec (1 < t) → (u : ℕ) × (m : ℕ) × (m < count_of u) × (spawns_at word_at is_spawn (state_of u m) ≡ some t)
+    go : Dec (1 < t) → (u : ℕ) × (m : ℕ) × (m < count_of u) × (spawns_at word_at (state_of u m) ≡ some t)
     go (yes high) = absurd (none_there t high n ran)
       where
         none_there : (t : ℕ) → 1 < t → (n : ℕ) → n < count_of t → ⊥
@@ -894,29 +1227,29 @@ all_started t n ran not_first = go (dec_lt 1 t)
 -- ## The code with the gates
 
 abbrev pub the_code : Code
-the_code = its_code word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked
+the_code = its_code word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked
 
 abbrev wider : Parts
-wider = wide word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked
+wider = wide word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked
 
 abbrev the_bound : ℕ
-the_bound = bound word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked
+the_bound = bound word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked
 
 abbrev its_extra : (thread step : ℕ) → Bool
-its_extra = gets word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked
+its_extra = gets word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked
 
 abbrev its_reaches : ℕ
-its_reaches = reaches word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked
+its_reaches = reaches word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked
 
 abbrev its_within : (t n : ℕ) → its_extra t n ≡ true → n < its_reaches
-its_within = its_reach word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked
+its_within = its_reach word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked
 
 abbrev plain : Code
-plain = base word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked
+plain = base word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked
 
 -- ### Which steps get an empty piece: the first thread's call, and no other
 
-no_piece : (t n : ℕ) → spawns_at word_at is_spawn (state_of t n) ≡ none → its_extra t n ≡ false
+no_piece : (t n : ℕ) → spawns_at word_at (state_of t n) ≡ none → its_extra t n ≡ false
 no_piece t n says = ap (λ o. ltb n its_reaches && some_at o) says ∙ and_no (ltb n its_reaches)
   where
     and_no : (b : Bool) → b && false ≡ false
@@ -925,7 +1258,7 @@ no_piece t n says = ap (λ o. ltb n its_reaches && some_at o) says ∙ and_no (l
 
 the_piece : its_extra 0 3 ≡ true
 the_piece =
-    every_run_call_has_its_slot word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked 0 3
+    every_run_call_has_its_slot word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked 0 3
       (omega) ∙ ap some_at calls_here
 
 abbrev extras : (thread step : ℕ) → ℕ
@@ -937,7 +1270,7 @@ more_stays t n says =
     let nil : ◌≡◌ {A = ℕ} (cond (its_extra t n) 1 0) 0 = ap (λ b. cond b 1 0) says in
     omega only (next, nil)
 
-never_more : (t : ℕ) → ((n : ℕ) → spawns_at word_at is_spawn (state_of t n) ≡ none) → (n : ℕ) → extras t n ≡ 0
+never_more : (t : ℕ) → ((n : ℕ) → spawns_at word_at (state_of t n) ≡ none) → (n : ℕ) → extras t n ≡ 0
 never_more t never zero = more_first parts its_extra its_reaches its_within t
 never_more t never (suc n) = more_stays t n (no_piece t n (never n)) ∙ never_more t never n
 
@@ -973,12 +1306,13 @@ first_is = first_wide parts its_extra its_reaches its_within
 
 -- ### So the slots that a thread can come to
 
-parent_slots : (n : ℕ) → wider.first 0 n ≤ 2
+parent_slots : (n : ℕ) → wider.first 0 n ≤ 3
 parent_slots zero = omega only (first_is 0 0, parent_low 0 omega)
 parent_slots (suc zero) = omega only (first_is 0 1, parent_low 1 omega)
 parent_slots (suc (suc zero)) = omega only (first_is 0 2, parent_low 2 omega)
 parent_slots (suc (suc (suc zero))) = omega only (first_is 0 3, parent_low 3 omega)
-parent_slots (suc (suc (suc (suc n)))) = omega only (first_is 0 (suc (suc (suc (suc n)))), parent_high n)
+parent_slots (suc (suc (suc (suc zero)))) = omega only (first_is 0 4, parent_high 0)
+parent_slots (suc (suc (suc (suc (suc n))))) = omega only (first_is 0 (suc (suc (suc (suc (suc n))))), parent_high (suc n))
 
 child_slots : (n : ℕ) → wider.first 1 n ≤ 1
 child_slots n =
@@ -1005,6 +1339,9 @@ number_00 = wider.is_in 0 0 0 (omega only (first_is 0 0, parent_low 0 omega)) (o
 number_01 : wider.number 0 1 ≡ 3
 number_01 = wider.is_in 0 3 1 (omega only (first_is 0 3, parent_low 3 omega)) (omega only (first_is 0 4, parent_high 0))
 
+number_02 : wider.number 0 2 ≡ 4
+number_02 = wider.is_in 0 4 2 (omega only (first_is 0 4, parent_high 0)) (omega only (first_is 0 5, parent_high 1))
+
 number_10 : wider.number 1 0 ≡ 1
 number_10 =
     wider.is_in 1 1 0 (omega only (first_is 1 1, never_more 1 child_calls 1))
@@ -1017,27 +1354,35 @@ can_below t j h it =
 
 -- ### Where the threads are, whatever they have been given
 
--- The call has nothing loaded before it, so the first thread is at it whatever it has been given.
+-- Neither step of the call has anything loaded before it, so the first thread is at each whatever it has been given.
+reads_nothing : (h : History) (slot a : ℕ) → slot < 1
+    → (code (arm64 word_at) start parts).reads 0 slot (view parts its_extra its_reaches its_within 0 h) a ≡ true → ⊥
+reads_nothing h slot a low reads =
+    let zero_slot : slot ≡ 0 = omega only (low) in
+    let at_0 = subst
+          (λ slot. (code (arm64 word_at) start parts).reads 0 slot (view parts its_extra its_reaches its_within 0 h) a ≡ true)
+          zero_slot reads in
+    let here_is : state (arm64 word_at) start parts 0 0 (view parts its_extra its_reaches its_within 0 h) ≡ start 0 =
+      state_first (arm64 word_at) start parts 0 (view parts its_extra its_reaches its_within 0 h) in
+    nothing (sym (ap (λ (s : Registers). does_load ((arm64 word_at).does s)
+          && touches 128 ((arm64 word_at).does s) 0 4 a) here_is
+        ∙ ap (λ b. b && touches 128 ((arm64 word_at).does (start 0)) 0 4 a) no_load_first) ∙ at_0)
+
 at_call : (h : History) → state (arm64 word_at) start wider 0 3 h ≡ state_of 0 3
 at_call h =
     state_wide parts its_extra its_reaches its_within (arm64 word_at) start 0 3 h
     ∙ same_state_loaded (arm64 word_at) start parts 0 3 (view parts its_extra its_reaches its_within 0 h)
         (gave (arm64 word_at) start parts graph the_run 0)
-        (λ slot a low reads. absurd (reads_nothing slot a low reads))
+        (λ slot a low reads. absurd (reads_nothing h slot a low reads))
     ∙ state_is (arm64 word_at) start parts graph the_run is_run 0 3 (λ m less. omega only (less))
-  where
-    reads_nothing : (slot a : ℕ) → slot < 1
-        → (code (arm64 word_at) start parts).reads 0 slot (view parts its_extra its_reaches its_within 0 h) a ≡ true → ⊥
-    reads_nothing slot a low reads =
-        let zero_slot : slot ≡ 0 = omega only (low) in
-        let at_0 = subst
-              (λ slot. (code (arm64 word_at) start parts).reads 0 slot (view parts its_extra its_reaches its_within 0 h) a ≡ true)
-              zero_slot reads in
-        let here_is : state (arm64 word_at) start parts 0 0 (view parts its_extra its_reaches its_within 0 h) ≡ start 0 =
-          state_first (arm64 word_at) start parts 0 (view parts its_extra its_reaches its_within 0 h) in
-        nothing (sym (ap (λ (s : Registers). does_load ((arm64 word_at).does s)
-              && touches 128 ((arm64 word_at).does s) 0 4 a) here_is
-            ∙ ap (λ b. b && touches 128 ((arm64 word_at).does (start 0)) 0 4 a) no_load_first) ∙ at_0)
+
+at_tell : (h : History) → state (arm64 word_at) start wider 0 4 h ≡ state_of 0 4
+at_tell h =
+    state_wide parts its_extra its_reaches its_within (arm64 word_at) start 0 4 h
+    ∙ same_state_loaded (arm64 word_at) start parts 0 4 (view parts its_extra its_reaches its_within 0 h)
+        (gave (arm64 word_at) start parts graph the_run 0)
+        (λ slot a low reads. absurd (reads_nothing h slot a low reads))
+    ∙ state_is (arm64 word_at) start parts graph the_run is_run 0 4 (λ m less. omega only (less))
 
 at_load : (h : History) → state (arm64 word_at) start wider 1 1 h ≡ state_of 1 1
 at_load h =
@@ -1049,17 +1394,17 @@ at_load h =
 -- ## What each turn of the code with the gates is
 
 abbrev its_gates : (thread : ℕ) → Option ℕ
-its_gates = gates word_at is_spawn start wider the_bound
+its_gates = gates word_at start wider the_bound
 
 abbrev gate : (thread : ℕ) → ℕ
-gate t = gate_of word_at is_spawn start wider the_bound (capped word_at is_spawn start wider the_bound t)
+gate t = gate_of word_at start wider the_bound (capped word_at start wider the_bound t)
 
 abbrev its_opens : (thread slot : ℕ) → History → Option ℕ
-its_opens = opens word_at is_spawn start wider the_bound
+its_opens = opens word_at start wider the_bound
 
 -- The code past the gates.
 abbrev past : Code
-past = opening its_opens plain (same_opens word_at is_spawn start wider the_bound)
+past = opening its_opens plain (same_opens word_at start wider the_bound)
 
 -- A thread that has its gate open at a turn is that many turns ahead of its code.
 mod _ (t j : ℕ) (h : History) (k : ℕ) (is : lag its_gates t j h ≡ runs k) where
@@ -1104,7 +1449,7 @@ first_lag j h = is_as_before its_gates plain 0 j h refl
 
 has_its_gate : (u : ℕ) → its_gates (suc u) ≡ some (gate (suc u))
 has_its_gate u =
-    has_gate word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked u
+    has_gate word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked u
 
 first_history : (h : History) → behind 0 h ≡ h
 unfolding behind
@@ -1156,11 +1501,18 @@ mod _ where
   unfolding decode decode_more Richer.decode_richer
 
   fenced_at : (pc : ℕ) → is_fenced_at word_at pc ≡ true
-  fenced_at pc =
-      at_or_past word_at pc 0 refl λ n0. at_or_past word_at pc 4 refl λ n1. at_or_past word_at pc 8 refl λ n2.
-      at_or_past word_at pc 12 refl λ n3. at_or_past word_at pc 16 refl λ n4. at_or_past word_at pc 20 refl λ n5.
-      at_or_past word_at pc 24 refl λ n6. at_or_past word_at pc 28 refl λ n7.
-      isn't_exchange word_at pc 0 (grind_qf only (n0, n1, n2, n3, n4, n5, n6, n7)) refl
+  fenced_at pc = go (eqb pc (16 + 2 ^ 64)) refl
+    where
+      go : (b : Bool) → eqb pc (16 + 2 ^ 64) ≡ b → is_fenced_at word_at pc ≡ true
+      go true is =
+          let there : pc ≡ 16 + 2 ^ 64 = grind_qf only is in
+          subst⁻¹ (λ pc. is_fenced_at word_at pc ≡ true) there refl
+      go false is =
+          let elsewhere : ¬ (pc ≡ 16 + 2 ^ 64) = λ at. false≢true (sym is ∙ ap (λ p. eqb p (16 + 2 ^ 64)) at) in
+          at_or_past word_at pc 0 refl λ n0. at_or_past word_at pc 4 refl λ n1. at_or_past word_at pc 8 refl λ n2.
+          at_or_past word_at pc 12 refl λ n3. at_or_past word_at pc 16 refl λ n4. at_or_past word_at pc 20 refl λ n5.
+          at_or_past word_at pc 24 refl λ n6. at_or_past word_at pc 28 refl λ n7.
+          isn't_exchange word_at pc 0 (grind_qf only (n0, n1, n2, n3, n4, n5, n6, n7, elsewhere)) refl
 
 fenced_turn : (t j : ℕ) (h : History) → past.is_fenced t j h ≡ true
 fenced_turn t j h = past_fenced t j h (fenced_at (state (arm64 word_at) start wider t (wider.number t j) h).pc)
@@ -1182,8 +1534,8 @@ store_opens_nothing h =
     let number : wider.number 0 0 ≡ 0 = number_00 in
     let at_start : state (arm64 word_at) start wider 0 (wider.number 0 0) h ≡ start 0 =
       ap (λ n. state (arm64 word_at) start wider 0 n h) number ∙ state_first (arm64 word_at) start wider 0 h in
-    let none_granted : granting word_at is_spawn start wider the_bound (state (arm64 word_at) start wider 0 (wider.number 0 0) h) ≡ none =
-      ap (granting word_at is_spawn start wider the_bound) at_start in
+    let none_granted : granting word_at start wider the_bound (state (arm64 word_at) start wider 0 (wider.number 0 0) h) ≡ none =
+      ap (granting word_at start wider the_bound) at_start in
     go (eqb 0 (wider.first 0 (wider.number 0 0))) none_granted
   where
     go : (first : Bool) → {o : Option ℕ} → o ≡ none → cond first o none ≡ none
@@ -1193,8 +1545,8 @@ store_opens_nothing h =
 -- Its second turn is the call, which opens the new thread's gate.
 under_bound : 1 < the_bound
 under_bound =
-    let it = its_call word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked 0 3 the_piece (omega) in
-    let under = child_low word_at is_spawn start parts its_graph its_run its_is_run ram its_events its_formed 14 refl asked 0 3 the_piece
+    let it = its_call word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked 0 3 the_piece (omega) in
+    let under = child_low word_at start parts its_graph its_run its_is_run ram its_events its_formed 30 refl asked 0 3 the_piece
           (omega) in
     let one : it.0 ≡ 1 = sym (some-injective _ _ (sym calls_here ∙ it.1)) in
     omega only (under, one)
@@ -1203,15 +1555,15 @@ gate_1 : gate 1 ≡ 133
 gate_1 =
     let low : ltb 1 the_bound ≡ true =
       let it = under_bound in grind_qf only it in
-    let number : capped word_at is_spawn start wider the_bound 1 ≡ 1 = ap (λ b. cond b 1 the_bound) low in
-    ap (gate_of word_at is_spawn start wider the_bound) number
+    let number : capped word_at start wider the_bound 1 ≡ 1 = ap (λ b. cond b 1 the_bound) low in
+    ap (gate_of word_at start wider the_bound) number
     ∙ ap (λ limit. limit + 5) (limit_is parts its_extra its_reaches its_within)
 
 gate_high : (u : ℕ) → 137 ≤ gate (suc (suc u))
 gate_high u =
-    let number : 2 ≤ capped word_at is_spawn start wider the_bound (suc (suc u)) = go (ltb (suc (suc u)) the_bound) refl in
-    let is : gate (suc (suc u)) ≡ 128 + (4 * capped word_at is_spawn start wider the_bound (suc (suc u)) + 1) =
-      ap (λ limit. limit + (4 * capped word_at is_spawn start wider the_bound (suc (suc u)) + 1))
+    let number : 2 ≤ capped word_at start wider the_bound (suc (suc u)) = go (ltb (suc (suc u)) the_bound) refl in
+    let is : gate (suc (suc u)) ≡ 128 + (4 * capped word_at start wider the_bound (suc (suc u)) + 1) =
+      ap (λ limit. limit + (4 * capped word_at start wider the_bound (suc (suc u)) + 1))
         (limit_is parts its_extra its_reaches its_within) in
     omega only (number, is)
   where
@@ -1229,31 +1581,63 @@ call_opens h =
       grind_qf only is in
     let at : state (arm64 word_at) start wider 0 (wider.number 0 1) h ≡ state_of 0 3 =
       ap (λ n. state (arm64 word_at) start wider 0 n h) number_01 ∙ at_call h in
-    let number : capped word_at is_spawn start wider the_bound 1 ≡ 1 =
+    let number : capped word_at start wider the_bound 1 ≡ 1 =
       let low : ltb 1 the_bound ≡ true =
         let it = under_bound in grind_qf only it in
       ap (λ b. cond b 1 the_bound) low in
-    ap (λ b. cond b (granting word_at is_spawn start wider the_bound (state (arm64 word_at) start wider 0 (wider.number 0 1) h)) none)
+    ap (λ b. cond b (granting word_at start wider the_bound (state (arm64 word_at) start wider 0 (wider.number 0 1) h)) none)
       first_turn
-    ∙ ap (granting word_at is_spawn start wider the_bound) at
-    ∙ grants word_at is_spawn start wider the_bound (state_of 0 3) 1 calls_here under_bound
-    ∙ ap (λ n. some (gate_of word_at is_spawn start wider the_bound n)) (sym number)
+    ∙ ap (granting word_at start wider the_bound) at
+    ∙ grants word_at start wider the_bound (state_of 0 3) 1 calls_here under_bound
+    ∙ ap (λ n. some (gate_of word_at start wider the_bound n)) (sym number)
 
 -- The new thread's one turn past its gate loads the word.
 load_opens_nothing : (h : History) → its_opens 1 0 h ≡ none
 load_opens_nothing h =
     let at : state (arm64 word_at) start wider 1 (wider.number 1 0) h ≡ state_of 1 1 =
       ap (λ n. state (arm64 word_at) start wider 1 n h) number_10 ∙ at_load h in
-    let none_granted : granting word_at is_spawn start wider the_bound (state (arm64 word_at) start wider 1 (wider.number 1 0) h) ≡ none =
-      ap (granting word_at is_spawn start wider the_bound) at
-      ∙ grants_nothing word_at is_spawn start wider the_bound (state_of 1 1) (child_calls 1) in
+    let none_granted : granting word_at start wider the_bound (state (arm64 word_at) start wider 1 (wider.number 1 0) h) ≡ none =
+      ap (granting word_at start wider the_bound) at
+      ∙ grants_nothing word_at start wider the_bound (state_of 1 1) (child_calls 1) in
     go (eqb 0 (wider.first 1 (wider.number 1 0))) none_granted
   where
     go : (first : Bool) → {o : Option ℕ} → o ≡ none → cond first o none ≡ none
     go true is = is
     go false _ = refl
 
--- What those two plain accesses touch.
+-- Its third turn writes the ID, and opens nothing.
+tell_opens_nothing : (h : History) → its_opens 0 2 h ≡ none
+tell_opens_nothing h =
+    let at : state (arm64 word_at) start wider 0 (wider.number 0 2) h ≡ state_of 0 4 =
+      ap (λ n. state (arm64 word_at) start wider 0 n h) number_02 ∙ at_tell h in
+    let none_granted : granting word_at start wider the_bound (state (arm64 word_at) start wider 0 (wider.number 0 2) h) ≡ none =
+      ap (granting word_at start wider the_bound) at
+      ∙ grants_nothing word_at start wider the_bound (state_of 0 4) (parent_calls 4 (λ is. omega only is)) in
+    go (eqb 2 (wider.first 0 (wider.number 0 2))) none_granted
+  where
+    go : (first : Bool) → {o : Option ℕ} → o ≡ none → cond first o none ≡ none
+    go true is = is
+    go false _ = refl
+
+tell_in_id : (h : History) (a : ℕ) → plain.covers 0 2 h a ≡ true → (80 ≤ a) × (a < 88)
+tell_in_id h a it =
+    let at : state (arm64 word_at) start wider 0 (wider.number 0 2) h ≡ state_of 0 4 =
+      ap (λ n. state (arm64 word_at) start wider 0 n h) number_02 ∙ at_tell h in
+    let one : extras 0 5 ≡ 1 = parent_high 1 in
+    let shifted : 1 + extras 0 5 ≡ 2 = ap (λ m. 1 + m) one in
+    let offset : wider.offset 0 2 ≡ 0 =
+      ap (wider.offset 0) (sym shifted) ∙ offset_at_slot parts its_extra its_reaches its_within 0 4 1 (omega) (omega) in
+    let size : wider.size 0 2 ≡ 8 =
+      ap (wider.size 0) (sym shifted) ∙ size_at_slot parts its_extra its_reaches its_within 0 4 1 (omega) (omega) in
+    let limit : wider.limit ≡ 128 = limit_is parts its_extra its_reaches its_within in
+    let moved : touches 128 (here 0 4) 0 8 a ≡ true =
+      sym (ap (λ (s : Registers). touches wider.limit ((arm64 word_at).does s) (wider.offset 0 2) (wider.size 0 2) a) at
+        ∙ ap (λ l. touches l (here 0 4) (wider.offset 0 2) (wider.size 0 2) a) limit
+        ∙ ap (λ o. touches 128 (here 0 4) o (wider.size 0 2) a) offset
+        ∙ ap (λ z. touches 128 (here 0 4) 0 z a) size) ∙ it in
+    in_id a (sym (ap (λ d. touches 128 d 0 8 a) p4) ∙ moved)
+
+-- What the other two plain accesses touch.
 store_in_word : (h : History) (a : ℕ) → plain.covers 0 0 h a ≡ true → (64 ≤ a) × (a < 68)
 store_in_word h a it =
     let number : wider.number 0 0 ≡ 0 = number_00 in
@@ -1331,35 +1715,44 @@ mod _ (j : ℕ) (h : History) where
       run_can 0 j h 0 (first_lag j h) ∙ ap (λ h'. past.can 0 (j - 0) h') (first_history h)
       ∙ ap (λ i. past.can 0 i h) first_slot ∙ past_can 0 j h
 
--- What the first thread writes, at a slot that it can come to: the word at its first turn, and the new thread's gate at its second.
-first_writes : (j : ℕ) (h : History) → the_code.can 0 j h ≡ true → (a n : ℕ) → the_code.writes 0 j h a ≡ some n
-    → ((j ≡ 0) × (64 ≤ a) × (a < 68)) ⊎ ((j ≡ 1) × (a ≡ gate 1))
+-- What the first thread writes, at a slot that it can come to: the word at its first turn, the new thread's gate at its second and the
+-- ID at its third.
+abbrev Mine : (j a : ℕ) → Type 0
+Mine j a = ((j ≡ 0) × (64 ≤ a) × (a < 68)) ⊎ (((j ≡ 1) × (a ≡ gate 1)) ⊎ ((j ≡ 2) × (80 ≤ a) × (a < 88)))
+
+first_writes : (j : ℕ) (h : History) → the_code.can 0 j h ≡ true → (a n : ℕ) → the_code.writes 0 j h a ≡ some n → Mine j a
 first_writes j h can a n wrote =
     let past_it : past.writes 0 j h a ≡ some n = sym (first_writes_is j h a) ∙ wrote in
     let can_it : plain.can 0 j h ≡ true = sym (first_can_is j h) ∙ can in
     let under : j < wider.first 0 (suc (wider.number 0 j)) = can_below 0 j h can_it in
-    let low : j < 2 = omega only (under, parent_slots (suc (wider.number 0 j))) in
-    go (ℕ_discrete j 0) (ℕ_discrete j 1) past_it low
+    let low : j < 3 = omega only (under, parent_slots (suc (wider.number 0 j))) in
+    go (ℕ_discrete j 0) (ℕ_discrete j 1) (ℕ_discrete j 2) past_it low
   where
-    go : Dec (j ≡ 0) → Dec (j ≡ 1) → past.writes 0 j h a ≡ some n → j < 2
-        → ((j ≡ 0) × (64 ≤ a) × (a < 68)) ⊎ ((j ≡ 1) × (a ≡ gate 1))
-    go (yes first) _ wrote _ =
+    go : Dec (j ≡ 0) → Dec (j ≡ 1) → Dec (j ≡ 2) → past.writes 0 j h a ≡ some n → j < 3 → Mine j a
+    go (yes first) _ _ wrote _ =
         let none_opened : its_opens 0 j h ≡ none = ap (λ j. its_opens 0 j h) first ∙ store_opens_nothing h in
         let stores : plain.writes 0 j h a ≡ some n = sym ((not_opening 0 j h none_opened).2 a) ∙ wrote in
         let covered : plain.covers 0 0 h a ≡ true =
           subst (λ j. plain.covers 0 j h a ≡ true) first (plain.writes_covered 0 j a n h stores) in
         let in_it = store_in_word h a covered in
         inl (first, in_it.0, in_it.1)
-    go (no _) (yes second) wrote _ =
+    go (no _) (yes second) _ wrote _ =
         let opened_one : its_opens 0 j h ≡ some (gate 1) = ap (λ j. its_opens 0 j h) second ∙ call_opens h in
         let stored : cond (is_gate (gate 1) a) (some 1) none ≡ some n =
           sym ((is_opening 0 j (gate 1) h opened_one).1 a) ∙ wrote in
-        inr (second, hit (is_gate (gate 1) a) refl stored)
+        inr (inl (second, hit (is_gate (gate 1) a) refl stored))
       where
         hit : (b : Bool) → is_gate (gate 1) a ≡ b → cond b (some 1) none ≡ some n → a ≡ gate 1
         hit true is _ = sym (is_gate_means (gate 1) a is)
         hit false _ wrong = absurd (none_isn't n wrong)
-    go (no one) (no two) _ low = absurd (omega only (low, one, two))
+    go (no _) (no _) (yes third) wrote _ =
+        let none_opened : its_opens 0 j h ≡ none = ap (λ j. its_opens 0 j h) third ∙ tell_opens_nothing h in
+        let stores : plain.writes 0 j h a ≡ some n = sym ((not_opening 0 j h none_opened).2 a) ∙ wrote in
+        let covered : plain.covers 0 2 h a ≡ true =
+          subst (λ j. plain.covers 0 j h a ≡ true) third (plain.writes_covered 0 j a n h stores) in
+        let in_it = tell_in_id h a covered in
+        inr (inr (third, in_it.0, in_it.1))
+    go (no one) (no two) (no three) _ low = absurd (omega only (low, one, two, three))
 
 -- A thread past its gate has one slot to come to, the load.
 past_gate_slot : (u j k : ℕ) (h : History) → lag its_gates (suc u) j h ≡ runs k → the_code.can (suc u) j h ≡ true
@@ -1393,6 +1786,10 @@ others_write_nothing u j h can a n wrote = go (lag its_gates (suc u) j h) refl
         let none_opened : its_opens 1 0 (behind k h) ≡ none = load_opens_nothing (behind k h) in
         none_isn't n (sym ((not_opening 1 0 (behind k h) none_opened).2 a ∙ load_writes_nothing (behind k h) a) ∙ at_load_it)
 
+the_load : (u i : ℕ) (h : History) (b : ℕ) → u ≡ 0 → i ≡ 0 → past.covers (suc u) i h b ≡ true → past.covers 1 0 h b ≡ true
+the_load u i h b one two it =
+    subst (λ i. past.covers 1 i h b ≡ true) two (subst (λ u. past.covers (suc u) i h b ≡ true) one it)
+
 -- A gate is shut at first.
 shut : (t g : ℕ) → its_gates t ≡ some g → ram g ≡ 0
 shut _ _ _ = refl
@@ -1419,14 +1816,18 @@ past_gate_is_late turns allowed u k found =
         let can = could the_code ram turns allowed 0 i done in
         elim (first_writes i ((the_run_of turns).gave 0) can (gate (suc u)) stored wrote) [
           | inl word ↦ absurd (omega only (word.2, high))
-          | inr opening_it ↦ omega only (opening_it.0, done)
+          | inr rest ↦ elim rest [
+            | inl opening_it ↦ omega only (opening_it.0, done)
+            | inr told_it ↦ omega only (told_it.0, done)
+          ]
         ]
     go (suc v) i done stored wrote =
         let can = could the_code ram turns allowed (suc v) i done in
         absurd (others_write_nothing v i ((the_run_of turns).gave (suc v)) can (gate (suc u)) stored wrote)
 
 pub no_races : NoRaces the_code ram
-no_races turns allowed race = go race.one race.other race.differ race.writes race.touches race.loose race.one_can
+no_races turns allowed race =
+    go race.one race.other race.differ race.writes race.touches race.loose race.one_can race.other_can
   where
     s : State
     s = the_run_of turns
@@ -1454,28 +1855,44 @@ no_races turns allowed race = go race.one race.other race.differ race.writes rac
 
     go : (one other : ℕ) → ¬ (one ≡ other) → next_writes the_code ram one s a ≡ some race.value
         → NextTouches the_code ram other s a → Loose the_code ram s one (s.slot one) other (s.slot other)
-        → the_code.can one (s.slot one) (s.gave one) ≡ true → ⊥
-    go (suc u) _ _ writes _ _ can =
+        → the_code.can one (s.slot one) (s.gave one) ≡ true → the_code.can other (s.slot other) (s.gave other) ≡ true → ⊥
+    go (suc u) _ _ writes _ _ can _ =
         others_write_nothing u (s.slot (suc u)) (next (suc u)) (can_next (suc u) can) a race.value writes
-    go zero zero differ _ _ _ _ = differ refl
-    go zero (suc u) _ writes touches loose can =
+    go zero zero differ _ _ _ _ _ = differ refl
+    go zero (suc u) _ writes touches loose can her_can =
         by_lag (lag its_gates (suc u) (s.slot (suc u)) (s.gave (suc u))) refl
       where
-        mine : ((s.slot 0 ≡ 0) × (64 ≤ a) × (a < 68)) ⊎ ((s.slot 0 ≡ 1) × (a ≡ gate 1))
+        mine : Mine (s.slot 0) a
         mine = first_writes (s.slot 0) (next 0) (can_next 0 can) a race.value writes
 
         hers : the_code.covers (suc u) (s.slot (suc u)) (s.gave (suc u)) a ≡ true
         hers = touched (suc u) touches
 
         by_lag : (l : Lag) → lag its_gates (suc u) (s.slot (suc u)) (s.gave (suc u)) ≡ l → ⊥
-        -- She is past her gate, so the first thread has had its two turns, and has no next one.
+        -- She is past her gate, so the first thread has had its first two turns. Its next one writes the ID, and she loads the word.
         by_lag (runs k) is =
             let found = lag_opened its_gates (suc u) (s.slot (suc u)) (s.gave (suc u)) (gate (suc u)) k (has_its_gate u) is in
             let late = past_gate_is_late turns allowed u found.0 found.1 in
             elim mine [
               | inl word ↦ omega only (word.0, late)
-              | inr opening_it ↦ omega only (opening_it.0, late)
+              | inr rest ↦ elim rest [
+                | inl opening_it ↦ omega only (opening_it.0, late)
+                | inr told_it ↦ absurd (not_the_word told_it.1)
+              ]
             ]
+          where
+            not_the_word : 80 ≤ a → ⊥
+            not_the_word far =
+                let here = past_gate_slot u (s.slot (suc u)) k (s.gave (suc u)) is her_can in
+                let past_it : past.covers (suc u) (s.slot (suc u) - k) (behind k (s.gave (suc u))) a ≡ true =
+                  sym (run_covers (suc u) (s.slot (suc u)) (s.gave (suc u)) k is a) ∙ hers in
+                let at_load_it : past.covers 1 0 (behind k (s.gave (suc u))) a ≡ true =
+                  the_load u (s.slot (suc u) - k) (behind k (s.gave (suc u))) a here.0 here.1 past_it in
+                let none_opened : its_opens 1 0 (behind k (s.gave (suc u))) ≡ none =
+                  load_opens_nothing (behind k (s.gave (suc u))) in
+                let in_it = load_in_word (behind k (s.gave (suc u))) a
+                      (sym ((not_opening 1 0 (behind k (s.gave (suc u))) none_opened).1 a) ∙ at_load_it) in
+                omega only (in_it.1, far)
         -- She is at her gate.
         by_lag (at_gate g) is =
             let her_gate : its_gates (suc u) ≡ some g =
@@ -1484,12 +1901,19 @@ no_races turns allowed race = go race.one race.other race.differ race.writes rac
             let at_it : g ≡ a = is_gate_means g a (sym (wait_covers (suc u) (s.slot (suc u)) (s.gave (suc u)) g is a) ∙ hers) in
             elim mine [
               | inl word ↦ absurd (too_high u (omega only (same_gate, at_it, word.2)))
-              | inr opening_it ↦ both_atomic g is (omega only (same_gate, at_it, opening_it.1)) opening_it.0
+              | inr rest ↦ elim rest [
+                | inl opening_it ↦ both_atomic g is (omega only (same_gate, at_it, opening_it.1)) opening_it.0
+                | inr told_it ↦ absurd (not_the_id u (omega only (same_gate, at_it, told_it.2)))
+              ]
             ]
           where
             too_high : (u : ℕ) → gate (suc u) < 68 → ⊥
             too_high zero low = omega only (low, gate_1)
             too_high (suc u) low = omega only (low, gate_high u)
+
+            not_the_id : (u : ℕ) → gate (suc u) < 88 → ⊥
+            not_the_id zero low = omega only (low, gate_1)
+            not_the_id (suc u) low = omega only (low, gate_high u)
 
             -- The store that opens her gate and her load of it are both atomic, and of that byte alone.
             both_atomic : (g : ℕ) → lag its_gates (suc u) (s.slot (suc u)) (s.gave (suc u)) ≡ at_gate g → gate (suc u) ≡ gate 1
@@ -1521,10 +1945,10 @@ no_races turns allowed race = go race.one race.other race.differ race.writes rac
 
 -- ## The theorem applied
 
-pub in_turns : InTurnsToo word_at is_spawn start parts graph the_run is_run ram has_events is_known is_dependency its_formed
-    its_allowed 14 refl asked all_started no_races barriers
+pub in_turns : InTurnsToo word_at start parts graph the_run is_run ram has_events is_known is_dependency its_formed
+    its_allowed 30 refl asked all_started no_races barriers
 in_turns =
-    threads_in_turns word_at is_spawn start parts graph the_run is_run ram has_events is_known is_dependency its_formed its_allowed 14
+    threads_in_turns word_at start parts graph the_run is_run ram has_events is_known is_dependency its_formed its_allowed 30
       refl asked all_started no_races barriers
 
 -- **In a run of the code with the gates in turns, the new thread reads the word that the first thread wrote, with its plain load.**
@@ -1539,8 +1963,8 @@ child_reads a low high =
     let slot : parts.number 1 0 ≡ 1 = refl in
     let done = in_turns.is_done 1 0 (omega) (omega) in
     let got = in_turns.gets 1 0 a (omega) (omega) (reads_it _ (at _)) in
-    let where_it_is : done_at word_at is_spawn start parts graph the_run is_run ram has_events is_known is_dependency its_formed
-          its_allowed 14 refl asked all_started 1 0 ≡ 1 =
+    let where_it_is : done_at word_at start parts graph the_run is_run ram has_events is_known is_dependency its_formed
+          its_allowed 30 refl asked all_started 1 0 ≡ 1 =
       ap (λ m. suc (0 + m)) (never_more 1 child_calls 2) in
     let value : graph.value (graph.source (load_of a)) ≡ a - 63 =
       four (λ a. graph.value (graph.source (load_of a)) ≡ a - 63) refl refl refl refl a low high in

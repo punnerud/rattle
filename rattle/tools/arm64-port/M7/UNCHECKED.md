@@ -69,6 +69,25 @@ Left out too:
 macOS guards some descriptors that its own libraries open. `close` on one, or `dup2` onto one, stops the program. The rows of both
 say only what a call that comes back gives.
 
+## What has been accepted by hand on ARM64
+
+No script checks these, so they stay in the tables above. On 25 December 2026 their theorems were accepted on the ARM64 tree
+(`over/`), with the proof store (not from nothing), after `beside` was taken out of the dependencies for the trial: its source
+names what an x86-64 executable is.
+
+- `driver`, `prover`, `link_versions`: whole.
+- `rewrite`, `apply`, `folded`, `pruning`, `plain_atomics`, `mir_optimizer`: whole.
+- In part, with these modules left out: `inlined` (`Lemmas.Hosts`, `Lemmas.Theorem`), `recurred` (`Lemmas.Theorem`),
+  `one_thread` (`Lemmas.Chain`), `pruned` (`Hollowing`, `Vacating`, `Lemmas.Crates`, `Lemmas.Hollowed`, `Lemmas.Theorem`,
+  `Lemmas.Vacated`), `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`: `Copies`, `Holding`,
+  `Reaching`, `Specializing`, `Theorem`), `rewrite_theory` (`Lemmas.Declaring`, `Lemmas.Joining`). What is left out is what
+  composes a pass with the theorem about an x86-64 executable, so no chain from a pass to an ARM64 program follows from this.
+
+## What the generators' note says
+
+`verdict -O3` for macOS prints how many functions came from O3, from Quick and from the baseline. The function that prints
+is `#[unconfined]`: it takes the three numbers and returns nothing, so neither the objects nor the verdict depend on it.
+
 ## What a macOS verdict says that isn't macOS
 
 A verdict for `aarch64-macos` reads `IsVerified x86_64 limits macos_calls linux_loader code main guarantee`. Only the table of
@@ -80,4 +99,4 @@ calls is macOS's in it.
 | Past a mapping | nothing promises a fault: an access past a mapping's end, or in an unmapped part, is a fault of the MIR, which a verified program is proved never to make, and the theorem says nothing of what the machine does there. A part that a program unmaps is so no guard page on a Mac, and the statement never said that it was |
 | Target | the fix is an `aarch64_macos` target through the backend's proofs, which rewrite the target to `x86_64` in many places (237 by roscopeco's count). Not done |
 | Loader | nothing `linux_loader` says is false of macOS's data, but the claim it makes about the start is proved for Linux's start. On a Mac a reader has to trust the start, which this verdict doesn't cover: a `macos_loader` of its own isn't written |
-| Executable | the theorem is about MIR. The executable comes from the baseline generator and the runtime |
+| Executable | the theorem is about MIR. The executable comes from the runtime and, per function, from the baseline generator or, with `-O3`, from O3, Quick or the baseline |

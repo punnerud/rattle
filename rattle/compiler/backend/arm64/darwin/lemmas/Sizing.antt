@@ -1,0 +1,865 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start's fourth part, `picks_sizes`: it moves SP down for room, asks for the stack's limit and the machine's
+-- memory, and picks the sizes of the stacks.
+
+use Arm64.Execute
+use Arm64.RicherRuns
+from Arm64.Decode use Instr, add_stack, branch_if, branch_nonzero, decode, decode_more, madd, movk, movz, richer, subs, sum
+from Arm64.Execute use execute, holds, invert, total, with_flags
+from Arm64.Richer use decode_richer, sum_constant_at
+from Arm64.State use Registers, reg
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Asking use up_to
+use Rattle.arm64_darwin.specs.Lemmas.Asking
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use
+    Knows, is_free, keeping, sets, still, step, word_of
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use either_way, is_zero_or
+from Rattle.arm64_darwin.specs.Lemmas.Kickoff use running
+from Rattle.arm64_darwin.specs.Lemmas.Launching use a_page_at_least, keeps_a_page, moved, page_words
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear, near_calls
+from Rattle.arm64_darwin.specs.Lemmas.Raising use near_moves, raises, sized_keeps, yields_keeps
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.System use is_kept
+from Rattle.arm64_processor.specs.Lemmas.Steps use first_step_there
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, on, word_at
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.Early use
+    Early, Keeps, Served, Within, asks, cpu_in, view
+from Rattle.arm64_darwin.specs.Turning use starting_chip
+from Rattle.arm64_theory.specs.Chip use arm64_chip, cpu_of, machine_of
+from Rattle.assembler.specs.Follows use AllPass, Allows, Runs, arrives
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use is_some
+from RattleThreads.Kernel use Service, memory_size, reads_size, yields
+from RattleThreads.Machine use Host, Process
+from native.Bool use eqb, leb, ltb
+from native.Bits use zero-bit_or
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## What is picked
+
+-- The stack's soft limit, or 2^63 where `getrlimit` answered something else than 0.
+abbrev pub limit_of : (status limit : ℕ) → ℕ
+limit_of status limit = cond (eqb status 0) limit (2 ^ 63)
+
+-- The machine's memory in bytes from `sysconf`'s count of pages, or 2^40 where the count says nothing.
+abbrev pub memory_of : ℕ → ℕ
+memory_of pages = cond (ltb 0 pages && ltb pages (2 ^ 26)) (pages * 16384) (2 ^ 40)
+
+abbrev pub lower : (a b : ℕ) → ℕ
+lower a b = cond (ltb b a) b a
+
+abbrev pub main_size : (status limit pages : ℕ) → ℕ
+main_size status limit pages = lower (lower (limit_of status limit) (memory_of pages)) (2 ^ 40)
+
+abbrev pub thread_size : (d status limit pages : ℕ) → ℕ
+thread_size d status limit pages =
+    lower (cond (leb (limit_of status limit) (memory_of pages)) (limit_of status limit) d) (2 ^ 40)
+
+abbrev pub limit_words : List ℕ
+limit_words = [ 0x2A0003E8, 0xF94003F8, 0xB4000048, 0xD2F00018, 0xD2801900 ]
+
+abbrev pub count_words : List ℕ
+count_words = [ 0xD2A08009, 0xEB09001F, 0x54000082, 0xD2880009, 0x9B097C1A, 0xB500005A, 0xD2C0201A ]
+
+abbrev pub choose_words : List ℕ
+choose_words = [ 0xEB1A031F, 0x540000E9, 0xAA1A03F8 ]
+
+abbrev pub cap_words : List ℕ
+cap_words = [
+  0x14000002, 0xAA1803F9, 0xD2C02009, 0xEB09031F, 0x54000049, 0xAA0903F8, 0xEB09033F, 0x54000049,
+  0xAA0903F9 ]
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base sp : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4096 < 2 ^ 47) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Goal
+
+  abbrev At : (k : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  At k = Knows (base + 4 * k) sp
+
+  -- Words 10 to 16: the machine's memory is in x26.
+  pub counts_memory : (words : HasWords image (base + 40) count_words)
+      {pages lim x19 x20 x21 x22 : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → pages < 2 ^ 64
+      → At 10 [ (0, pages), (24, lim), (19, x19), (20, x20), (21, x21), (22, x22) ] ram now
+      → ((after : Cpu Registers)
+          → At 17 [ (26, memory_of pages), (24, lim), (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more
+  counts_memory words {pages} {lim} {x19} {x20} {x21} {x22} {ram = ram} {now = now} is_word knows rest =
+      Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned (omega only is_low)
+        {value = 67108864} {i = _} 10 9 _ knows (omega only) (word_at omega (word_of words 0 omega))
+        refl refl refl refl omega
+        λ one a.
+          let has_pages : one.registers.x 0 % 2 ^ 64 ≡ pages = a.has.1.0 in
+          let has_bound : one.registers.x 9 % 2 ^ 64 ≡ 67108864 = a.has.0 in
+          let kept =
+            still 31 (total (reg one.registers 0) (invert (reg one.registers 9)) 1 % 2 ^ 64)
+              [ (9, 67108864), (0, pages), (24, lim), (19, x19), (20, x20), (21, x21), (22, x22) ]
+              one.registers.x refl a.has in
+          let flags =
+            with_flags (reg one.registers 0) (invert (reg one.registers 9)) 1 one.registers in
+          step Goal base sp {i = sum subs 31 0 9} a.at (omega only is_aligned)
+            (word_at omega (word_of words 1 omega)) refl refl tt
+            (step Goal base sp {pc = base + 48} {i = branch_if 2 4} (rw a.at (omega only is_low))
+              (omega only is_aligned) (word_at omega (word_of words 2 omega)) refl refl tt
+              (either_way (up_to 67108864 pages)
+                (λ many.
+                  let taken : holds 2 flags ≡ true =
+                    grind_qf only (has_pages, has_bound, many) in
+                  let same : memory_of pages ≡ 2 ^ 40 = grind_qf only (many) in
+                  unknown (record {
+                    at = rw (taken, a.at) (omega only is_low);
+                    has_sp = a.has_sp;
+                    has = (kept.1.1.0, (kept.1.1.1.0, (kept.1.1.1.1.0,
+                      (kept.1.1.1.1.1.0, (kept.1.1.1.1.1.1.0, tt)))));
+                    has_ram = a.has_ram;
+                  }) λ after b. rest after (record {
+                    at = b.at;
+                    has_sp = b.has_sp;
+                    has = (b.has.0 ∙ sym same, b.has.1);
+                    has_ram = b.has_ram;
+                  }))
+                λ few.
+                  let falls : holds 2 flags ≡ false =
+                    grind_qf only (has_pages, has_bound, few) in
+                  multiplies few (record {
+                    at = rw (falls, a.at) (omega only is_low);
+                    has_sp = a.has_sp;
+                    has = (kept.1.0, (kept.1.1.0, (kept.1.1.1.0, (kept.1.1.1.1.0,
+                      (kept.1.1.1.1.1.0, (kept.1.1.1.1.1.1.0, tt))))));
+                    has_ram = a.has_ram;
+                  })))
+    where
+      -- Word 16: no count counts as 2^40.
+      unknown : {other : Cpu Registers}
+          → At 16 [ (24, lim), (19, x19), (20, x20), (21, x21), (22, x22) ] ram other
+          → ((after : Cpu Registers)
+              → At 17 [ (26, 2 ^ 40), (24, lim), (19, x19), (20, x20), (21, x21), (22, x22) ]
+                  ram after
+              → Goes after)
+          → Goes other
+      unknown there on =
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = 2 ^ 40} {i = _} 16 26 _ there (omega only)
+            (word_at omega (word_of words 6 omega)) refl refl refl refl omega on
+
+      -- Words 13 to 16.
+      multiplies : {other : Cpu Registers}
+          → pages < 67108864
+          → At 13 [ (0, pages), (24, lim), (19, x19), (20, x20), (21, x21), (22, x22) ] ram other
+          → Goes other
+      multiplies few there =
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = 16384} {i = _} 13 9 _ there (omega only)
+            (word_at omega (word_of words 3 omega)) refl refl refl refl omega
+            λ one a.
+              let product : ℕ = pages * 16384 in
+              let fits : product < 2 ^ 64 = omega only few in
+              Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                (omega only is_low) {value = product} {i = madd 26 0 9 31} 14 26 _ a (omega only)
+                (word_at omega (word_of words 4 omega)) refl refl refl refl
+                (rw (a.has.1.0, a.has.0) (omega only fits))
+                λ two b.
+                  Asking.branches_unless {readable = readable} {writable = writable} Goal base sp
+                    is_aligned is_low {value = product} 15 26 2 17 b (omega only)
+                    (word_at omega (word_of words 5 omega)) refl refl refl (omega only is_low)
+                    (λ some_pages three c.
+                      let positive : 0 < pages = grind_qf only (some_pages) in
+                      let same : memory_of pages ≡ product = grind_qf only (positive, few) in
+                      rest three (record {
+                        at = c.at;
+                        has_sp = c.has_sp;
+                        has = (c.has.0 ∙ sym same, (c.has.1.1.1.0, (c.has.1.1.1.1.0,
+                          (c.has.1.1.1.1.1.0, (c.has.1.1.1.1.1.1.0,
+                            (c.has.1.1.1.1.1.1.1.0, tt))))));
+                        has_ram = c.has_ram;
+                      }))
+                    λ none_of three c.
+                      let zero_pages : pages ≡ 0 = grind_qf only (none_of) in
+                      let same : memory_of pages ≡ 2 ^ 40 = grind_qf only (zero_pages) in
+                      unknown (record {
+                        at = c.at;
+                        has_sp = c.has_sp;
+                        has = (c.has.1.1.1.0, (c.has.1.1.1.1.0, (c.has.1.1.1.1.1.0,
+                          (c.has.1.1.1.1.1.1.0, (c.has.1.1.1.1.1.1.1.0, tt)))));
+                        has_ram = c.has_ram;
+                      }) λ after d. rest after (record {
+                        at = d.at;
+                        has_sp = d.has_sp;
+                        has = (d.has.0 ∙ sym same, d.has.1);
+                        has_ram = d.has_ram;
+                      })
+
+  -- Words 17 to 32: x24 is the smaller of the limit and the memory, x25 the limit or, where that is above the memory,
+  -- `d`; both at most 2^40.
+  pub chooses : (first : HasWords image (base + 68) choose_words)
+      (rest_words : HasWords image (base + 96) cap_words)
+      {a0 a1 a2 a3 d lim memory x19 x20 x21 x22 first_word second_word third_word fourth_word : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → (a0 < 65536) × (a1 < 65536) × (a2 < 65536) × (a3 < 65536)
+      → HasWords image (base + 80) [ first_word, second_word, third_word, fourth_word ]
+      → (decode first_word ≡ some (movz 25 a0 0)) × (decode second_word ≡ some (movk 25 a1 1))
+        × (decode third_word ≡ some (movk 25 a2 2)) × (decode fourth_word ≡ some (movk 25 a3 3))
+      → d ≡ a0 + 65536 * a1 + 2 ^ 32 * a2 + 2 ^ 48 * a3
+      → (lim < 2 ^ 64) × (memory < 2 ^ 64) × (d < 2 ^ 64)
+      → At 17 [ (26, memory), (24, lim), (19, x19), (20, x20), (21, x21), (22, x22) ] ram now
+      → ((after : Cpu Registers)
+          → At 33
+              [ (25, lower (cond (leb lim memory) lim d) (2 ^ 40)),
+                (24, lower (lower lim memory) (2 ^ 40)),
+                (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more
+  chooses first rest_words {a0} {a1} {a2} {a3} {d} {lim} {memory} {x19} {x20} {x21} {x22} {first_word = first_word}
+        {second_word = second_word} {third_word = third_word} {fourth_word = fourth_word}
+        {ram = ram} {now = now} are_small spelled (mean1, mean2, mean3, mean4) is_d (lim_fits, memory_fits, d_fits) knows rest =
+      Asking.compares {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+        {a = lim} {b = memory} 17 24 26 7 25 knows (omega only) (word_at omega (word_of first 0 omega))
+        refl (word_at omega (word_of first 1 omega)) refl (refl, refl, refl) (refl, refl)
+        (lim_fits, memory_fits) (omega only is_low)
+        (λ fits one a.
+          Library.moves {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = lim} 25 25 24 a (omega only)
+            (word_at omega (word_of rest_words 1 omega)) refl refl refl lim_fits
+            λ two b.
+              let same : lower (cond (leb lim memory) lim d) (2 ^ 40) ≡ lower lim (2 ^ 40) =
+                grind_qf only (fits) in
+              let small : lower lim memory ≡ lim = grind_qf only (fits) in
+              caps {main = lim} {other = lim} lim_fits lim_fits
+                (record {
+                  at = b.at;
+                  has_sp = b.has_sp;
+                  has = (b.has.1.1.0, (b.has.0, (b.has.1.1.1.0, (b.has.1.1.1.1.0,
+                    (b.has.1.1.1.1.1.0, (b.has.1.1.1.1.1.1.0, tt))))));
+                  has_ram = b.has_ram;
+                })
+                λ after c. rest after (record {
+                  at = c.at;
+                  has_sp = c.has_sp;
+                  has = (c.has.0 ∙ sym same,
+                    (c.has.1.0 ∙ ap (λ (it : ℕ). lower it (2 ^ 40)) (sym small), c.has.1.1));
+                  has_ram = c.has_ram;
+                }))
+        λ over one a.
+          Library.moves {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = memory} 19 24 26 a (omega only)
+            (word_at omega (word_of first 2 omega)) refl refl refl memory_fits
+            λ two b.
+              Asking.spells {readable = readable} {writable = writable} Goal base sp is_aligned is_low
+                20 25 a0 a1 a2 a3 b (omega only) refl
+                  (record {
+                    are_small = are_small;
+                    first = first_word;
+                    second = second_word;
+                    third = third_word;
+                    fourth = fourth_word;
+                    has_first = word_at omega (word_of spelled 0 omega);
+                    has_second = word_at omega (word_of spelled 1 omega);
+                    has_third = word_at omega (word_of spelled 2 omega);
+                    has_fourth = word_at omega (word_of spelled 3 omega);
+                    first_means = mean1;
+                    second_means = mean2;
+                    third_means = mean3;
+                    fourth_means = mean4;
+                  })
+                λ three c.
+                  Asking.jumps {readable = readable} {writable = writable} Goal base sp is_aligned
+                    is_low 24 2 26 c (word_at omega (word_of rest_words 0 omega)) refl
+                    (omega only is_low)
+                    λ four e.
+                      let same : lower (cond (leb lim memory) lim d) (2 ^ 40) ≡ lower d (2 ^ 40) =
+                        grind_qf only (over) in
+                      let small : lower lim memory ≡ memory = grind_qf only (over) in
+                      let spelt : a0 + 65536 * a1 + 2 ^ 32 * a2 + 2 ^ 48 * a3 ≡ d = sym is_d in
+                      caps {main = memory} {other = d} memory_fits d_fits
+                        (record {
+                          at = e.at;
+                          has_sp = e.has_sp;
+                          has = (e.has.1.0, (e.has.0 ∙ spelt, (e.has.1.1.1.0,
+                            (e.has.1.1.1.1.0, (e.has.1.1.1.1.1.0,
+                              (e.has.1.1.1.1.1.1.0, tt))))));
+                          has_ram = e.has_ram;
+                        })
+                        λ after f. rest after (record {
+                          at = f.at;
+                          has_sp = f.has_sp;
+                          has = (f.has.0 ∙ sym same,
+                            (f.has.1.0 ∙ ap (λ (it : ℕ). lower it (2 ^ 40)) (sym small),
+                              f.has.1.1));
+                          has_ram = f.has_ram;
+                        })
+    where
+      -- Words 26 to 32: each at most 2^40.
+      caps : {main other : ℕ} {here : Cpu Registers}
+          → main < 2 ^ 64 → other < 2 ^ 64
+          → At 26 [ (24, main), (25, other), (19, x19), (20, x20), (21, x21), (22, x22) ] ram here
+          → ((after : Cpu Registers)
+              → At 33
+                  [ (25, lower other (2 ^ 40)), (24, lower main (2 ^ 40)),
+                    (19, x19), (20, x20), (21, x21), (22, x22) ]
+                  ram after
+              → Goes after)
+          → Goes here
+      caps {main} {other} main_word other_word there on =
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = 2 ^ 40} {i = _} 26 9 _ there (omega only)
+            (word_at omega (word_of rest_words 2 omega)) refl refl refl refl omega
+            λ one a.
+              Asking.compares {readable = readable} {writable = writable} Goal base sp is_aligned
+                is_low {a = main} {b = 2 ^ 40} 27 24 9 2 30 a (omega only)
+                (word_at omega (word_of rest_words 3 omega)) refl
+                (word_at omega (word_of rest_words 4 omega)) refl (refl, refl, refl) (refl, refl)
+                (main_word, omega) (omega only is_low)
+                (λ fits two b.
+                  let same : lower main (2 ^ 40) ≡ main = grind_qf only (fits) in
+                  threads (record {
+                    at = b.at;
+                    has_sp = b.has_sp;
+                    has = (b.has.1.0 ∙ sym same, (b.has.0, (b.has.1.1.0, b.has.1.1.1)));
+                    has_ram = b.has_ram;
+                  }) on)
+                λ over two b.
+                  let same : lower main (2 ^ 40) ≡ 2 ^ 40 = grind_qf only (over) in
+                  Library.moves {readable = readable} {writable = writable} Goal base sp is_aligned
+                    (omega only is_low) {value = 2 ^ 40} 29 24 9 b (omega only)
+                    (word_at omega (word_of rest_words 5 omega)) refl refl refl (omega only)
+                    λ three c.
+                      threads (record {
+                        at = c.at;
+                        has_sp = c.has_sp;
+                        has = (c.has.0 ∙ sym same, (c.has.1.0, (c.has.1.1.0, c.has.1.1.1)));
+                        has_ram = c.has_ram;
+                      }) on
+        where
+          threads : {main_capped : ℕ} {there : Cpu Registers}
+              → At 30 [ (24, main_capped), (9, 2 ^ 40), (25, other), (19, x19), (20, x20),
+                  (21, x21), (22, x22) ] ram there
+              → ((after : Cpu Registers)
+                  → At 33
+                      [ (25, lower other (2 ^ 40)), (24, main_capped),
+                        (19, x19), (20, x20), (21, x21), (22, x22) ]
+                      ram after
+                  → Goes after)
+              → Goes there
+          threads {main_capped} here_now done =
+              Asking.compares {readable = readable} {writable = writable} Goal base sp is_aligned
+                is_low {a = other} {b = 2 ^ 40} 30 25 9 2 33 here_now (omega only)
+                (word_at omega (word_of rest_words 6 omega)) refl
+                (word_at omega (word_of rest_words 7 omega)) refl (refl, refl, refl) (refl, refl)
+                (other_word, omega) (omega only is_low)
+                (λ fits one a.
+                  let same : lower other (2 ^ 40) ≡ other = grind_qf only (fits) in
+                  done one (record {
+                    at = a.at;
+                    has_sp = a.has_sp;
+                    has = (a.has.1.1.0 ∙ sym same, (a.has.0, a.has.1.1.1));
+                    has_ram = a.has_ram;
+                  }))
+                λ over one a.
+                  let same : lower other (2 ^ 40) ≡ 2 ^ 40 = grind_qf only (over) in
+                  Library.moves {readable = readable} {writable = writable} Goal base sp is_aligned
+                    (omega only is_low) {value = 2 ^ 40} 32 25 9 a (omega only)
+                    (word_at omega (word_of rest_words 8 omega)) refl refl refl (omega only)
+                    λ two b.
+                      done two (record {
+                        at = b.at;
+                        has_sp = b.has_sp;
+                        has = (b.has.0 ∙ sym same, (b.has.1.0, b.has.1.1.1));
+                        has_ram = b.has_ram;
+                      })
+
+  -- Words 1 to 3: the arguments of `getrlimit`, and its call.
+  pub calls_limits : (words : HasWords image base [ 0xD10203FF, 0xD2800060, 0x910003E1 ])
+      {limits x19 x20 x21 x22 : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → IsNear image ram (base + 12) limits
+      → ImageIsRead image readable
+      → sp < 2 ^ 47
+      → At 1 [ (19, x19), (20, x20), (21, x21), (22, x22) ] ram now
+      → ((after : Cpu Registers)
+          → Knows limits sp
+              [ (30, base + 16), (1, sp), (0, 3), (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer
+  calls_limits words {limits} {x19} {x20} {x21} {x22} {ram} {now = now} near image_is_read is_small
+        knows rest =
+      Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+        (omega only is_low) {value = 3} {i = _} 1 0 _ knows (omega only)
+        (word_at omega (word_of words 1 omega)) refl refl refl refl omega
+        λ one a.
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = sp} {i = _} 2 1 _ a (omega only)
+            (word_at omega (word_of words 2 omega)) refl refl refl refl
+            (rw a.has_sp (omega only is_small))
+            λ two b.
+              near_calls {readable = readable} {writable = writable} Goal sp
+                {known = [ (1, sp), (0, 3), (19, x19), (20, x20), (21, x21), (22, x22) ]}
+                image_is_read near (omega only is_low) refl b
+                λ three c. rest three (record {
+                  at = c.at;
+                  has_sp = c.has_sp;
+                  has = (c.has.0 ∙ omega only, c.has.1);
+                  has_ram = c.has_ram;
+                })
+
+  -- Words 4 to 9: the limit, and the call of `sysconf`.
+  pub asks_count : (words : HasWords image (base + 16) limit_words)
+      {counts answer x19 x20 x21 x22 : ℕ} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → IsNear image ram (base + 36) counts
+      → ImageIsRead image readable
+      → AllPass readable (range sp 8)
+      → (sp % 16 ≡ 0) × (sp < 2 ^ 47)
+      → At 4 [ (0, answer), (19, x19), (20, x20), (21, x21), (22, x22) ] ram now
+      → ((after : Cpu Registers)
+          → Knows counts sp
+              [ (30, base + 40), (0, 200), (24, limit_of (answer % 2 ^ 32) (load 8 sp ram)),
+                (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram after
+          → Goes after)
+      → Goes now
+  unfolding decode decode_more decode_richer
+  asks_count words {counts} {answer} {x19} {x20} {x21} {x22} {ram} {now = now} near image_is_read
+        can_read (is_square, is_small) knows rest =
+      let status : ℕ = answer % 2 ^ 32 in
+      let limit : ℕ = load 8 sp ram in
+      let fits : limit < 2 ^ 64 = load-lt 8 sp ram in
+      Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+        (omega only is_low) {value = status} {i = _} 4 8 _ knows (omega only)
+        (word_at omega (word_of words 0 omega)) refl refl refl refl
+        (rw (knows.has.0, zero-bit_or (answer % 2 ^ 32 * 1 % 2 ^ 32)) (omega only))
+        λ one a.
+          reads (record {
+            at = a.at;
+            has_sp = a.has_sp;
+            has = a.has;
+            has_ram = a.has_ram;
+          })
+    where
+      joins : {value : ℕ} {here : Cpu Registers}
+          → At 8 [ (24, value), (8, answer % 2 ^ 32), (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram here
+          → ((after : Cpu Registers)
+              → Knows counts sp
+                  [ (30, base + 40), (0, 200), (24, value), (19, x19), (20, x20), (21, x21),
+                    (22, x22) ]
+                  ram after
+              → Goes after)
+          → Goes here
+      joins {value} there on =
+          Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+            (omega only is_low) {value = 200} {i = _} 8 0 _ there (omega only)
+            (word_at omega (word_of words 4 omega)) refl refl refl refl omega
+            λ one a.
+              near_calls {readable = readable} {writable = writable} Goal sp
+                {known =
+                  [ (0, 200), (24, value), (8, answer % 2 ^ 32), (19, x19), (20, x20), (21, x21),
+                    (22, x22) ]}
+                image_is_read near (omega only is_low) refl a
+                λ two b. on two (record {
+                  at = b.at;
+                  has_sp = b.has_sp;
+                  has = (b.has.0 ∙ omega only, (b.has.1.0, (b.has.1.1.0, b.has.1.1.1.1)));
+                  has_ram = b.has_ram;
+                })
+
+      after_read : {later : Cpu Registers}
+          → At 6 [ (24, load 8 sp ram), (8, answer % 2 ^ 32), (19, x19), (20, x20), (21, x21),
+              (22, x22) ] ram later
+          → Goes later
+      after_read a =
+              Library.branches {readable = readable} {writable = writable} Goal base sp is_aligned
+                (omega only is_low) {value = answer % 2 ^ 32} 6 8 2 8 a (omega only)
+                (word_at omega (word_of words 2 omega)) refl refl refl (omega only is_low)
+                (λ zero two b.
+                  let same : limit_of (answer % 2 ^ 32) (load 8 sp ram) ≡ load 8 sp ram =
+                    grind_qf only (zero) in
+                  joins {value = load 8 sp ram} b λ three c. rest three (record {
+                    at = c.at;
+                    has_sp = c.has_sp;
+                    has = (c.has.0, (c.has.1.0, (c.has.1.1.0 ∙ sym same, c.has.1.1.1)));
+                    has_ram = c.has_ram;
+                  }))
+                λ nonzero two b.
+                  let same : limit_of (answer % 2 ^ 32) (load 8 sp ram) ≡ 2 ^ 63 =
+                    grind_qf only (nonzero) in
+                  Library.gives {readable = readable} {writable = writable} Goal base sp is_aligned
+                    (omega only is_low) {value = 2 ^ 63} {i = _} 7 24 _ b (omega only)
+                    (word_at omega (word_of words 3 omega)) refl refl refl refl omega
+                    λ three c.
+                      joins {value = 2 ^ 63} c λ four e. rest four (record {
+                        at = e.at;
+                        has_sp = e.has_sp;
+                        has = (e.has.0, (e.has.1.0, (e.has.1.1.0 ∙ sym same, e.has.1.1.1)));
+                        has_ram = e.has_ram;
+                      })
+
+      -- Word 5 goes through SP, which has to be a multiple of 16 for that.
+      reads : {here : Cpu Registers}
+          → At 5 [ (8, answer % 2 ^ 32), (0, answer), (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram here
+          → Goes here
+      reads {here} there =
+          let start_is : (sp % 2 ^ 64 + 0) % 2 ^ 64 ≡ sp = omega only is_small in
+          on (first_step_there {image = image} {rights = plain readable writable} {now = here}
+            {word = 0xF94003F8}
+            (rw there.at (word_at omega (word_of words 1 omega)))
+            (rw there.at (omega only is_aligned)) refl
+            (rw (there.has_sp, is_square) refl) refl tt
+            (rw (there.has_sp, start_is) can_read)
+            (after_read (record {
+              at = rw there.at (omega only is_low);
+              has_sp = there.has_sp;
+              has =
+                  (rw (there.has_sp, start_is,
+                      there.has_ram, Asking.same_load_bytes 8 sp ram)
+                    (omega only (load-lt 8 sp ram)),
+                    (there.has.0, there.has.1.1));
+              has_ram = there.has_ram;
+            })))
+
+  -- Words 10 to 32.
+  pub finishes : (words : HasWords image (base + 40) count_words)
+      (first : HasWords image (base + 68) choose_words)
+      {a0 a1 a2 a3 d status limit pages x19 x20 x21 x22 w0 w1 w2 w3 : ℕ} {ram : ℕ → ℕ}
+      {now : Cpu Registers}
+      → (a0 < 65536) × (a1 < 65536) × (a2 < 65536) × (a3 < 65536)
+      → HasWords image (base + 80) [ w0, w1, w2, w3 ]
+      → (decode w0 ≡ some (movz 25 a0 0)) × (decode w1 ≡ some (movk 25 a1 1))
+        × (decode w2 ≡ some (movk 25 a2 2)) × (decode w3 ≡ some (movk 25 a3 3))
+      → HasWords image (base + 96) cap_words
+      → d ≡ a0 + 65536 * a1 + 2 ^ 32 * a2 + 2 ^ 48 * a3
+      → (limit_of status limit < 2 ^ 64) × (d < 2 ^ 64)
+      → pages < 2 ^ 64
+      → At 10
+          [ (0, pages), (24, limit_of status limit), (19, x19), (20, x20), (21, x21), (22, x22) ]
+          ram now
+      → ((after : Cpu Registers)
+          → At 33
+              [ (25, thread_size d status limit pages), (24, main_size status limit pages),
+                (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram after
+          → Goes after)
+      → Goes now
+  finishes words first {a0} {a1} {a2} {a3} {d} {status} {limit} {pages} {x19} {x20} {x21} {x22}
+        {w0} {w1} {w2} {w3} {ram} {now} are_small spelled means capping is_d (lim_fits, d_fits)
+        is_word knows rest =
+      let memory_fits : memory_of pages < 2 ^ 64 = grind_qf only (is_word) in
+      counts_memory words {pages = pages} {lim = limit_of status limit} is_word knows
+        λ one a.
+          chooses first capping {d = d} {lim = limit_of status limit} {memory = memory_of pages}
+            are_small spelled means is_d (lim_fits, memory_fits, d_fits) a rest
+
+mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
+    (abi : Running.Abi (starting_chip moves_sp quiet))
+    (host : Host (processor_of (starting_chip moves_sp quiet) abi)) where
+  -- ## `picks_sizes`
+  --
+  -- From its first word to the word after it. SP moves down by 128, and stays there for the next two parts. The stack's
+  -- limit is the first 8 bytes that `getrlimit` left there, `status` its answer, and `pages` what `sysconf` gave.
+  pub picks_sizes :
+      (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
+      {base sp0 limits counts d a0 a1 a2 a3 w0 w1 w2 w3 x19 x20 x21 x22 : ℕ} {ram : ℕ → ℕ}
+      {readable writable : (address : ℕ) → Bool}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
+      → HasWords host.image base [ 0xD10203FF, 0xD2800060, 0x910003E1 ]
+      → IsNear host.image ram (base + 12) limits
+      → HasWords host.image (base + 16) limit_words
+      → IsNear host.image ram (base + 36) counts
+      → HasWords host.image (base + 40) count_words
+      → HasWords host.image (base + 68) choose_words
+      → (a0 < 65536) × (a1 < 65536) × (a2 < 65536) × (a3 < 65536)
+      → HasWords host.image (base + 80) [ w0, w1, w2, w3 ]
+      → (decode w0 ≡ some (movz 25 a0 0)) × (decode w1 ≡ some (movk 25 a1 1))
+        × (decode w2 ≡ some (movk 25 a2 2)) × (decode w3 ≡ some (movk 25 a3 3))
+      → HasWords host.image (base + 96) cap_words
+      → (d ≡ a0 + 65536 * a1 + 2 ^ 32 * a2 + 2 ^ 48 * a3) × (d < 2 ^ 64)
+      → ImageIsRead host.image readable
+      → Within host now.mapped (plain readable writable)
+      → (base % 4 ≡ 0) × (base + 4096 < 2 ^ 47)
+      → (sp0 % 16 ≡ 0) × (128 ≤ sp0) × (sp0 < 2 ^ 47)
+      → ((address : ℕ) → (sp0 - 128 ≤ address) × (address < sp0)
+          → (readable address ≡ true) × (host.is_loaded_writable address ≡ true)
+            × (host.image.bytes address ≡ none))
+      → moves_sp base sp0 (sp0 - 128) ≡ true
+      → ((before : Registers) → before.pc ≡ limits → before.sp ≡ sp0 - 128
+          → before.x 1 % 2 ^ 64 ≡ sp0 - 128
+          → host.kernel.service_at before ≡ some (reads_size memory_size (sp0 - 128)))
+      → ((before : Registers) → before.pc ≡ counts → before.sp ≡ sp0 - 128
+          → host.kernel.service_at before ≡ some yields)
+      → ((before after : Registers) (result : ℤ) (service : Service)
+          → (before.pc ≡ limits) ⊎ (before.pc ≡ counts)
+          → host.kernel.service_at before ≡ some service
+          → host.kernel.Resumes before result after
+          → (after.pc ≡ before.x 30 % 2 ^ 64) × (after.sp ≡ before.sp)
+            × ((number : ℕ) → is_kept number ≡ true → after.x number ≡ before.x number))
+      → Knows base sp0 [ (19, x19), (20, x20), (21, x21), (22, x22) ] ram (cpu_in host now registers)
+      → ((next : Process (processor_of (starting_chip moves_sp quiet) abi)) (after : Cpu Registers)
+          (later : ℕ → ℕ) (limit status pages : ℕ)
+          → next.mapped ≡ now.mapped → view host next ≡ after.bytes
+          → ((address : ℕ) → (address < sp0 - 128) ⊎ (sp0 - 16 ≤ address)
+              → later address ≡ ram address)
+          → Knows (base + 132) (sp0 - 128)
+              [ (25, thread_size d status limit pages), (24, main_size status limit pages),
+                (19, x19), (20, x20), (21, x21), (22, x22) ]
+              later after
+          → Early host Arrived next after.registers)
+      → Early host Arrived now registers
+  unfolding decode decode_more decode_richer
+  picks_sizes Arrived {base} {sp0} {limits} {counts} {d} {a0} {a1} {a2} {a3} {w0} {w1} {w2} {w3}
+        {x19} {x20} {x21} {x22} {ram} {readable} {writable} {now} {registers} first near_limits
+        second near_counts third choosing are_small spelled means capping (is_d, d_fits)
+        image_is_read within (is_aligned, is_low) (square, room, stack_low) stack moved_down serves_limits
+        serves_counts back knows goes =
+      let low : ℕ = sp0 - 128 in
+      let down : Instr = richer (sum_constant_at true false 128 31 31) in
+      let start : Cpu Registers = cpu_in host now registers in
+      let lowered : Cpu Registers = cpu_of (execute down (machine_of start)) in
+      let lowered_sp : lowered.registers.sp ≡ low =
+        rw knows.has_sp (omega only (room, stack_low)) in
+      raises quiet moves_sp abi host Arrived {readable = readable} {writable = writable}
+        {now = now} {cpu = start} within refl down
+        (record {
+          word = 0xD10203FF;
+          is_aligned = rw knows.at is_aligned;
+          has_word = rw knows.at (word_at omega (word_of first 0 omega));
+          means = refl;
+          runs = refl;
+        }, tt, tt)
+        (subst⁻¹ (λ (to : ℕ). moves_sp start.registers.pc start.registers.sp to ≡ true) lowered_sp
+          (rw (knows.at, knows.has_sp) moved_down))
+        λ next pages seen.
+          running quiet moves_sp abi host Arrived {readable = readable} {writable = writable}
+            {Then = Knows limits low
+              [ (30, base + 16), (1, low), (0, 3), (19, x19), (20, x20), (21, x21), (22, x22) ] ram}
+            {now = next} {cpu = lowered}
+            (subst (λ (mapped : ℕ → Bool). Within host mapped (plain readable writable))
+              (sym pages) within)
+            seen
+            (calls_limits {readable = readable} {writable = writable}
+              (Knows limits low
+                [ (30, base + 16), (1, low), (0, 3), (19, x19), (20, x20), (21, x21), (22, x22) ]
+                ram)
+              base low is_aligned is_low first near_limits image_is_read (omega only stack_low)
+              (record {
+                at = rw knows.at (omega only is_low);
+                has_sp = lowered_sp;
+                has = knows.has;
+                has_ram = knows.has_ram;
+              })
+              λ _ there. arrives there)
+            λ called at_call asking_now more shown.
+              asks (reads_size memory_size low)
+                (serves_limits called.registers at_call.at at_call.has_sp at_call.has.1.0) tt
+                (λ address written.
+                  let inside : (low ≤ address) × (address < sp0) =
+                    grind_qf only (written, room) in
+                  ap (λ (b : Bool). b || asking_now.mapped address) (stack address inside).1)
+                λ result later way after resumed _.
+                  let kept = sized_keeps quiet moves_sp abi host way in
+                  let came = back called.registers after result (reads_size memory_size low)
+                      (inl at_call.at)
+                      (serves_limits called.registers at_call.at at_call.has_sp at_call.has.1.0)
+                      resumed in
+                  let bytes : ℕ → ℕ = view host later in
+                  let outside : (address : ℕ) → (address < low) ⊎ (sp0 - 16 ≤ address)
+                        → bytes address ≡ ram address =
+                    λ address is_out.
+                      kept.1 address (grind_qf only (is_out, room))
+                      ∙ ap (λ (f : ℕ → ℕ). f address) (shown ∙ at_call.has_ram) in
+                  let same_image : (address : ℕ)
+                        → is_some (host.image.bytes address) ≡ true → bytes address ≡ ram address =
+                    λ address is_there.
+                      elim (up_to low address) [
+                        | inr under ↦ outside address (inl under)
+                        | inl above ↦
+                            elim (up_to (sp0 - 16) address) [
+                              | inl over ↦ outside address (inr over)
+                              | inr under ↦
+                                  absurd (false≢true (
+                                    sym (ap is_some (stack address
+                                      (above, omega only (under, room))).2)
+                                    ∙ is_there))
+                            ]
+                      ] in
+                  let limit : ℕ = load 8 low bytes in
+                  let status : ℕ = after.x 0 % 2 ^ 64 % 2 ^ 32 in
+                  let limit_fits : limit < 2 ^ 64 = load-lt 8 low bytes in
+                  let lim : ℕ = limit_of status limit in
+                  let lim_fits : lim < 2 ^ 64 = grind_qf only (limit_fits) in
+                  running quiet moves_sp abi host Arrived {readable = readable} {writable = writable}
+                    {Then = Knows counts low
+                      [ (30, base + 40), (0, 200), (24, lim), (19, x19), (20, x20), (21, x21),
+                        (22, x22) ]
+                      bytes}
+                    {now = later} {cpu = record { registers = after; bytes = bytes }}
+                    (subst (λ (mapped : ℕ → Bool). Within host mapped (plain readable writable))
+                      (sym (kept.0 ∙ more ∙ pages)) within)
+                    refl
+                    (asks_count {readable = readable} {writable = writable}
+                      (Knows counts low
+                        [ (30, base + 40), (0, 200), (24, lim), (19, x19), (20, x20), (21, x21),
+                          (22, x22) ]
+                        bytes)
+                      base low is_aligned is_low second {answer = after.x 0 % 2 ^ 64}
+                      (near_moves same_image near_counts) image_is_read
+                      (record {
+                        each = λ address above below.
+                            (stack address (above, omega only (below, room))).0;
+                        is_low = omega only (stack_low, room);
+                      })
+                      (omega only (square, room), omega only (stack_low, room))
+                      (record {
+                        at = came.0 ∙ at_call.has.0;
+                        has_sp = came.1 ∙ at_call.has_sp;
+                        has =
+                            (refl,
+                              (rw (came.2 19 refl) at_call.has.1.1.1.0,
+                                (rw (came.2 20 refl) at_call.has.1.1.1.1.0,
+                                  (rw (came.2 21 refl) at_call.has.1.1.1.1.1.0,
+                                    (rw (came.2 22 refl) at_call.has.1.1.1.1.1.1.0, tt)))));
+                        has_ram = refl;
+                      })
+                      λ _ there. arrives there)
+                    λ counted at_count asking_again most seen_then.
+                      asks yields
+                        (serves_counts counted.registers at_count.at at_count.has_sp) tt
+                        (λ _ never. absurd (false≢true never))
+                        λ answer last step_way again resumed_again _.
+                          let still_so = yields_keeps quiet moves_sp abi host step_way in
+                          let arrived = back counted.registers again answer yields (inr at_count.at)
+                            (serves_counts counted.registers at_count.at at_count.has_sp)
+                            resumed_again in
+                          let pages_now : ℕ = again.x 0 % 2 ^ 64 in
+                          let same_bytes : view host last ≡ bytes =
+                            still_so.1 ∙ seen_then ∙ at_count.has_ram in
+                          running quiet moves_sp abi host Arrived {readable = readable}
+                            {writable = writable}
+                            {Then = Knows (base + 132) low
+                              [ (25, thread_size d status limit pages_now),
+                                (24, main_size status limit pages_now),
+                                (19, x19), (20, x20), (21, x21), (22, x22) ]
+                              bytes}
+                            {now = last} {cpu = record { registers = again; bytes = bytes }}
+                            (subst (λ (mapped : ℕ → Bool). Within host mapped
+                                (plain readable writable))
+                              (sym (still_so.0 ∙ most ∙ kept.0 ∙ more ∙ pages)) within)
+                            same_bytes
+                            (finishes {readable = readable} {writable = writable}
+                              (Knows (base + 132) low
+                                [ (25, thread_size d status limit pages_now),
+                                  (24, main_size status limit pages_now),
+                                  (19, x19), (20, x20), (21, x21), (22, x22) ]
+                                bytes)
+                              base low is_aligned is_low third choosing {d = d} {status = status} {limit = limit}
+                              {pages = pages_now} are_small spelled means
+                              capping is_d (lim_fits, d_fits) (omega only)
+                              (record {
+                                at = arrived.0 ∙ at_count.has.0;
+                                has_sp = arrived.1 ∙ at_count.has_sp;
+                                has =
+                                    (refl,
+                                      (rw (arrived.2 24 refl) at_count.has.1.1.0,
+                                        (rw (arrived.2 19 refl) at_count.has.1.1.1.0,
+                                          (rw (arrived.2 20 refl) at_count.has.1.1.1.1.0,
+                                            (rw (arrived.2 21 refl) at_count.has.1.1.1.1.1.0,
+                                              (rw (arrived.2 22 refl)
+                                                at_count.has.1.1.1.1.1.1.0, tt))))));
+                                has_ram = refl;
+                              })
+                              λ _ there. arrives there)
+                            λ end there following least shown_then.
+                              goes following end bytes limit status pages_now
+                                (least ∙ still_so.0 ∙ most ∙ kept.0 ∙ more ∙ pages) shown_then
+                                outside there
+
+  -- ## The end of `keeps_a_page`
+  --
+  -- Both sizes are at least a page, and the 128 bytes are given back.
+  pub gives_back :
+      (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
+      {base sp0 main other x19 x20 x21 x22 : ℕ} {ram : ℕ → ℕ}
+      {readable writable : (address : ℕ) → Bool}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
+      → HasWords host.image base page_words
+      → Within host now.mapped (plain readable writable)
+      → (base % 4 ≡ 0) × (base + 4096 < 2 ^ 47) × (128 ≤ sp0) × (sp0 < 2 ^ 47)
+      → moves_sp (base + 28) (sp0 - 128) sp0 ≡ true
+      → Knows base (sp0 - 128)
+          [ (24, main), (25, other), (19, x19), (20, x20), (21, x21), (22, x22) ] ram
+          (cpu_in host now registers)
+      → ((next : Process (processor_of (starting_chip moves_sp quiet) abi)) (after : Cpu Registers)
+          → next.mapped ≡ now.mapped → view host next ≡ after.bytes
+          → Knows (base + 32) sp0
+              [ (25, a_page_at_least other), (24, a_page_at_least main), (9, 16384),
+                (19, x19), (20, x20), (21, x21), (22, x22) ]
+              ram after
+          → Early host Arrived next after.registers)
+      → Early host Arrived now registers
+  unfolding decode decode_more decode_richer
+  gives_back Arrived {base} {sp0} {main} {other} {x19} {x20} {x21} {x22} {ram} {readable}
+        {writable} {now} {registers} words within (is_aligned, is_low, room, stack_low) moved_back
+        knows goes =
+      let low : ℕ = sp0 - 128 in
+      running quiet moves_sp abi host Arrived {readable = readable} {writable = writable}
+        {Then = Knows (base + 28) low
+          [ (25, a_page_at_least other), (24, a_page_at_least main), (9, 16384),
+            (19, x19), (20, x20), (21, x21), (22, x22) ]
+          ram}
+        {now = now} {cpu = cpu_in host now registers} within refl
+        (keeps_a_page {image = host.image} {readable = readable} {writable = writable}
+          (Knows (base + 28) low
+            [ (25, a_page_at_least other), (24, a_page_at_least main), (9, 16384),
+              (19, x19), (20, x20), (21, x21), (22, x22) ]
+            ram)
+          base low is_aligned is_low words (record {
+            at = knows.at ∙ omega;
+            has_sp = knows.has_sp;
+            has = knows.has;
+            has_ram = knows.has_ram;
+          }) λ _ there. arrives there)
+        λ last there next pages seen.
+          let up : Instr = add_stack 31 31 128 in
+          let raised : Cpu Registers = cpu_of (execute up (machine_of last)) in
+          let raised_sp : raised.registers.sp ≡ sp0 =
+            rw there.has_sp (omega only (room, stack_low)) in
+          raises quiet moves_sp abi host Arrived {readable = readable} {writable = writable}
+            {now = next} {cpu = last}
+            (subst (λ (mapped : ℕ → Bool). Within host mapped (plain readable writable))
+              (sym pages) within)
+            seen up
+            (record {
+              word = 0x910203FF;
+              is_aligned = rw there.at (omega only is_aligned);
+              has_word = rw there.at (word_at omega (word_of words 7 omega));
+              means = refl;
+              runs = refl;
+            }, tt, tt)
+            (subst⁻¹ (λ (to : ℕ). moves_sp last.registers.pc last.registers.sp to ≡ true) raised_sp
+              (rw (there.at, there.has_sp) moved_back))
+            λ following more shown.
+              goes following raised (more ∙ pages) shown (record {
+                at = rw there.at (omega only is_low);
+                has_sp = raised_sp;
+                has = there.has;
+                has_ram = there.has_ram;
+              })

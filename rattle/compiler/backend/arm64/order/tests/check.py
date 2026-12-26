@@ -12,6 +12,7 @@ STARTING = "Starting"
 GRANTING = "Granting"
 GATED_RUN = "GatedRun"
 PLACING, STARTED, LIFTED, SPAWNED, HANDED, LATE = "Placing", "Started", "Lifted", "Spawned", "Handed", "Late"
+CLEARED = "Cleared"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -19,8 +20,8 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a turn that finds 0 at the gate opens it", STARTING, "[ | yes _ ↦ none | no _ ↦ some n ]", "[ | yes _ ↦ some n | no _ ↦ some n ]", "shut_on"),
     ("the turn that starts a thread stores 0 at its gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate gate a) (some 0) none", "opens_it"),
     ("the turn that starts a thread stores at the next one's gate", STARTING, "one_at gate a = cond (is_gate gate a) (some 1) none", "one_at gate a = cond (is_gate (suc gate) a) (some 1) none", "opens_it"),
-    ("a refused start opens a gate", GRANTING, "(cond (eqb (answer s 0) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none", "(some (gate_of (answer s 71))) none", "refused"),
-    ("a granted start opens the next thread's gate", GRANTING, "(cond (eqb (answer s 0) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none", "(cond (eqb (answer s 0) 0 && ltb (answer s 71) bound) (some (gate_of (suc (answer s 71)))) none) none", "granted"),
+    ("a refused start opens a gate", GRANTING, "(cond (eqb (answer s 0 % 2 ^ 32) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none", "(some (gate_of (answer s 71))) none", "refused"),
+    ("a granted start opens the next thread's gate", GRANTING, "(cond (eqb (answer s 0 % 2 ^ 32) 0 && ltb (answer s 71) bound) (some (gate_of (answer s 71))) none) none", "(cond (eqb (answer s 0 % 2 ^ 32) 0 && ltb (answer s 71) bound) (some (gate_of (suc (answer s 71)))) none) none", "granted"),
     ("each turn of the step that starts opens the gate", GRANTING, "opens t j h = cond (at_first t j) (granting (where_is t j h)) none", "opens t j h = cond true (granting (where_is t j h)) none", "once"),
     ("a gate is a byte that the code can reach", GRANTING, "gates t = cond (eqb t 0) none (some (gate_of (capped t)))", "gates t = cond (eqb t 0) none (some t)", "its_gate"),
     ("a load after a swap isn't ordered after its store", GRAPH, "after_swap : {r w y : ℕ} → Pair r w → g.by_system w ≡ false → Before w y → Accesses y → Ob w y",
@@ -297,7 +298,7 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a graph may name a start that the call gave another number", "OfRun", "× (spawns (r.before t n) ≡ some k) × (u ≡ suc k)", "× (spawns (r.before t n) ≡ some k) × (u ≡ suc (suc k))", "called"),
     ("the bound on the threads' numbers is the highest number itself", GATED_RUN, "(above n) (suc (number_at n))", "(above n) (number_at n)", "is_above"),
     ("the steps that get an empty piece stop one short of the highest start", GATED_RUN, "past = 3", "past = 2", "call_under"),
-    ("a start with a number past the bound opens a gate", GRANTING, "eqb (answer s 0) 0 && ltb (answer s 71) bound) (some", "eqb (answer s 0) 0) (some", "opened_gate"),
+    ("a start with a number past the bound opens a gate", GRANTING, "eqb (answer s 0 % 2 ^ 32) 0 && ltb (answer s 71) bound) (some", "eqb (answer s 0 % 2 ^ 32) 0) (some", "opened_gate"),
     ("the limit of the code with the gates leaves out the last gate", GRANTING, "top = parts.limit + 4 * bound + 4", "top = parts.limit + 4 * bound", "its_laws"),
     ("a new thread's access has its place before its start", PLACING, "g.thread x ≡ suc k → pos k < at.place x", "g.thread x ≡ suc k → at.place x < pos k", "child"),
     ("a thread's gate is that of the thread before it", STARTED, "pub has_gate : (t : ℕ) → its_gates (suc t) ≡ some (gate_at (suc t))", "pub has_gate : (t : ℕ) → its_gates (suc t) ≡ some (gate_at t)", "has_gate"),
@@ -308,6 +309,19 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a granted start opens no gate", GRANTING, "(some (gate_of (answer s 71))) none) none", "none none) none", "grants"),
     ("without the store after the call there is no race", LATE, "(cond (eqb pc 12) 0xB9000274", "(cond (eqb pc 12) 0xD503201F", "stores_word"),
     ("the store after the call goes where the call left nothing", LATE, "(cond (eqb pc 12) 0xB9000274", "(cond (eqb pc 12) 0xB9000001", "stores_word"),
+    ("the call of the example passes attributes", HANDED, "(cond (eqb n 199) 1 0)", "(cond (eqb n 199) 1 (cond (eqb n 1) 8 0))", "no_attributes_here"),
+    ("the system writes a thread's ID in four bytes", "Calls", "accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)", "accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 4)", "p4"),
+    ("the gate of the first started thread counts as a byte of the program's", "Dropped",
+     "pub bytes : (a : ℕ) → a < parts.limit →", "pub bytes : (a : ℕ) → a < parts.limit + 10 →", "gives_same"),
+    ("a thread past its gate has had one turn more than it was at it", "Dropped",
+     "→ (run gated ram turns).slot t ≡ k + (run plain ram kept).slot t", "→ (run gated ram turns).slot t ≡ suc k + (run plain ram kept).slot t", "further"),
+    ("an address from the limit on may be moved below it", CLEARED, "(limit + 4 * (a - limit))", "(4 * (a - limit))", "moved_high"),
+    ("the addresses between the moved ones hold what a moved one did", CLEARED, "(cond (ltb 0 ((a - limit) % 4)) 0", "(cond (ltb 1 ((a - limit) % 4)) 0", "cleared_free"),
+    ("a new thread finds 0 at the gate that it's past", LIFTED, "asked (suc u)) ≡ 1\n", "asked (suc u)) ≡ 0\n", "lifted_gate"),
+    ("a started thread has had no turn at its gate", SPAWNED, "≡ runs (skip word_at start parts its_graph its_run its_is_run ram its_events formed size is_size asked t)", "≡ runs 0", "threads_in_turns"),
+    ("the parent of the example has no barrier before its call", HANDED, "(cond (eqb pc 4) 0xD5033BBF", "(cond (eqb pc 4) 0xD503201F", "barrier_p"),
+    ("the call of the example asks for another routine", HANDED, "(cond (eqb n 2) 20", "(cond (eqb n 2) 24", "asks_routine"),
+    ("the call of the example passes another argument", HANDED, "(cond (eqb n 3) 64", "(cond (eqb n 3) 72", "asks_argument"),
 ]
 
 

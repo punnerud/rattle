@@ -254,10 +254,11 @@ def of_script(its, part, crates):
 
 
 def constants(path):
-    """What a script gives names to at its outermost level with texts, lists and other such names alone. The script itself doesn't run."""
+    """What a script gives names to at its outermost level with texts, lists and other such names alone, with what `|=` adds to
+    them later. The script itself doesn't run."""
     found = {}
     for it in ast.parse(text_of(path)).body:
-        if not isinstance(it, ast.Assign) or any(isinstance(n, (ast.Call, ast.Attribute, ast.ListComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)) for n in ast.walk(it.value)): continue
+        if not (isinstance(it, ast.Assign) or isinstance(it, ast.AugAssign) and isinstance(it.op, ast.BitOr)) or any(isinstance(n, (ast.Call, ast.Attribute, ast.ListComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)) for n in ast.walk(it.value)): continue
         with contextlib.suppress(NameError, TypeError, KeyError): exec(compile(ast.Module([it], []), path, "exec"), {"__builtins__": {}}, found)
     return found
 
@@ -276,6 +277,10 @@ def of_darwin():
             lacks = [it for it in there if text not in text_of(it)]
             if lacks and (isinstance(old, str) or lacks == there): fault(f"{row(path, name)}: {' and '.join(lacks)} has 0 of: {text[:120]!r}")
         if step and not of.endswith(".rt"): lemma(row(path, name), step[0], (A + "darwin/", "rattle/compiler/backend/macho/"))
+    # A row of `solved` changes a proof, and the script then puts that change into a row of `wrong`.
+    for name, (of, old, _) in its.get("solved", {}).items():
+        count("wrong variants' texts")
+        if not any(f"{A}darwin/{it}" in files() and old in text_of(f"{A}darwin/{it}") for it in of.split()): fault(f"{row(path, name)}: none of {of} has: {old[:120]!r}")
     for name in its.get("alarms", []) + its.get("rings", []): lemma(row(path, name), name, (A + "darwin/",))
 
 
@@ -415,17 +420,25 @@ def by_itself(what, *words):
 
 
 def of_macos_hash():
-    """The pinned hash of the macOS set, where the generated crate is there: it has to be that of the sources."""
+    """The pinned macOS list, where the generated crate is there: Linux's, with the macOS libraries, as the sources have
+    them, in the place of its RattleSystem."""
     made = f"{ROOT}/rattle/build/compiler/proving/logic-hashes/src/lib.rt"
     if not os.path.isfile(made): return
-    at = f"{ROOT}/rattle/logic/macos/calls/src"
-    names = sorted(os.path.relpath(os.path.join(d, f), at) for d, _, fs in os.walk(at) for f in fs if f.endswith(".antt"))
-    data = b"".join(open(f"{at}/{n}", "rb").read() + b"\0" for n in names)
-    line = " ".join(["RattleMacos", hashlib.sha256(len(data).to_bytes(8, "little") + data).hexdigest(), *names])
-    pinned = re.search(r'pub const MACOS_HASHES: &str = "([^"]*)";', open(made).read())
+    def line(name, library):
+        at = f"{ROOT}/rattle/logic/macos/{library}/src"
+        names = sorted(os.path.relpath(os.path.join(d, f), at) for d, _, fs in os.walk(at) for f in fs if f.endswith(".antt"))
+        data = b"".join(open(f"{at}/{n}", "rb").read() + b"\0" for n in names)
+        return " ".join([name, hashlib.sha256(len(data).to_bytes(8, "little") + data).hexdigest(), *names])
+    text = open(made).read()
+    lists = [re.search(rf'pub const {n}: &str = "([^"]*)";', text) for n in ("HASHES", "MACOS_HASHES")]
     count("pinned macOS set")
-    if not pinned or pinned[1] != line + "\n":
-        fault("rattle/build/compiler/proving/logic-hashes/src/lib.rt: MACOS_HASHES isn't that of rattle/logic/macos/calls/src; generate it again")
+    of_macos = [line("RattleMacos", "calls"), line("RattleMacosSignatures", "signatures"), line("RattleSystem", "system")]
+    expected = None
+    if all(lists):
+        expected = "".join(f"{l}\n" for it in lists[0][1].splitlines()
+                           for l in (of_macos if it.startswith("RattleSystem ") else [it]))
+    if expected is None or lists[1][1] != expected:
+        fault("rattle/build/compiler/proving/logic-hashes/src/lib.rt: MACOS_HASHES isn't Linux's list with rattle/logic/macos as its RattleSystem; generate it again")
 
 
 def look():

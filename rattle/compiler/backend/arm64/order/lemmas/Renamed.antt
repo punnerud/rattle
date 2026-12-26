@@ -1,0 +1,171 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Threads seen under other numbers.** `π t` is the thread of the code that the thread `t` of another numbering runs. Where one number
+-- alone goes to a thread, a turn of that thread is a turn of the code with the numbers looked up (`code_under`), and a race or a missing
+-- barrier of the first code is one of the second. `π` need not have an inverse: a number that goes to a thread which takes no turn is one
+-- that the first code doesn't have.
+
+from Prim.Native.Nat use suc, ℕ
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
+from Rattle.arm64_order.specs.Lemmas.Paired use Loose, Races
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, Steps, code
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Code, History, State, and_next, begins, giving, or_else, put, put_other, put_same, step
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (code : Code) (first : (address : ℕ) → ℕ) (t : ℕ) (state : State) where
+  unfolding giving and_next
+
+  giving_is : (a : ℕ) → giving code first t state a ≡ cond (code.reads t (state.slot t) (state.gave t) a) (state.memory a) 0
+  giving_is _ = refl
+
+  next_is : and_next code first t state ≡ put (state.gave t) (state.slot t) (giving code first t state)
+  next_is = refl
+
+-- ## The code of the words
+
+-- The steps of the thread `π t` as those of thread `t`.
+abbrev pub parts_under : (π : ℕ → ℕ) → Parts → Parts
+parts_under π parts = record {
+  first = λ t. parts.first (π t);
+  number = λ t. parts.number (π t);
+  offset = λ t. parts.offset (π t);
+  size = λ t. parts.size (π t);
+  limit = parts.limit;
+  is_first = λ t. parts.is_first (π t);
+  numbers_rise = λ t. parts.numbers_rise (π t);
+  rises = λ t. parts.rises (π t);
+  is_begun = λ t. parts.is_begun (π t);
+  is_in = λ t. parts.is_in (π t);
+  apart = λ t. parts.apart (π t);
+}
+
+-- What the thread `t` of `other` is asked is what the thread `π t` of `one` is.
+pub record Looked (one other : Code) (π : ℕ → ℕ) : Type 0 where
+  pub reads : (t j : ℕ) (h : History) (a : ℕ) → other.reads t j h a ≡ one.reads (π t) j h a
+  pub writes : (t j : ℕ) (h : History) (a : ℕ) → other.writes t j h a ≡ one.writes (π t) j h a
+  pub covers : (t j : ℕ) (h : History) (a : ℕ) → other.covers t j h a ≡ one.covers (π t) j h a
+  pub is_atomic : (t j : ℕ) (h : History) → other.is_atomic t j h ≡ one.is_atomic (π t) j h
+  pub can : (t j : ℕ) (h : History) → other.can t j h ≡ one.can (π t) j h
+  pub is_fenced : (t j : ℕ) (h : History) → other.is_fenced t j h ≡ one.is_fenced (π t) j h
+
+-- The words with the numbers looked up.
+abbrev pub code_under : (steps : Steps Registers) (start : (thread : ℕ) → Registers) (parts : Parts) (π : ℕ → ℕ) → Code
+code_under steps start parts π = code steps (λ t. start (π t)) (parts_under π parts)
+
+pub words_looked : (steps : Steps Registers) (start : (thread : ℕ) → Registers) (parts : Parts) (π : ℕ → ℕ)
+    → Looked (code steps start parts) (code_under steps start parts π) π
+unfolding Rattle.arm64_order.specs.Lemmas.Stepped.state Rattle.arm64_order.specs.Lemmas.Stepped.found Rattle.arm64_order.specs.Lemmas.Stepped.has_piece
+words_looked steps start parts π = record {
+  reads = λ _ _ _ _. refl;
+  writes = λ _ _ _ _. refl;
+  covers = λ _ _ _ _. refl;
+  is_atomic = λ _ _ _. refl;
+  can = λ _ _ _. refl;
+  is_fenced = λ _ _ _. refl;
+}
+
+-- Where the two runs are. Only the slots, what was found and the memory count.
+pub record Alike (π : ℕ → ℕ) (s u : State) : Type 0 where
+  pub slot : (t : ℕ) → u.slot t ≡ s.slot (π t)
+  pub gave : (t : ℕ) → u.gave t ≡ s.gave (π t)
+  pub memory : (a : ℕ) → u.memory a ≡ s.memory a
+
+-- The numbering may change where the threads have come to the same place, as two that haven't started have.
+pub renumbered : {π other : ℕ → ℕ} {s u : State} → Alike π s u
+    → ((t : ℕ) → s.slot (other t) ≡ s.slot (π t)) → ((t : ℕ) → s.gave (other t) ≡ s.gave (π t))
+    → Alike other s u
+renumbered alike slot_same gave_same = record {
+  slot = λ t. alike.slot t ∙ sym (slot_same t);
+  gave = λ t. alike.gave t ∙ sym (gave_same t);
+  memory = alike.memory;
+}
+
+mod _ (one other : Code) (π : ℕ → ℕ) (is_looked : Looked one other π) (first : (address : ℕ) → ℕ) where
+  pub start_alike : Alike π (begins one first) (begins other first)
+  unfolding begins
+  start_alike = record { slot = λ _. refl; gave = λ _. refl; memory = λ _. refl }
+
+  -- What is asked of a thread's next access is the same under its other number.
+  mod _ (s u : State) (alike : Alike π s u) (i t : ℕ) (is : π i ≡ t) where
+    seen : {A : Type 0} (f : ℕ → ℕ → History → A) → f (π i) (u.slot i) (u.gave i) ≡ f t (s.slot t) (s.gave t)
+    seen f = ap (λ x. f x (u.slot i) (u.gave i)) is ∙ ap (λ j. f t j (u.gave i)) (alike.slot i ∙ ap s.slot is)
+        ∙ ap (f t (s.slot t)) (alike.gave i ∙ ap s.gave is)
+
+    next_alike : and_next other first i u ≡ and_next one first t s
+    next_alike =
+        let given : giving other first i u ≡ giving one first t s =
+          fun_ext (λ a. giving_is other first i u a
+            ∙ ap (λ b. cond b (u.memory a) 0) (is_looked.reads i (u.slot i) (u.gave i) a ∙ seen (λ x j h. one.reads x j h a))
+            ∙ ap (λ m. cond (one.reads t (s.slot t) (s.gave t) a) m 0) (alike.memory a)
+            ∙ sym (giving_is one first t s a)) in
+        next_is other first i u
+        ∙ rw (alike.gave i ∙ ap s.gave is, alike.slot i ∙ ap s.slot is, given) (sym (next_is one first t s))
+
+    pub writes_alike : (a : ℕ) → next_writes other first i u a ≡ next_writes one first t s a
+    writes_alike a =
+        ap (λ h. other.writes i (u.slot i) h a) next_alike
+        ∙ is_looked.writes i (u.slot i) (and_next one first t s) a
+        ∙ ap (λ x. one.writes x (u.slot i) (and_next one first t s) a) is
+        ∙ ap (λ j. one.writes t j (and_next one first t s) a) (alike.slot i ∙ ap s.slot is)
+
+    -- A turn of the thread, and the same turn under its other number, which is the only one that goes to it.
+    pub step_alike : ((w : ℕ) → π w ≡ t → w ≡ i) → Alike π (step one first t s) (step other first i u)
+    unfolding step
+    step_alike only = record {
+      slot = λ w. by (ℕ_discrete w i) (λ x. suc x) (u.slot i) (s.slot t) (ap suc (alike.slot i ∙ ap s.slot is)) u.slot s.slot (alike.slot w);
+      gave = λ w. by (ℕ_discrete w i) (λ x. x) (and_next other first i u) (and_next one first t s) next_alike u.gave s.gave (alike.gave w);
+      memory = λ a.
+          ap (λ written. or_else written (u.memory a)) (writes_alike a)
+          ∙ ap (or_else (next_writes one first t s a)) (alike.memory a);
+    }
+      where
+        by : {A : Type 0} {w : ℕ} → Dec (w ≡ i) → (f : A → A) (new old : A) → f new ≡ f old
+            → (mine theirs : ℕ → A) → mine w ≡ theirs (π w)
+            → put mine i (f new) w ≡ put theirs t (f old) (π w)
+        by {w = w} (yes same) f new old eq mine theirs _ =
+            let is_t : π w ≡ t = ap π same ∙ is in
+            ap (put mine i (f new)) same ∙ put_same mine i (f new) ∙ eq
+            ∙ sym (ap (put theirs t (f old)) is_t ∙ put_same theirs t (f old))
+        by {w = w} (no differs) f new old _ mine theirs kept =
+            let isnt : ¬ (π w ≡ t) = λ it. differs (only w it) in
+            put_other mine i (f new) w differs ∙ kept ∙ sym (put_other theirs t (f old) (π w) isnt)
+
+  -- A race of the code at a state is one of the code under the numbering at a state that is alike.
+  pub race_alike : (s u : State) → Alike π s u → (race : Races one first s) → (i j : ℕ) → π i ≡ race.one → π j ≡ race.other
+      → Races other first u
+  race_alike s u alike race i j is is_too = record {
+    one = i;
+    other = j;
+    differ = λ same. race.differ (sym is ∙ ap π same ∙ is_too);
+    address = race.address;
+    value = race.value;
+    writes = writes_alike s u alike i race.one is race.address ∙ race.writes;
+    touches = elim race.touches [
+      | inl reads_it ↦ inl (is_looked.reads j (u.slot j) (u.gave j) race.address ∙ seen s u alike j race.other is_too (λ x n h. one.reads x n h race.address) ∙ reads_it)
+      | inr (n, writes_it) ↦ inr (n, writes_alike s u alike j race.other is_too race.address ∙ writes_it)
+    ];
+    loose = elim race.loose [
+      | inl plain ↦ inl (is_looked.is_atomic i (u.slot i) (u.gave i) ∙ seen s u alike i race.one is one.is_atomic ∙ plain)
+      | inr (inl plain) ↦ inr (inl (is_looked.is_atomic j (u.slot j) (u.gave j) ∙ seen s u alike j race.other is_too one.is_atomic ∙ plain))
+      | inr (inr (b, differ)) ↦ inr (inr (b, λ same.
+          differ (sym (is_looked.covers i (u.slot i) (u.gave i) b ∙ seen s u alike i race.one is (λ x n h. one.covers x n h b)) ∙ same
+            ∙ is_looked.covers j (u.slot j) (u.gave j) b ∙ seen s u alike j race.other is_too (λ x n h. one.covers x n h b))))
+    ];
+    one_can = is_looked.can i (u.slot i) (u.gave i) ∙ seen s u alike i race.one is one.can ∙ race.one_can;
+    other_can = is_looked.can j (u.slot j) (u.gave j) ∙ seen s u alike j race.other is_too one.can ∙ race.other_can;
+  }
+
+  -- A barrier that the code under the numbering has at the state that is alike, the code has.
+  pub race_alike_who : (s u : State) (alike : Alike π s u) (race : Races one first s) (i j : ℕ) (is : π i ≡ race.one) (is_too : π j ≡ race.other)
+      → ((race_alike s u alike race i j is is_too).one ≡ i) × ((race_alike s u alike race i j is is_too).other ≡ j)
+  unfolding race_alike
+  race_alike_who _ _ _ _ _ _ _ _ = (refl, refl)
+
+  pub fenced_alike : (s u : State) → Alike π s u → (i t : ℕ) → π i ≡ t
+      → other.is_fenced i (u.slot i) (u.gave i) ≡ true → one.is_fenced t (s.slot t) (s.gave t) ≡ true
+  fenced_alike s u alike i t is it = sym (is_looked.is_fenced i (u.slot i) (u.gave i) ∙ seen s u alike i t is one.is_fenced) ∙ it

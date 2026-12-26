@@ -3,7 +3,7 @@
 -- The ARM64 model as one of the machines of `Stepped`. What a word touches is `access_of`, and how the thread goes on and what is
 -- left in memory is `execute`. Only the kind is said here, and `is_as_said` holds it to the events of `Words`.
 
-from Prim.Native.Nat use ℕ, ◌+◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌*◌, ◌/◌
 from Arm64.Decode use Instr, casal, decode, decode_more, richer
 from Arm64.Execute use Access, Machine, access_of, reads, updates, wrap, writes
 use Arm64.Richer
@@ -11,7 +11,8 @@ from Arm64.Richer use load_acquire, store_release
 from Arm64.State use Registers
 from Rattle.arm64_order.specs.Lemmas.Calls use
     Op, PageStep, Sizes, accesses_of, answer, call_of_others, carries_out, chip, clears, gives, is_for_pages, op_of, page_access, page_step,
-    pages, sizes_of, spoils, table_at, table_size, takes
+    pages, sizes_of, spoils, table_at, table_size, takes, creates, tells, is_silent, silent_base, silently, to_create, to_tell, to_close, closes,
+    mapping, asks_pages, asked, zeroes_pages, tells_start, to_map, to_map_zeros, to_map_start, map_access, macos
 from Rattle.arm64_order.specs.Graph use Kind, acquire_load, fence, load_fence, plain_load, plain_store, release_store, swap_load, swap_store
 from Rattle.arm64_order.specs.Lemmas.Feels use blank
 from Rattle.arm64_order.specs.Lemmas.Stepped use Does, Steps, loads, is_order, is_remake, quiet, remakes, stores, updates as updates_it
@@ -22,7 +23,7 @@ from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 use std.Option
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 abbrev pub is_ldar : Op → Bool
 is_ldar (chip (richer (load_acquire _ _ _))) = true
@@ -35,6 +36,7 @@ is_stlr _ = false
 -- An update in a call is of the kernel's table.
 abbrev pub is_kernels : Op → Bool
 is_kernels (pages _ _) = true
+is_kernels (mapping _) = true
 is_kernels _ = false
 
 abbrev pub in_kind : Op → Option Access → Does
@@ -52,11 +54,12 @@ abbrev pub after : Option Op → Registers → (bytes : ℕ → ℕ) → Machine
 after none _ bytes = record { registers = blank; bytes = bytes }
 after (some i) s bytes = carries_out i (record { registers = s; bytes = bytes })
 
--- A granted `pthread_create`, and the number that the new thread gets: a thread is at a place that stands for that call, and the
--- system's answer is 0.
-abbrev pub spawns_at : (word_at : (address : ℕ) → ℕ) (is_spawn : (address : ℕ) → Bool) → Registers → Option ℕ
-spawns_at word_at is_spawn s =
-    cond (is_spawn s.pc && eqb (word_at s.pc) call_of_others && eqb (answer s 0) 0) (some (answer s 71)) none
+-- A granted `pthread_create`, and the number that the new thread gets: a thread is at the first step of that call, and the `int` that the
+-- system answers is 0. Whether X1 is null isn't asked here: a call with attributes starts a thread too, and `FromRun.no_attributes` in
+-- `GatedRun` rules it out of the runs.
+abbrev pub spawns_at : (word_at : (address : ℕ) → ℕ) → Registers → Option ℕ
+spawns_at word_at s =
+    cond (eqb (word_at s.pc) to_create && eqb (answer s 0 % 2 ^ 32) 0) (some (answer s 71)) none
 
 -- `DMB ISH` and `DMB ISHLD`, by their words. To one thread they are the same, so the model has one instruction for both and ISB.
 abbrev pub barrier_of : (word : ℕ) → Option Kind
@@ -68,11 +71,11 @@ is_known (some _) = true
 
 -- One that touches the program's memory or the table.
 abbrev pub is_memory_call : (word : ℕ) → Bool
-is_memory_call word = is_for_pages word
+is_memory_call word = eqb word to_map || eqb word to_map_zeros || is_for_pages word
 
 -- The other atomic accesses are a word's.
 pub in_calls : (word : ℕ) (s : Registers) → is_order (does (op_of word) s) ≡ true → is_memory_call word ≡ is_remake (does (op_of word) s)
-in_calls word s = go (eqb word call_of_others) refl (is_for_pages word) refl
+in_calls word s = by_map (eqb word to_map) refl (eqb word to_map_zeros) refl
   where
     by_kind : (i : Instr) (access : Option Access) → false ≡ is_remake (in_kind (chip i) access)
     by_kind _ none = refl
@@ -102,11 +105,61 @@ in_calls word s = go (eqb word call_of_others) refl (is_for_pages word) refl
         by_answer false wrong = grind only wrong
 
     go : (other : Bool) → eqb word call_of_others ≡ other
-        → (of_page : Bool) → is_for_pages word ≡ of_page → is_order (does (op_of word) s) ≡ true
-        → is_memory_call word ≡ is_remake (does (op_of word) s)
-    go true one _ _ orders = grind only (one, orders)
-    go false one true two orders = rw (one, two) (of_pages (sizes_of word) (page_step word) (sym (rw (one, two) refl) ∙ orders))
-    go false one false two _ = rw (one, two) (by_word (decode word))
+        → (of_page : Bool) → is_for_pages word ≡ of_page → (create : Bool) → eqb word to_create ≡ create
+        → (tell : Bool) → eqb word to_tell ≡ tell → eqb word to_map ≡ false → eqb word to_map_zeros ≡ false
+        → is_order (does (op_of word) s) ≡ true → is_for_pages word ≡ is_remake (does (op_of word) s)
+    go true one _ _ _ _ _ _ _ _ orders = grind only (one, orders)
+    go false one true two _ _ _ _ _ _ orders = rw (one, two) (of_pages (sizes_of word) (page_step word) (sym (rw (one, two) refl) ∙ orders))
+    go false one false two true three _ _ _ _ _ = rw (one, two, three) refl
+    go false one false two false three true four _ _ _ = rw (one, two, three, four) refl
+    go false one false two false three false four map zeros _ = rw (one, two, three, four) (by_close (eqb word to_close) refl)
+      where
+        by_silent : (b : Bool) → is_silent word ≡ b
+            → false ≡ is_remake (does (cond b (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])) s)
+        by_silent true _ = refl
+        by_silent false _ = by_word (decode word)
+
+        by_start : (b : Bool) → eqb word to_map_start ≡ b
+            → false ≡ is_remake (does (cond b (some (mapping tells_start))
+              (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ]))) s)
+        by_start true _ = refl
+        by_start false _ = by_silent (is_silent word) refl
+
+        by_close : (b : Bool) → eqb word to_close ≡ b
+            → false ≡ is_remake (does (cond b (some closes)
+              (cond (eqb word to_map) (some (mapping asks_pages))
+              (cond (eqb word to_map_zeros) (some (mapping zeroes_pages))
+              (cond (eqb word to_map_start) (some (mapping tells_start))
+              (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))))) s)
+        by_close true _ = by_answer (eqb (answer s 0) 0)
+          where
+            by_answer : (b : Bool) → false ≡ is_remake (in_kind closes (some (writes (s.x 0 % 2 ^ 64)
+                (cond b ((s.x 1 % 2 ^ 64 + (2 ^ 14 - 1)) / 2 ^ 14 * 2 ^ 14) 0))))
+            by_answer _ = refl
+        by_close false _ = rw (map, zeros) (by_start (eqb word to_map_start) refl)
+
+    by_map : (map : Bool) → eqb word to_map ≡ map → (zeros : Bool) → eqb word to_map_zeros ≡ zeros
+        → is_order (does (op_of word) s) ≡ true → is_memory_call word ≡ is_remake (does (op_of word) s)
+    by_map true map _ _ orders =
+        let is : word ≡ to_map = grind_qf only map in
+        let taken : is_order (does (op_of to_map) s) ≡ true = subst (λ w. is_order (does (op_of w) s) ≡ true) is orders in
+        subst⁻¹ (λ w. is_memory_call w ≡ is_remake (does (op_of w) s)) is (by_answer (eqb (answer (asked s) 0) 0) taken)
+      where
+        by_answer : (b : Bool) → is_order (in_kind (mapping asks_pages) (cond b none (some (updates (table_at macos) (table_size macos))))) ≡ true
+            → true ≡ is_remake (in_kind (mapping asks_pages) (cond b none (some (updates (table_at macos) (table_size macos)))))
+        by_answer true wrong = grind only wrong
+        by_answer false _ = refl
+    by_map false _ true zeros orders =
+        let is : word ≡ to_map_zeros = grind_qf only zeros in
+        absurd (grind only (subst (λ w. is_order (does (op_of w) s) ≡ true) is orders))
+    by_map false map false zeros orders =
+        subst⁻¹ (λ b. b ≡ is_remake (does (op_of word) s)) (rw (map, zeros) refl)
+          (go (eqb word call_of_others) refl (is_for_pages word) refl (eqb word to_create) refl (eqb word to_tell) refl map zeros orders)
+
+-- What a call of `mprotect` does in the graph: the store, unless it failed.
+pub closing_at : (s : Registers)
+    → does (op_of to_close) s ≡ stores false (s.x 0 % 2 ^ 64) (cond (eqb (answer s 0) 0) ((s.x 1 % 2 ^ 64 + (2 ^ 14 - 1)) / 2 ^ 14 * 2 ^ 14) 0)
+closing_at _ = refl
 
 -- Only a CASAL may leave its store out.
 abbrev pub is_casal : Option Op → Bool

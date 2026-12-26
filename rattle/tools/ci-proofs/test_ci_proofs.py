@@ -541,7 +541,8 @@ echo "$step $2" >> "$(dirname "$0")/ran"
             try:
                 with contextlib.redirect_stdout(said), self.assertRaises(SystemExit) as end: ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
             finally: ci_proofs.faults = faults
-            self.assertEqual(end.exception.code, 10)
+            self.assertEqual(end.exception.code, 0)
+            self.assertIn("\nfull: no. Commit", said.getvalue())
             self.assertIn(f"ACCEPTED, {ran} OF {ran + tables} STEPS REUSED from runs 1, BUT THIS IS NO FULL CHECK FROM NOTHING", said.getvalue().splitlines()[0])
             print(f"\n{ran} steps of a ground job, all taken by a second run")
 
@@ -595,7 +596,7 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 said = io.StringIO()
                 with unittest.mock.patch.object(hardware, "take", take), unittest.mock.patch.multiple(ci_proofs, TOGETHER=together, broken=lambda *_: []), contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as end:
                     ci_proofs.verdict(["hardware"], at + "/results", at + "/needs")
-                self.assertEqual(end.exception.code, code or 10, said.getvalue()[:900])
+                self.assertEqual(end.exception.code, code, said.getvalue()[:900])
                 self.assertEqual(f"is from run {its['run']}, as nothing that it rests on has changed" in said.getvalue().splitlines()[0], not code)
 
     def test_what_makes_a_step_run_again(self):
@@ -702,12 +703,34 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 ci_proofs.verdict(list(ci_proofs.PARTS), at + "/results", at + "/needs")
             self.assertEqual(end.exception.code, 0)
             self.assertIn("its steps saw the runner's whole environment", heard.getvalue())
-            for parts, fault, code in (["arm64"], [], 10), (list(ci_proofs.PARTS), ["one"], 1):
+            for parts, fault, code in (["arm64"], [], 0), (list(ci_proofs.PARTS), ["one"], 1):
                 with unittest.mock.patch.multiple(ci_proofs, TOGETHER=True, faults=lambda *_: [], broken=lambda *_: fault), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as end:
                     ci_proofs.verdict(parts, at + "/results", at + "/needs")
                 self.assertEqual(end.exception.code, code)
             self.assertTrue(heard.getvalue().startswith("## ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM NOTHING: 1 of 2 steps ran now, and 1 are from runs 1"), heard.getvalue()[:300])
             self.assertIn("Whether the new one accepts them is said by the next full run", heard.getvalue())
+
+    def test_a_green_run_says_whether_it_is_the_full_check(self):
+        """No fault ends green, whatever ran. `full` is yes only for every part with no step of an earlier run, and no release takes another."""
+        with tempfile.TemporaryDirectory() as at:
+            os.makedirs(at + "/results"); put(at + "/needs", "{}")
+            ran = {"job": "arm64-ground", "commands": [["one theorem", 0, 1, 1, 1]], "steps": {}, "used": {}, "reused": {}, "kept": {}}
+            taken = ran | {"commands": [["one theorem (reused)", 0, 0, 0, 0]], "reused": {"one theorem": "1"}}
+            every = list(ci_proofs.PARTS)
+            for what, result, parts, fault, code, full, short in (("all, from nothing", ran, every, [], 0, "yes", "ACCEPTED, 0 of 1 steps reused, the full check"),
+                                                                 ("a step taken", taken, every, [], 0, "no", "ACCEPTED, 1 of 1 steps reused, no full check from nothing"),
+                                                                 ("only a part", ran, ["arm64"], [], 0, "no", "ACCEPTED, 0 of 1 steps reused, no full check from nothing"),
+                                                                 ("a fault", ran, every, ["one"], 1, "no", "FAILED")):
+                with self.subTest(what):
+                    put(at + "/results/a.json", json.dumps(result)); put(at + "/output", "")
+                    with unittest.mock.patch.object(ci_proofs, "faults", lambda *_: fault), unittest.mock.patch.object(ci_proofs, "other_scripts", lambda _: []), unittest.mock.patch.object(ci_proofs, "told_library", lambda _: []), \
+                         unittest.mock.patch.dict(os.environ, {"COMMIT": "c" * 40, "RUN": "2", "GITHUB_OUTPUT": at + "/output", "GITHUB_STEP_SUMMARY": ""}), contextlib.redirect_stdout(io.StringIO()) as heard, self.assertRaises(SystemExit) as end:
+                        ci_proofs.verdict(parts, at + "/results", at + "/needs")
+                    self.assertEqual((end.exception.code, text_of(at + "/output")), (code, f"said={short}\nfull={full}\n"))
+                    self.assertIn(f"\nfull: {full}. Commit", heard.getvalue())
+            flow = text_of(os.path.join(ci_proofs.REPO, ".github/workflows/ci-proofs.yml"))
+            self.assertIn('name: "${{ needs.verdict.outputs.said }} (full: ${{ needs.verdict.outputs.full }})"', flow)
+            self.assertIn("id: verdict", flow)
 
     def test_what_the_report_says(self):
         """Each origin is told as the entry has it. An old entry says nothing about it, and neither does the report, unless pin.json names its run."""
@@ -763,7 +786,10 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                                     ("quick/src/encode/words.rt", "pub fn release<level l>", "pub fn more<level l>(out: &mut Encoder) {}\npub fn release<level l>", "is written for"),
                                     ("specs/Encoding.antt", "pop_word = 0xF8408490", "popping = 0xF8408490", "a return that pops 16 bytes"),
                                     ("darwin/lemmas/Example.antt", "are_outside", "lie_outside", "declares calls_are_outside"),
-                                    ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove")):
+                                    ("arm64/statements.tsv", "Rattle-assembler-", "Rattle-a_gone_crate-", "which the script doesn't prove"),
+                                    # A row that `|=` adds, and one that `solved` changes.
+                                    ("darwin/lemmas/Correct.antt", "end + 65536 ≤ process.registers.sp", "end + 1 ≤ process.registers.sp", "a stack below a program with arguments"),
+                                    ("darwin/lemmas/Loading.antt", "rw outside refl", "rw outer refl", "a pointer in the first page")):
             with self.subTest(said): self.assertIn(said, "\n".join(told(lambda path, text: text.replace(old, new) if path.endswith(end) else text)))
         # A name that no source has, as in the two rows that run 51665253872 didn't count. One that the row declares itself passes.
         word = "pop_word = 0xF8408490"

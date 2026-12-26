@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Which generator compiles a function, for a build that optimizes: O3, then Quick for what O3 declines, then the baseline for
+//! what Quick declines too. The contract of `ProvedBackend` is all that's said of the code, whoever made it.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total(derives)]
+#![never_panics]
+
+use base::ItemId;
+use codegen::ProvedBackend;
+use fallback::{Cause, Loss};
+use flat::Backend as Quick;
+use layout::Layouts;
+use mir::Function;
+use o3_worker::Worker;
+use x64_backend::{Compiled, Signatures};
+
+/// Who got the last function, and why those before it declined.
+#[derive(Clone, Copy)]
+pub enum By {
+    O3,
+    /// With why O3 declined.
+    Quick(Cause),
+    /// With why Quick declined. The baseline generator compiles it.
+    Baseline(Cause),
+}
+
+#[derive(Drop)]
+pub struct Chosen {
+    worker: Worker,
+    quick: Quick,
+    last: By,
+    from_o3: usize,
+    from_quick: usize,
+    from_baseline: usize,
+}
+
+impl Chosen {
+    pub fn new(worker: Worker) -> Chosen {
+        Chosen {
+            worker,
+            quick: Quick::new(),
+            last: By::O3,
+            from_o3: 0,
+            from_quick: 0,
+            from_baseline: 0,
+        }
+    }
+
+    /// One for each worker.
+    pub fn several(workers: Vec<Worker>) -> Vec<Chosen> {
+        let mut all = Vec::new();
+        for worker in workers {
+            all.push(Chosen::new(worker));
+        }
+        all
+    }
+
+    /// Who got the function that `compile_proved` was last offered.
+    pub fn last(&self) -> By {
+        self.last
+    }
+
+    /// The same, for what it has been offered: how many O3 compiled, how many Quick, and how many are left to the baseline.
+    pub fn counts(&self) -> (usize, usize, usize) {
+        (self.from_o3, self.from_quick, self.from_baseline)
+    }
+
+    /// How many values the function that O3 has just compiled keeps in its frame.
+    pub fn spilled(&self) -> u32 {
+        self.worker.spilled()
+    }
+
+    /// What the function that O3 has just compiled lost in `simplify`, and why.
+    pub fn unsimplified(&self) -> Option<(Loss, Cause)> {
+        self.worker.unsimplified()
+    }
+
+    pub fn into_worker(self) -> Worker {
+        let Chosen { worker, .. } = self;
+        worker
+    }
+}
+
+impl ProvedBackend for Chosen {
+    fn compile_proved<'a>(
+        &mut self,
+        id: ItemId,
+        function: &'a Function<'a>,
+        layouts: &'a Layouts<'a>,
+        signatures: &'a Signatures<'a>,
+    ) -> Option<Compiled> {
+        match self.worker.compile(id, function, layouts, signatures) {
+            Ok(compiled) => {
+                self.from_o3 = self.from_o3.saturating_add(1);
+                self.last = By::O3;
+                Some(compiled)
+            }
+            Err(declined) => {
+                let cause = self.worker.cause_of(declined);
+                let compiled = self.quick.compile(id, function, layouts, signatures);
+                if compiled.is_some() {
+                    self.from_quick = self.from_quick.saturating_add(1);
+                    self.last = By::Quick(cause);
+                } else {
+                    self.from_baseline = self.from_baseline.saturating_add(1);
+                    self.last = By::Baseline(self.quick.cause());
+                }
+                compiled
+            }
+        }
+    }
+}

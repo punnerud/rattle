@@ -1,0 +1,147 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The words of a part of the start, where a linked program has them. A part's lemma names the words that it runs, and
+-- `begin.rt`'s words hold them between the calls and the addresses, which the linker fills in. So a run of words that no
+-- relocation touches is there as it is written.
+
+use Rattle.core.specs.Numbers.Bits
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, has_words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use HasCode
+from Rattle.assembler.specs.Lemmas.Appends use code_bytes-append, split_text
+from Rattle.assembler.specs.Loaded use Detours, HasText, IsLoaded, Linked, routed, through
+from Rattle.object.specs.Code use Code, fill, little_endian, relocate, width
+from Rattle.object.specs.Lemmas.Relocate use fill-after, fill-append, length-fill, length-little_endian
+from Rattle.object.types use
+    AdrpAdd, Branch26,
+    relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Written use bytes_of
+from RattleFunction.Processor use Image
+from native.List use length, length-append
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The spec's bytes of a word are the encoder's.
+same_bytes : (count n : ℕ) → Bits.little_endian count n ≡ little_endian count n
+unfolding little_endian
+same_bytes zero _ = refl
+same_bytes (suc count) n = ap (λ (more : List ℕ). n % 256 ∷ more) (same_bytes count (n / 256))
+
+pub bytes_of_is : (words : List ℕ) → bytes_of words ≡ code_bytes words
+unfolding code_bytes
+bytes_of_is [] = refl
+bytes_of_is (first ∷ rest) =
+    ap (λ (head : List ℕ). head ++ bytes_of rest) (same_bytes 4 first)
+    ∙ ap (λ (more : List ℕ). little_endian 4 first ++ more) (bytes_of_is rest)
+
+pub size_of_words : (words : List ℕ) → length (code_bytes words) ≡ 4 * length words
+unfolding code_bytes
+size_of_words [] = refl
+size_of_words (word ∷ rest) =
+    omega only (size_of_words rest, length-append (little_endian 4 word) (code_bytes rest),
+      length-little_endian 4 word)
+
+-- No relocation changes a byte from `from` up to `to`. The start's are all calls and addresses.
+abbrev pub Clear : (from to : ℕ) → List (Relocation Symbol) → Type 0
+Clear _ _ [] = Unit
+Clear from to (first ∷ rest) =
+    ((first.field ≡ Branch26) ⊎ (first.field ≡ AdrpAdd))
+    × ((first.offset + width first.field ≤ from) ⊎ (to ≤ first.offset))
+    × Clear from to rest
+
+-- A stub on the way changes how a field is filled, not where it ends.
+pub same_width : (gap : Option ℕ) (field : Field)
+    → (field ≡ Branch26) ⊎ (field ≡ AdrpAdd)
+    → width (through gap field) ≡ width field
+same_width none field _ = refl
+same_width (some gap) field (inl is) =
+    subst⁻¹ (λ (it : Field). width (through (some gap) it) ≡ width it) is refl
+same_width (some gap) field (inr is) =
+    subst⁻¹ (λ (it : Field). width (through (some gap) it) ≡ width it) is refl
+
+mod _ (address : Symbol → ℕ) (detours : Detours) (base : ℕ) where
+  pub keeps_apart : (relocations : List (Relocation Symbol)) (front segment back : List ℕ)
+      → Clear (length front) (length front + length segment) relocations
+      → (new_front : List ℕ) × (new_back : List ℕ)
+        × (length new_front ≡ length front)
+        × (relocate address base (map (routed detours base) relocations) (front ++ segment ++ back)
+            ≡ new_front ++ segment ++ new_back)
+  keeps_apart [] front segment back _ = (front, back, refl, refl)
+  keeps_apart (first ∷ rest) front segment back (kind, inl before, clear) =
+      let field = through (detours (base + first.offset)) first.field in
+      let place = base + first.offset in
+      let target = address first.target in
+      let fits : first.offset + width field ≤ length front =
+        rw (same_width (detours (base + first.offset)) first.field kind) before in
+      let filled = fill field first.offset place target front in
+      let size : length filled ≡ length front =
+        length-fill first.offset place target front field fits in
+      let step : fill field first.offset place target (front ++ segment ++ back)
+            ≡ filled ++ segment ++ back =
+        ap (λ (bytes : List ℕ). fill field first.offset place target bytes)
+          (append_assoc front segment back)
+        ∙ fill-append first.offset place target front field (segment ++ back) fits
+        ∙ sym (append_assoc filled segment back) in
+      let more = keeps_apart rest filled segment back
+            (subst⁻¹ (λ (n : ℕ). Clear n (n + length segment) rest) size clear) in
+      (more.0, more.1, more.2 ∙ size,
+        ap (λ (bytes : List ℕ). relocate address base (map (routed detours base) rest) bytes) step
+        ∙ more.3)
+  keeps_apart (first ∷ rest) front segment back (_, inr after, clear) =
+      let field = through (detours (base + first.offset)) first.field in
+      let place = base + first.offset in
+      let target = address first.target in
+      let kept = front ++ segment in
+      let ahead = first.offset - (length front + length segment) in
+      let is_at : first.offset ≡ length kept + ahead =
+        omega only (after, length-append front segment) in
+      let filled = fill field ahead place target back in
+      let step : fill field first.offset place target (front ++ segment ++ back)
+            ≡ front ++ segment ++ filled =
+        ap (λ (offset : ℕ). fill field offset place target (kept ++ back)) is_at
+        ∙ fill-after ahead place target back field kept in
+      let more = keeps_apart rest front segment filled clear in
+      (more.0, more.1, more.2,
+        ap (λ (bytes : List ℕ). relocate address base (map (routed detours base) rest) bytes) step
+        ∙ more.3)
+
+-- The words `segment` of a routine that is loaded at `base`, where no relocation touches them.
+pub words_at : {image : Image} {linked : Linked} {base : ℕ} {code : Code}
+    (front segment back : List ℕ)
+    → HasCode image linked
+    → IsLoaded linked base code
+    → code.bytes ≡ bytes_of (front ++ segment ++ back)
+    → AreWords segment
+    → Clear (4 * length front) (4 * length front + 4 * length segment) code.relocations
+    → HasWords image (base + 4 * length front) segment
+words_at {image} {linked} {base} {code} front segment back has_code loaded is are_words clear =
+    let first = code_bytes front in
+    let middle = code_bytes segment in
+    let last = code_bytes back in
+    let front_size = size_of_words front in
+    let segment_size = size_of_words segment in
+    let parts : code.bytes ≡ first ++ middle ++ last =
+      is ∙ bytes_of_is (front ++ segment ++ back)
+      ∙ code_bytes-append (front ++ segment) back
+      ∙ ap (λ (more : List ℕ). more ++ last) (code_bytes-append front segment) in
+    let apart = keeps_apart linked.address loaded.detours base code.relocations first middle last
+          (subst⁻¹ (λ (n : ℕ). Clear n (n + length middle) code.relocations) front_size
+            (subst⁻¹ (λ (n : ℕ). Clear (4 * length front) (4 * length front + n) code.relocations)
+              segment_size clear)) in
+    let new_front = apart.0 in
+    let new_back = apart.1 in
+    let text : HasText linked.text base (new_front ++ middle ++ new_back) =
+      subst (HasText linked.text base)
+        (ap (λ (bytes : List ℕ).
+            relocate linked.address base (map (routed loaded.detours base) code.relocations) bytes)
+          parts
+        ∙ apart.3)
+        loaded.has_text in
+    let there = (split_text new_front middle (split_text (new_front ++ middle) new_back text).0).1 in
+    let place : base + length new_front ≡ base + 4 * length front =
+      omega only (apart.2, front_size) in
+    has_words image linked segment (base + 4 * length front) has_code
+      (subst (λ (at : ℕ). HasText linked.text at middle) place there) are_words

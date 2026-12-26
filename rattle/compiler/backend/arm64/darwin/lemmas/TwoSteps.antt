@@ -1,0 +1,282 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The two steps of `pthread_create` in turns, held against macOS's account of the same call.** In turns (`Calls` in `order`) the call
+-- goes to its second place with its registers as they were, and the second step writes 8 bytes at X0 and leaves `returned_from_others`.
+-- `writes_id_holds` is `WritesID`, which `theorems` asks, from `WritesId` and `MayWriteId`.
+-- The process has `Created`, the answer of the kernel, and then `WritesId`, the write and the return. Here both are met at once, by the
+-- registers `writer`, when the thread asks with the arguments that it called with (`PassesArguments`): `KeepsCallers` alone doesn't say
+-- that, as it was made for calls whose arguments are in the service itself. The new thread's registers must be ones that `Begins` allows.
+--
+-- This shows that the premises of a start can be met together. It doesn't say that a kernel gives these answers.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use
+    IsPlain, Leaves, MayCallOnItself, WritesStart, gives_start, MayCallQuietly, MayWriteId, Quiet, WritesId, adds_zero, asks_error, darwin_chip, detaches_itself,
+    opens_map, tells_self, tells_task
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
+from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_steps
+from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart
+from Rattle.arm64_theorems.specs.Lemmas.Wider use wider
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleLanguage.Options use is_some
+from RattleThreads.Buffers use lets_write
+from RattleThreads.Machine use Host
+from Rattle.assembler.specs.Machine use load
+from Rattle.arm64_darwin.specs.Threads use Begins, Created, IsAnswer
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, map_code, no_pages, not_mapped, returned_from_others, start_written
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use KeepsCallers, PassesArguments
+from Rattle.arm64_theorems.specs.Lemmas.Told use WritesID
+from RattleFunction.Processor use Rights, atomic, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use in_range, range
+from native.Bool use eqb, ltb
+from std.Bool use Bool, ◌&&◌, cond, false, false≢true, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Where the process has the thread once the kernel has answered: what it will return with, but for the place that it goes on at, the place
+-- of the ID, and X30.
+abbrev pub writer : (quiet : Quiet) (s : Registers) → Registers
+writer quiet s = record (returned_from_others s) {
+  pc = quiet.writes_id;
+  x = λ n. cond (eqb n 30) (s.x 30) (cond (eqb n 35) (s.x 0 % 2 ^ 64) ((returned_from_others s).x n));
+}
+
+mod _ (quiet : Quiet) (s asker : Registers) (keeps : KeepsCallers s asker) (passes : PassesArguments s asker) where
+  -- The kernel's answer, as the program in turns has it in its answers.
+  pub is_created : (result : ℤ) → IsAnswer result (answer s 0) → Created quiet asker result (writer quiet s)
+  is_created result gives = record {
+    to_write = refl;
+    place = sym (ap_mod (passes.passes 0 omega));
+    gives = gives;
+    returns_later = sym (ap_mod keeps.link);
+    keeps_stack = sym keeps.stack;
+    keeps = λ n is. kept n is (grind_qf only is) (grind_qf only is);
+    keeps_doubles = λ n low high. doubles n low high;
+  }
+    where
+      ap_mod : {one other : ℕ} → one ≡ other → one % 2 ^ 64 ≡ other % 2 ^ 64
+      ap_mod is = rw is refl
+
+      kept : (n : ℕ) → Rattle.arm64_darwin.specs.System.is_kept n ≡ true → 19 ≤ n → n < 30 → (writer quiet s).x n ≡ asker.x n
+      kept n _ low high =
+          let not_link : eqb n 30 ≡ false = grind_qf only high in
+          let not_place : eqb n 35 ≡ false = grind_qf only high in
+          let not_answer : eqb n 0 ≡ false = grind_qf only low in
+          let few : ltb n 32 ≡ true = grind_qf only high in
+          let kept_here : ltb 18 n && ltb n 30 ≡ true = grind_qf only (low, high) in
+          let back : (writer quiet s).x n ≡ s.x n = rw (not_link, not_place, not_answer, few, kept_here) refl in
+          back ∙ sym (keeps.kept n low high)
+
+      doubles : (n : ℕ) → 8 ≤ n → n < 16 → (writer quiet s).q n % 2 ^ 64 ≡ asker.q n % 2 ^ 64
+      doubles n low high =
+          let is_low : ltb 7 n && ltb n 16 ≡ true = grind_qf only (low, high) in
+          let back : (writer quiet s).q n ≡ s.q n % 2 ^ 64 + 2 ^ 64 * answer s (32 + n) = rw is_low refl in
+          let same : asker.q n ≡ s.q n = keeps.doubles n low high in
+          rw (back, same) (grind_qf only)
+
+  -- The new thread: a kernel may give it registers that begin at the routine with the argument that the parent passed.
+  pub begins : (child : Registers) → child.pc ≡ s.x 2 % 2 ^ 64 → child.x 0 ≡ s.x 3 % 2 ^ 64 → child.sp % 16 ≡ 0 → Begins asker child
+  begins child at_routine has_argument is_aligned = record {
+    at_routine = at_routine ∙ rw (passes.passes 2 omega) refl;
+    has_argument = has_argument ∙ rw (passes.passes 3 omega) refl;
+    is_aligned = is_aligned;
+  }
+
+-- The write and the return, to the registers that the second step leaves in turns.
+pub writes_it : (quiet : Quiet) (s : Registers) (bytes other : ℕ → ℕ)
+    → ((address : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) address ≡ false → other address ≡ bytes address)
+    → ((address : ℕ) → bytes address < 256 → other address < 256)
+    → WritesId quiet
+        (record { registers = writer quiet s; bytes = bytes }) (record { registers = returned_from_others s; bytes = other })
+writes_it quiet s bytes other others are_bytes = record {
+  is_there = refl;
+  leaves = record {
+    to_caller = refl;
+    stack = refl;
+    registers = λ n is. stays_as n (grind_qf only is) (grind_qf only is);
+    number = refl;
+    place = refl;
+    doubles = λ _ _ _. refl;
+  };
+  answer = refl;
+  others = others;
+  are_bytes = are_bytes;
+}
+  where
+    stays_as : (n : ℕ) → 19 ≤ n → n < 30 → (returned_from_others s).x n ≡ (writer quiet s).x n
+    stays_as n low high =
+        let not_link : eqb n 30 ≡ false = grind_qf only high in
+        let not_place : eqb n 35 ≡ false = grind_qf only high in
+        sym (rw (not_link, not_place) refl)
+
+-- **What `theorems` asks of the place where the ID is written** holds of macOS's account: the only thing that may run there is that write.
+mod _ (quiet : Quiet) (abi : Running.Abi (wider (silent_steps quiet))) (host : Host (processor_of (wider (silent_steps quiet)) abi))
+    (s : Registers) (apart : WritesApart quiet) (outside : host.image.bytes quiet.writes_id ≡ none) where
+  may_write : (rights : Rights) (bytes : ℕ → ℕ)
+      → (darwin_chip quiet).MayRun host.image rights (record { registers = writer quiet s; bytes = bytes })
+      → MayWriteId rights (s.x 0 % 2 ^ 64)
+  may_write rights bytes (inl (_, _, (next, _, _))) = absurd (no_function quiet host.image next.has_word outside)
+  may_write rights bytes (inr (inl (_, _, which))) = absurd (not_quiet which)
+    where
+      not_quiet : MayCallQuietly quiet.has_room quiet (writer quiet s) ⊎ MayCallOnItself quiet (writer quiet s) → ⊥
+      not_quiet (inl (_, inl there)) = apart.id_isnt asks_error refl there
+      not_quiet (inl (_, inr (inl (there, _)))) = apart.id_isnt adds_zero refl there
+      not_quiet (inl (_, inr (inr computes))) = false≢true (sym (ap is_some apart.id_computes_nothing) ∙ computes)
+      not_quiet (inr (_, inl there)) = apart.id_isnt tells_self refl there
+      not_quiet (inr (_, inr (there, _))) = apart.id_isnt detaches_itself refl there
+  may_write rights bytes (inr (inr (inl (_, _, may)))) = may
+  may_write rights bytes (inr (inr (inr (_, may)))) = absurd (elim may [
+    | inl (there, _, _) ↦ apart.id_isnt tells_task refl there
+    | inr (inl (there, _, _, _)) ↦ apart.id_isnt opens_map refl there
+    | inr (inr (there, _)) ↦ apart.are_two there
+  ])
+
+  pub writes_id_holds : host.kernel.service_at (writer quiet s) ≡ none
+      → WritesID (silent_steps quiet) abi host s (writer quiet s)
+  writes_id_holds unserved = record {
+    asks_nothing = unserved;
+    may = λ rights bytes runs. may_as rights (may_write rights bytes runs);
+    steps = λ rights bytes other runs others inside.
+        inr (inr (inl (outside, writes_it quiet s bytes other others (λ a low. are_bytes bytes other others inside a low))));
+  }
+    where
+      may_as : (rights : Rights) → MayWriteId rights (s.x 0 % 2 ^ 64)
+          → IsPlain rights × ((a : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ true → lets_write rights a ≡ true)
+      may_as (plain _ _) may = (tt, may)
+      may_as (atomic _) never = absurd never
+
+      are_bytes : (bytes other : ℕ → ℕ)
+          → ((a : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ false → other a ≡ bytes a)
+          → ((a : ℕ) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ true → other a ≡ answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256)
+          → (a : ℕ) → bytes a < 256 → other a < 256
+      are_bytes bytes other others inside a low = go (in_range (range (s.x 0 % 2 ^ 64) 8) a) refl
+        where
+          go : (b : Bool) → in_range (range (s.x 0 % 2 ^ 64) 8) a ≡ b → other a < 256
+          go false is = subst⁻¹ (◌< 256) (others a is) low
+          go true is = subst⁻¹ (◌< 256) (inside a is) (omega only)
+
+-- ## The third step of the mapping call, as the ID's write on other registers (`start_written` in `Calls`)
+
+abbrev pub mapped_writer : (quiet : Quiet) (s : Registers) → Registers
+mapped_writer quiet s = record (returned_from_others (start_written s)) {
+  pc = quiet.tells_map;
+  x = λ n. cond (eqb n 30) (s.x 30) (cond (eqb n 37) (s.x 1 % 2 ^ 64) (cond (eqb n 38) (s.x 0) ((returned_from_others (start_written s)).x n)));
+}
+
+mod _ (quiet : Quiet) (abi : Running.Abi (wider (silent_steps quiet))) (host : Host (processor_of (wider (silent_steps quiet)) abi))
+    (s : Registers) (apart : WritesApart quiet) (outside : host.image.bytes quiet.tells_map ≡ none)
+    (is_word : s.x 0 < 2 ^ 64) where
+  may_tell : (rights : Rights) (bytes : ℕ → ℕ)
+      → (darwin_chip quiet).MayRun host.image rights (record { registers = mapped_writer quiet s; bytes = bytes })
+      → MayWriteId rights (s.x 1 % 2 ^ 64)
+  may_tell rights bytes (inl (_, _, (next, _, _))) = absurd (no_function quiet host.image next.has_word outside)
+  may_tell rights bytes (inr (inl (_, _, which))) = absurd (not_quiet which)
+    where
+      not_quiet : MayCallQuietly quiet.has_room quiet (mapped_writer quiet s) ⊎ MayCallOnItself quiet (mapped_writer quiet s) → ⊥
+      not_quiet (inl (_, inl there)) = apart.start_isnt asks_error refl there
+      not_quiet (inl (_, inr (inl (there, _)))) = apart.start_isnt adds_zero refl there
+      not_quiet (inl (_, inr (inr computes))) = false≢true (sym (ap is_some apart.start_computes_nothing) ∙ computes)
+      not_quiet (inr (_, inl there)) = apart.start_isnt tells_self refl there
+      not_quiet (inr (_, inr (there, _))) = apart.start_isnt detaches_itself refl there
+  may_tell rights bytes (inr (inr (inl (_, there, _)))) = absurd (apart.are_two (sym there))
+  may_tell rights bytes (inr (inr (inr (_, may)))) = elim may [
+    | inl (there, _, _) ↦ absurd (apart.start_isnt tells_task refl there)
+    | inr (inl (there, _, _, _)) ↦ absurd (apart.start_isnt opens_map refl there)
+    | inr (inr (_, may)) ↦ may
+  ]
+
+  abbrev Put : (bytes other : ℕ → ℕ) → Type 0
+  Put bytes other =
+      ((a : ℕ) → in_range (range (s.x 1 % 2 ^ 64) 8) a ≡ false → other a ≡ bytes a)
+      × ((a : ℕ) → in_range (range (s.x 1 % 2 ^ 64) 8) a ≡ true
+          → other a ≡ answer (start_written s) (72 + (a - s.x 1 % 2 ^ 64)) % 256)
+
+  load_digits : {p : ℕ} {other : ℕ → ℕ}
+      → ((k : ℕ) → k < 8 → other (p + k) ≡ s.x 0 / 256 ^ k % 256)
+      → load 8 p other ≡ s.x 0
+  unfolding load
+  load_digits {p = p} {other = other} digit =
+      let at : (k : ℕ) (address : ℕ) → k < 8 → address ≡ p + k → other address ≡ s.x 0 / 256 ^ k % 256 =
+        λ k address low is. ap other is ∙ digit k low in
+      omega only (at 0 p omega omega, at 1 (p + 1) omega omega, at 2 (p + 1 + 1) omega omega, at 3 (p + 1 + 1 + 1) omega omega,
+        at 4 (p + 1 + 1 + 1 + 1) omega omega, at 5 (p + 1 + 1 + 1 + 1 + 1) omega omega,
+        at 6 (p + 1 + 1 + 1 + 1 + 1 + 1) omega omega, at 7 (p + 1 + 1 + 1 + 1 + 1 + 1 + 1) omega omega, is_word)
+
+  -- With pages, the 8 bytes read back as their start.
+  reads_back : (bytes other : ℕ → ℕ) → Put bytes other → eqb (s.x 0) no_pages ≡ false → load 8 (s.x 1 % 2 ^ 64) other ≡ s.x 0
+  reads_back bytes other put has =
+      let p = s.x 1 % 2 ^ 64 in
+      let digit : (k : ℕ) → k < 8 → other (p + k) ≡ s.x 0 / 256 ^ k % 256 = λ k low.
+        let inside : in_range (range p 8) (p + k) ≡ true = grind_qf only low in
+        let back : p + k - p ≡ k = omega in
+        let among : ltb 199 (128 + (72 + k)) && ltb (128 + (72 + k)) 208 && not false ≡ true = grind_qf only low in
+        put.1 (p + k) inside ∙ ap (λ j. answer (start_written s) (72 + j) % 256) back ∙ rw (has, among) (grind_qf only) in
+      load_digits digit
+
+  writes_start : (bytes other : ℕ → ℕ) → Put bytes other
+      → ((address : ℕ) → bytes address < 256 → other address < 256)
+      → WritesStart quiet (record { registers = mapped_writer quiet s; bytes = bytes })
+          (record { registers = returned_from_others (start_written s); bytes = other })
+  writes_start bytes other put are_bytes = record {
+    is_there = refl;
+    leaves = record {
+      to_caller = refl;
+      stack = refl;
+      registers = λ n is. stays_as n (grind_qf only is) (grind_qf only is);
+      number = refl;
+      place = refl;
+      doubles = λ _ _ _. refl;
+    };
+    answer = refl;
+    start = λ fine. go (eqb (s.x 0) no_pages) refl fine;
+    others = put.0;
+    are_bytes = are_bytes;
+  }
+    where
+      stays_as : (n : ℕ) → 19 ≤ n → n < 30 → (returned_from_others (start_written s)).x n ≡ (mapped_writer quiet s).x n
+      stays_as n low high =
+          let not_link : eqb n 30 ≡ false = grind_qf only high in
+          let not_place : eqb n 37 ≡ false = grind_qf only high in
+          let not_start : eqb n 38 ≡ false = grind_qf only high in
+          sym (rw (not_link, not_place, not_start) refl)
+
+      go : (b : Bool) → eqb (s.x 0) no_pages ≡ b → map_code s % 2 ^ 32 ≡ 0
+          → load 8 (s.x 1 % 2 ^ 64) other ≡ s.x 0
+      go false is _ = reads_back bytes other put is
+      go true is fine = absurd (never (eqb (answer s 70 % 2 ^ 32) 0) refl
+          (subst (λ b. cond b (not_mapped s) 0 % 2 ^ 32 ≡ 0) is fine))
+        where
+          never : (b : Bool) → eqb (answer s 70 % 2 ^ 32) 0 ≡ b → not_mapped s % 2 ^ 32 ≡ 0 → ⊥
+          never true zero wrong = grind only (subst (λ b. cond b 1 (answer s 70) % 2 ^ 32 ≡ 0) zero wrong)
+          never false nonzero wrong = grind only (nonzero, subst (λ b. cond b 1 (answer s 70) % 2 ^ 32 ≡ 0) nonzero wrong)
+
+  -- **What `theorems` asks of the place where the ID is written**, on the registers `start_written s`, is macOS's write of the start.
+  pub writes_start_holds : host.kernel.service_at (mapped_writer quiet s) ≡ none
+      → WritesID (silent_steps quiet) abi host (start_written s) (mapped_writer quiet s)
+  writes_start_holds unserved = record {
+    asks_nothing = unserved;
+    may = λ rights bytes runs. may_as rights (may_tell rights bytes runs);
+    steps = λ rights bytes other runs others inside.
+        inr (inr (inr (outside, gives_start (writes_start bytes other (others, inside)
+          (λ a low. are_bytes bytes other others inside a low)))));
+  }
+    where
+      may_as : (rights : Rights) → MayWriteId rights (s.x 1 % 2 ^ 64)
+          → IsPlain rights × ((a : ℕ) → in_range (range (s.x 1 % 2 ^ 64) 8) a ≡ true → lets_write rights a ≡ true)
+      may_as (plain _ _) may = (tt, may)
+      may_as (atomic _) never = absurd never
+
+      are_bytes : (bytes other : ℕ → ℕ)
+          → ((a : ℕ) → in_range (range (s.x 1 % 2 ^ 64) 8) a ≡ false → other a ≡ bytes a)
+          → ((a : ℕ) → in_range (range (s.x 1 % 2 ^ 64) 8) a ≡ true
+              → other a ≡ answer (start_written s) (72 + (a - s.x 1 % 2 ^ 64)) % 256)
+          → (a : ℕ) → bytes a < 256 → other a < 256
+      are_bytes bytes other others inside a low = go (in_range (range (s.x 1 % 2 ^ 64) 8) a) refl
+        where
+          go : (b : Bool) → in_range (range (s.x 1 % 2 ^ 64) 8) a ≡ b → other a < 256
+          go false is = subst⁻¹ (◌< 256) (others a is) low
+          go true is = subst⁻¹ (◌< 256) (inside a is) (omega only)

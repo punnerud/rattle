@@ -1,0 +1,226 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start's moves of SP, as steps of `Early` on `starting_chip`, and what its calls that ask for sizes leave.
+
+use Arm64.Execute
+use Arm64.RicherRuns
+from Arm64.Decode use Instr, decode, decode_more
+from Arm64.Execute use execute
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
+from Rattle.arm64_darwin.specs.Lemmas.Early use
+    Early, Keeps, Served, Within, cpu_in, drains, moves, runs_one, served, view
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear
+from Rattle.arm64_darwin.specs.Turning use starting_chip
+from Rattle.arm64_processor.specs.Lemmas.Steps use same_word
+from Rattle.arm64_theory.specs.Chip use IsNext, MayRunBut, cpu_of, machine_of
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleThreads.Buffers use no_patch, patched, written_by, stores
+from RattleThreads.Kernel use Size, answer_at, kernel_writes, memory_size, reads_size, yields
+from RattleThreads.Machine use
+    Host, Process, answered, copies, copying, entered, has_copied, has_told, has_yielded,
+    tells_size, with_action
+from RattleThreads.Proofs.Solo.Buffer use seen_after
+from native.Bool use leb, ltb
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Loads and stubs don't care about bytes that the image doesn't have
+
+pub same_load_here : (count address : ℕ) (old new : ℕ → ℕ)
+    → ((i : ℕ) → i < count → new (address + i) ≡ old (address + i))
+    → load count address new ≡ load count address old
+unfolding load
+same_load_here zero _ _ _ _ = refl
+same_load_here (suc count) address old new same =
+    let here : address ≡ address + 0 = omega only in
+    let first : new address ≡ old address =
+      ap new here ∙ same 0 (omega only) ∙ ap old (sym here) in
+    let rest : load count (address + 1) new ≡ load count (address + 1) old =
+      same_load_here count (address + 1) old new
+        (λ i below.
+          let move : address + 1 + i ≡ address + (i + 1) = omega only in
+          ap new move ∙ same (i + 1) (omega only below) ∙ ap old (sym move)) in
+    grind_qf only (first, rest)
+
+pub near_moves :
+    {image : Image} {old new : ℕ → ℕ} {address destination : ℕ}
+    → ((at : ℕ) → is_some (image.bytes at) ≡ true → new at ≡ old at)
+    → IsNear image old address destination
+    → IsNear image new address destination
+near_moves {image} {old} {new} same near = record {
+  word = near.word;
+  imm26 = near.imm26;
+  has_word = near.has_word;
+  means = near.means;
+  is_aligned = near.is_aligned;
+  stub = near.stub;
+  leads = near.leads;
+  stub_is_aligned = near.stub_is_aligned;
+  stub_is_low = near.stub_is_low;
+  table = near.table;
+  is_close = near.is_close;
+  slot = near.slot;
+  form = near.form;
+  has_distance =
+      same_load_here 4 (near.stub + 16) old new
+        (λ i below. same _ (near.distance_is_fixed i below))
+      ∙ near.has_distance;
+  slot_is_low = near.slot_is_low;
+  slot_is_fixed = near.slot_is_fixed;
+  distance_is_fixed = near.distance_is_fixed;
+  holds =
+      same_load_here 8 (near.table + near.slot) old new
+        (λ i below. same _ (near.slot_is_fixed i below))
+      ∙ near.holds;
+  destination_is_low = near.destination_is_low;
+}
+
+mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
+    (abi : Running.Abi (starting_chip moves_sp quiet))
+    (host : Host (processor_of (starting_chip moves_sp quiet) abi)) where
+  -- Where the image has a word, the processor's step is the instruction's.
+  pub only_step : {rights : Rights} {before after : Cpu Registers} {i : Instr}
+      → IsNext host.image before.registers i
+      → (darwin_chip quiet).Step host.image rights before after
+      → after ≡ cpu_of (execute i (machine_of before))
+  only_step {before = before} next (inl (other, seen, same)) =
+      let same_instr : other ≡ _ =
+        cc only (seen.means, next.means, ap decode (same_word seen.has_word next.has_word)) in
+      same ∙ ap (λ (it : Instr). cpu_of (execute it (machine_of before))) same_instr
+  only_step next (inr (inl (outside, _, _))) =
+      absurd (no_function quiet host.image next.has_word outside)
+  only_step next (inr (inr (inl (outside, _)))) =
+      absurd (no_function quiet host.image next.has_word outside)
+  only_step next (inr (inr (inr (outside, _)))) =
+      absurd (no_function quiet host.image next.has_word outside)
+
+  -- One instruction that moves SP, as `moves_sp` lets it.
+  pub raises :
+      (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
+      {readable writable : (address : ℕ) → Bool}
+      {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {cpu : Cpu Registers}
+      → Within host now.mapped (plain readable writable)
+      → view host now ≡ cpu.bytes
+      → (i : Instr)
+      → MayRunBut host.image (plain readable writable) cpu i
+      → moves_sp cpu.registers.pc cpu.registers.sp (execute i (machine_of cpu)).registers.sp ≡ true
+      → ((next : Process (processor_of (starting_chip moves_sp quiet) abi))
+          → next.mapped ≡ now.mapped
+          → view host next ≡ (execute i (machine_of cpu)).bytes
+          → Early host Arrived next (execute i (machine_of cpu)).registers)
+      → Early host Arrived now cpu.registers
+  raises Arrived {readable = readable} {writable = writable} {now = now} {cpu = cpu} within same i
+        may allowed goes =
+      let bytes_same : record { registers = cpu.registers; bytes = view host now } ≡ cpu =
+        ap (λ (bytes : ℕ → ℕ). record { registers = cpu.registers; bytes = bytes }) same in
+      let started : (starting_chip moves_sp quiet).MayRun host.image (plain readable writable) cpu =
+        inr (i, may, allowed) in
+      runs_one (plain readable writable) within
+        (subst (λ (it : Cpu Registers).
+            (starting_chip moves_sp quiet).MayRun host.image (plain readable writable) it)
+          (sym bytes_same) started)
+        λ after stepped following keeps.
+          let went : after ≡ cpu_of (execute i (machine_of cpu)) =
+            only_step {rights = plain readable writable} {before = cpu} {after = after} may.0
+              (subst (λ (it : Cpu Registers).
+                  (starting_chip moves_sp quiet).Step host.image (plain readable writable) it after)
+                bytes_same stepped) in
+          subst (λ (it : Registers). Early host Arrived following it)
+            (ap (λ (it : Cpu Registers). it.registers) (sym went))
+            (goes following keeps.same_mapped
+              (keeps.sees ∙ ap (λ (it : Cpu Registers). it.bytes) went))
+
+  -- ## Calls that map nothing
+
+  abbrev pub SameOutside :
+      (low high : ℕ)
+      (before after : Process (processor_of (starting_chip moves_sp quiet) abi)) → Type 0
+  SameOutside low high before after =
+      (after.mapped ≡ before.mapped)
+      × ((address : ℕ) → (address < low) ⊎ (high ≤ address)
+          → view host after address ≡ view host before address)
+
+  yielded_keeps :
+      {registers : Registers} {value result : ℤ}
+      {now later : Process (processor_of (starting_chip moves_sp quiet) abi)}
+      → Served host registers yields (answered value) now result later
+      → (later.mapped ≡ now.mapped) × (view host later ≡ view host now)
+  yielded_keeps served = (refl, refl)
+  yielded_keeps (moves step _) = elim step [ ]
+  yielded_keeps (drains keeps rest) =
+      let more = yielded_keeps rest in
+      (more.0 ∙ keeps.same_mapped, more.1 ∙ keeps.sees)
+
+  -- `sysconf` answers with no page and no byte changed.
+  pub yields_keeps :
+      {registers : Registers} {result : ℤ}
+      {now later : Process (processor_of (starting_chip moves_sp quiet) abi)}
+      → Served host registers yields entered now result later
+      → (later.mapped ≡ now.mapped) × (view host later ≡ view host now)
+  yields_keeps (drains keeps rest) =
+      let more = yields_keeps rest in
+      (more.0 ∙ keeps.same_mapped, more.1 ∙ keeps.sees)
+  yields_keeps (moves (has_yielded _) rest) = yielded_keeps rest
+
+  told_keeps :
+      {registers : Registers} {place : ℕ} {value result : ℤ}
+      {now later : Process (processor_of (starting_chip moves_sp quiet) abi)}
+      → Served host registers (reads_size memory_size place) (answered value) now result later
+      → SameOutside place (place + 112) now later
+  told_keeps served = (refl, λ _ _. refl)
+  told_keeps (moves step _) = elim step [ ]
+  told_keeps (drains keeps rest) =
+      let more = told_keeps rest in
+      (more.0 ∙ keeps.same_mapped,
+        λ address outside. more.1 address outside ∙ ap (λ f. f address) keeps.sees)
+
+  -- While the kernel copies its answer, it writes within it only.
+  copying_keeps :
+      {registers : Registers} {place : ℕ} {wanted : ℕ → ℕ} {value result : ℤ}
+      {now later : Process (processor_of (starting_chip moves_sp quiet) abi)}
+      → Served host registers (reads_size memory_size place) (copying wanted value) now result later
+      → SameOutside place (place + 112) now later
+  copying_keeps (drains keeps rest) =
+      let more = copying_keeps rest in
+      (more.0 ∙ keeps.same_mapped,
+        λ address outside. more.1 address outside ∙ ap (λ f. f address) keeps.sees)
+  copying_keeps (moves (has_told _) rest) = told_keeps rest
+  copying_keeps (moves (has_copied _) rest) = told_keeps rest
+  copying_keeps {registers} {place} {now = now} (moves (copies piece can within) rest) =
+      let more = copying_keeps rest in
+      (more.0,
+        λ address outside.
+          let outside_answer : in_range (range place 112) address ≡ false =
+            grind_qf only (outside) in
+          let kept : piece.patch address ≡ none =
+            elim (piece.patch address) as (λ found. piece.patch address ≡ found → found ≡ none) [
+              | none ↦ λ _. refl
+              | some n ↦ λ is.
+                  absurd (false≢true (sym outside_answer ∙ within address (ap is_some is)))
+            ] refl in
+          more.1 address outside
+          ∙ ap (λ (bytes : ℕ → ℕ). bytes address) (seen_after _ (stores piece) can)
+          ∙ ap (λ (found : Option ℕ). elim found [ some n ↦ n | none ↦ view host now address ]) kept)
+
+  -- `getrlimit` changes no page, and no byte but those of its answer.
+  pub sized_keeps :
+      {registers : Registers} {place : ℕ} {result : ℤ}
+      {now later : Process (processor_of (starting_chip moves_sp quiet) abi)}
+      → Served host registers (reads_size memory_size place) entered now result later
+      → SameOutside place (place + 112) now later
+  sized_keeps (drains keeps rest) =
+      let more = sized_keeps rest in
+      (more.0 ∙ keeps.same_mapped,
+        λ address outside. more.1 address outside ∙ ap (λ f. f address) keeps.sees)
+  sized_keeps (moves (tells_size _ _) rest) = copying_keeps rest
