@@ -14,7 +14,7 @@ from Rattle.arm64_order.specs.Lemmas.Calls use
     Op, answer, call_of_others, chip, clears, gives as gives_pages, granted, has_entry, is_for_call, is_for_pages, is_granted, macos, next_in_call, no_pages, op_of, page_access,
     page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell, is_silent, returned_silently, silent_base, silently, to_close, closes as closing_op,
     mapping, asks_pages, tells_start, zeroes_pages, to_map, to_map_start, to_map_zeros,
-    sized, start_written
+    asked, is_misplaced, sized, start_written, wide_mask
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_casal, is_fenced_at, is_known, isn't_exchange
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces, Races
@@ -535,6 +535,11 @@ pub record MayStart (more : More) (abi : Abi (wider more)) (host : Host (process
   pub resumes : (result : ℤ) → IsStartAnswer result (answer s 0) → host.kernel.Resumes asker result writer
   pub writes : WritesID more abi host s writer
 
+-- **The mapping call's pages start where the mask in X3 allows** (`MachVmMap.Gives`). Said of the mask of 2 MiB alone, as the words of `order`
+-- assume it (`asked` in `Calls`): each answer is a multiple of 16 KiB, which is all that 16383 asks.
+abbrev pub IsPlaced : (s : Registers) (word : ℕ) → Type 0
+IsPlaced s word = s.x 3 % 2 ^ 64 ≡ wide_mask → (word % 2 ^ 21 ≡ 0) ⊎ (word ≡ no_pages)
+
 -- ### The mapping call that `map_pages` makes
 --
 -- The words ask for the pages at `to_map`, with the size in X2 (`sized`). The process comes to where the kernel is asked, which is past
@@ -585,7 +590,7 @@ FitsAt more abi host word_at Asks child_of s =
     -- A mapping that is refused is here too: `word` is `no_pages` then.
     × (word_at s.pc ≡ to_map → (asker : Registers) → host.kernel.service_at asker ≡ some (maps (size_asked (sized s)))
       → Asks (maps (size_asked (sized s))) asker → KeepsCallers s asker → PassesArguments s asker
-      → (word : ℕ) → MayMap word (size_asked (sized s)) → MayTellStart more abi host s asker word)
+      → (word : ℕ) → MayMap word (size_asked (sized s)) → IsPlaced s word → MayTellStart more abi host s asker word)
 
 -- **What a call that closes pages stores is what stands there.** `mprotect` keeps what the pages hold, and the word that stands for it stores what
 -- one answer says (`kept_byte` in `order`), so the answer is to say those bytes. It is asked at each piece of the store, of what memory holds then.
@@ -641,9 +646,41 @@ clear_word by_map = to_map_zeros
 -- The registers as the steps of `mmap` would have them, with the size in X1.
 abbrev pub view : MapKind → Registers → Registers
 view by_mmap s = s
-view by_map s = sized s
+view by_map s = asked s
 
--- The registers after the zeros.
+abbrev pub IsPlacedFor : MapKind → Registers → ℕ → Type 0
+IsPlacedFor by_mmap _ _ = Unit
+IsPlacedFor by_map s word = IsPlaced s word
+
+pub none_placed : (kind : MapKind) (s : Registers) → IsPlacedFor kind s no_pages
+none_placed by_mmap _ = tt
+none_placed by_map _ = λ _. inr refl
+
+pub granted_placed : (kind : MapKind) (s : Registers) (bytes : ℕ → ℕ) → IsPlacedFor kind s (granted macos (view kind s) bytes)
+granted_placed by_mmap _ _ = tt
+granted_placed by_map s bytes = λ wide. by_given (is_granted macos (asked s) bytes) refl wide
+  where
+    by_given : (b : Bool) → is_granted macos (asked s) bytes ≡ b → s.x 3 % 2 ^ 64 ≡ wide_mask
+        → (granted macos (asked s) bytes % 2 ^ 21 ≡ 0) ⊎ (granted macos (asked s) bytes ≡ no_pages)
+    by_given false is _ = inr (ap (λ b. cond b (answer (asked s) 0) no_pages) is)
+    by_given true is wide = inl (by_misplaced (is_misplaced s) refl)
+      where
+        word_is : granted macos (asked s) bytes ≡ answer (asked s) 0
+        word_is = ap (λ b. cond b (answer (asked s) 0) no_pages) is
+
+        positive : ltb 0 (answer (asked s) 0) ≡ true
+        positive = grind_qf only is
+
+        by_misplaced : (m : Bool) → is_misplaced s ≡ m → granted macos (asked s) bytes % 2 ^ 21 ≡ 0
+        by_misplaced true wrong =
+            let none : answer (asked s) 0 ≡ 0 = ap (λ m. cond m 0 (answer s 0)) wrong in
+            absurd (grind_qf only (positive, none))
+        by_misplaced false fine =
+            let same : answer (asked s) 0 ≡ answer s 0 = ap (λ m. cond m 0 (answer s 0)) fine in
+            let low : eqb (answer s 0 % 2 ^ 21) 0 ≡ true = grind_qf only (fine, wide) in
+            ap (λ word. word % 2 ^ 21) (word_is ∙ same) ∙ grind_qf only low
+
+-- **The words that stand for a call that maps-- The registers after the zeros.
 abbrev pub done_at : MapKind → Registers → Registers
 done_at by_mmap s = returned_with (s.x 0) s
 done_at by_map s = next_in_call (s.x 0) s
@@ -1161,6 +1198,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
     pub goes_on : s ≡ next_in_call (s.x 0) caller
     pub is_at : task ≡ ready caller
     pub may_be : MayMap (s.x 0) (size_asked (view kind s))
+    pub placed : IsPlacedFor kind caller (s.x 0)
     pub answers : Fits caller
     pub pages_are : (a : ℕ) → owed.pages a ≡ in_range (cleared (view kind s)) a
     pub left_in : (a : ℕ) → owed.left a ≡ true → in_range (cleared (view kind s)) a ≡ true
@@ -1595,17 +1633,18 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   took : {memory memory_then : ℕ → ℕ} {owed : ThreadId → Owed} (now : The) → IsLanded host now → IsTabled host memory owed now
       → (t : ThreadId) (kind : MapKind) (s r : Registers) (word : ℕ) → word_at s.pc ≡ first_word kind → Fits s → now.tasks t ≡ ready s
       → r ≡ next_in_call word s
-      → MayMap word (size_asked (view kind s))
+      → MayMap word (size_asked (view kind s)) → IsPlacedFor kind s word
       → ((a : ℕ) → a < 2 ^ 47 → memory_then (entry a) ≡ 0 → memory (entry a) ≡ 0)
       → ((a : ℕ) → a < 2 ^ 47 → memory_then a ≡ memory a)
       → ((a : ℕ) → in_range (new_bytes word (size_asked (view kind s))) a ≡ true → (memory (entry a) ≡ 0) × ¬ (memory_then (entry a) ≡ 0))
       → Place (now.tasks t) r (owed_by (view kind r)) × IsTabled host memory_then (put owed t (owed_by (view kind r))) now
-  took {memory} {memory_then} {owed} now landed tabled t kind s r word is_call answers_fit is_at goes_on may_be marks leaves are_new =
+  took {memory} {memory_then} {owed} now landed tabled t kind s r word is_call answers_fit is_at goes_on may_be placed marks leaves are_new =
       (clearing (record {
           kind = kind; caller = s; is_call = is_call; is_at = is_at; answers = answers_fit;
           goes_on = subst⁻¹ (λ r. r ≡ next_in_call (r.x 0) s) goes_on refl;
           may_be = subst⁻¹ (λ (r : Registers). MayMap (r.x 0) (size_asked (view kind r))) goes_on
               (subst⁻¹ (MayMap word) (view_size kind word s) may_be);
+          placed = subst⁻¹ (λ (r : Registers). IsPlacedFor kind s (r.x 0)) goes_on placed;
           pages_are = λ _. refl;
           left_in = λ _ left. left;
         }),
@@ -1733,7 +1772,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   finish : (now : The) → Goes host origin now → IsLanded host now → (t : ThreadId) (s : Registers) (owed : Owed) (it : IsClearing (now.tasks t) s owed)
       → ((a : ℕ) → owed.pages a ≡ true → IsGone host now a) → Finished now t (done_at it.kind s) owed.pages
   finish now from_origin landed t s owed it are_gone =
-      by_kind it.kind it.is_call it.may_be it.pages_are
+      by_kind it.kind it.is_call it.may_be it.placed it.pages_are
     where
       finished : {after to : Registers} → Given now t to owed.pages
           → ((next : The) → next.tasks t ≡ ready to → Place (next.tasks t) after nothing_owed) → Finished now t after owed.pages
@@ -1747,8 +1786,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
       same_size kind = ap (λ r. size_asked (view kind r)) it.goes_on ∙ view_size kind (s.x 0) it.caller
 
       by_kind : (kind : MapKind) → word_at it.caller.pc ≡ first_word kind → MayMap (s.x 0) (size_asked (view kind s))
-          → ((a : ℕ) → owed.pages a ≡ in_range (cleared (view kind s)) a) → Finished now t (done_at kind s) owed.pages
-      by_kind by_mmap is_call may_be pages_are =
+          → IsPlacedFor kind it.caller (s.x 0) → ((a : ℕ) → owed.pages a ≡ in_range (cleared (view kind s)) a) → Finished now t (done_at kind s) owed.pages
+      by_kind by_mmap is_call may_be _ pages_are =
           let reached = (to_system now from_origin landed t it.caller it.is_at).1 is_call in
           let may_too : MayMap (s.x 0) (size_asked it.caller) = subst (MayMap (s.x 0)) (same_size by_mmap) may_be in
           let resumed : host.kernel.Resumes reached.asker (mapped_result (s.x 0)) (returned_with (s.x 0) s) =
@@ -1757,13 +1796,13 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           let done = gives_pages_at now t it.caller s it.caller (returned_with (s.x 0) s) owed reached (same_size by_mmap) may_be pages_are
             resumed are_gone in
           finished done (λ _ here. ready_here here refl)
-      by_kind by_map is_call may_be pages_are =
+      by_kind by_map is_call may_be placed pages_are =
           let mapping = (to_system now from_origin landed t it.caller it.is_at).5 is_call in
           let reached = mapping.reached in
           let may_too : MayMap (s.x 0) (size_asked (sized it.caller)) = subst (MayMap (s.x 0)) (same_size by_map) may_be in
           let tells = it.answers.5 is_call reached.asker reached.asks_it reached.is_there reached.keeps_callers mapping.passes (s.x 0)
-            may_too in
-          let done = gives_pages_at now t it.caller (sized s) (sized it.caller) tells.writer owed reached (same_size by_map) may_be pages_are
+            may_too placed in
+          let done = gives_pages_at now t it.caller (asked s) (sized it.caller) tells.writer owed reached (same_size by_map) may_be pages_are
             tells.resumes are_gone in
           finished done (λ _ here. telling (record {
             caller = start_written (next_in_call (s.x 0) it.caller);
@@ -1889,6 +1928,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                 ∙ ap (λ word. next_in_call word (at t n h)) (none_without (view kind (at t n h)) (found_by t n h) is_0) in
               let (place, tabled_then) =
                 took now landed tabled t kind (at t n h) (at t (suc n) h) no_pages is_call answers_fit is_at after_it (inl refl)
+                  (none_placed kind (at t n h))
                   (λ _ _ is. is) (λ _ _. refl) (λ a here. none_new no_pages (size_asked (view kind (at t n h))) a refl here) in
               record {
                 next = now;
@@ -2915,14 +2955,15 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           same : at t n given ≡ s
           same = same_here t j n before from to (first_word kind) is_call given below
 
-          with_word : {memory_after : ℕ → ℕ} (word : ℕ) → MayMap word (size_asked (view kind s)) → at t (suc n) given ≡ next_in_call word s
+          with_word : {memory_after : ℕ → ℕ} (word : ℕ) → MayMap word (size_asked (view kind s)) → IsPlacedFor kind s word
+              → at t (suc n) given ≡ next_in_call word s
               → ((a : ℕ) → a < 2 ^ 47 → memory_after (entry a) ≡ 0 → memory (entry a) ≡ 0)
               → ((a : ℕ) → a < 2 ^ 47 → memory_after a ≡ memory a)
               → ((a : ℕ) → in_range (new_bytes word (size_asked (view kind s))) a ≡ true → (memory (entry a) ≡ 0) × ¬ (memory_after (entry a) ≡ 0))
               → Place (now.tasks t) (at t (suc n) given) (owed_by (view kind (at t (suc n) given)))
                 × IsTabled host memory_after (put owed t (owed_by (view kind (at t (suc n) given)))) now
-          with_word word may_be goes_on marks leaves are_new =
-              took now landed tabled t kind s (at t (suc n) given) word is_call answers_fit is_at goes_on may_be marks leaves are_new
+          with_word word may_be placed goes_on marks leaves are_new =
+              took now landed tabled t kind s (at t (suc n) given) word is_call answers_fit is_at goes_on may_be placed marks leaves are_new
 
           born : (next : The) (k : ℕ) → Grants t j given k → Born now next k
           born _ k g = absurd (no_grant t j given n from to (first_word kind) (ap (λ (r : Registers). word_at r.pc) same ∙ is_call)
@@ -2947,7 +2988,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                 }))) (born now)
               by_last (no last) =
                   let (place, tabled_then) =
-                    with_word {memory_after = memory} no_pages (inl refl)
+                    with_word {memory_after = memory} no_pages (inl refl) (none_placed kind s)
                       (its_next t j n before from to (first_word kind) is_call given below
                         ∙ first_after kind s (found_by t n given)
                         ∙ ap (λ word. next_in_call word s) (none_without (view kind s) (found_by t n given) is_0))
@@ -2961,7 +3002,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
               → Acted memory owed now t j given
           from_table is_table_of =
               let (place, tabled_then) =
-                with_word {memory_after = memory_then} (granted macos (view kind s) owns) (given_may (view kind s) owns) goes_on
+                with_word {memory_after = memory_then} (granted macos (view kind s) owns) (given_may (view kind s) owns) (granted_placed kind s owns)
+                  goes_on
                   (λ a low is_free. sym (owns_is a low) ∙ take_leaves (view kind s) owns (entry a) (sym (entry_after a low) ∙ is_free))
                   (λ a low. low_after a (omega only low))
                   (λ a here. by_given (is_given (view kind s) owns) a here) in
@@ -3178,7 +3220,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   n = n; from = omega only from; to = more;
                   rests = subst⁻¹ (λ s. Rests (now.tasks t) t (suc j) n s still_left) same (stores_zeros (record {
                     kind = it.kind; caller = it.caller; is_call = it.is_call; goes_on = it.goes_on; is_at = it.is_at; may_be = it.may_be;
-                    answers = it.answers;
+                    placed = it.placed; answers = it.answers;
                     pages_are = it.pages_are;
                     left_in = λ a left. it.left_in a (both_true ((owed t).left a) (not (has a)) left).0;
                   }) later);
@@ -4426,7 +4468,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
   clearing_moved : {task : Task (processor_of (wider more) abi)} {s : Registers} {owed : Owed} → Clearing1 task s owed → Clearing2 task s owed
   clearing_moved it = record {
-    kind = it.kind; caller = it.caller; is_call = it.is_call; goes_on = it.goes_on; is_at = it.is_at; may_be = it.may_be; answers = it.answers;
+    kind = it.kind; caller = it.caller; is_call = it.is_call; goes_on = it.goes_on; is_at = it.is_at; may_be = it.may_be; placed = it.placed;
+    answers = it.answers;
     pages_are = it.pages_are; left_in = it.left_in;
   }
 
