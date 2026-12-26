@@ -1351,7 +1351,8 @@ WRONG_MACOS = [
         ("(first.memory.ram a) 1\n", "(first.memory.ram a) 0\n")], "Turns"),
     ("`Safe` asks that the source never mixes sizes and that it does", "theorems/lemmas/Safe.antt", [
         ("    (never_mixes : ¬ MayMix source)\n", "    (never_mixes : (¬ MayMix source) × MayMix source)\n"),
-        ("ram as_origin answers_fit never_mixes\n", "ram as_origin answers_fit never_mixes.0\n")], "Turns"),
+        ("ram as_origin answers_fit never_mixes\n", "ram as_origin answers_fit never_mixes.0\n"),
+        ("ram as_origin answers_fit refl never_mixes\n", "ram as_origin answers_fit refl never_mixes.0\n")], "Turns"),
     ("`Safe` asks that the first thread has its stack and has none", "theorems/lemmas/Safe.antt", [
         ("(has_stack : is_some given ≡ true)\n", "(has_stack : (is_some given ≡ true) × (is_some given ≡ false))\n"),
         ("(starts.has_pages a has_stack).0", "(starts.has_pages a has_stack.0).0")], "Turns"),
