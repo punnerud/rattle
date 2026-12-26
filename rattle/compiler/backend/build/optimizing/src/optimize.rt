@@ -1,0 +1,69 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The steps of a build that prepare for the MIR optimizer and clean up after it.
+
+ghost { from Rattle.optimizing_mir.specs.Internal use IsHollowed, IsSourceFor };
+ghost { from Rattle.pruning.specs.Roots use PrunesFrom };
+ghost { from Rattle.rewrite.specs.Internal.Applied use Applies };
+ghost { from RattleLemmas.Results use IfOk };
+
+use crate::units::Units;
+use apply::Misfit;
+use base::ItemId;
+use codegen::{BuildError, Unit};
+use limits::CompilationConfig;
+use plain_atomics::make_plain;
+use pool::Pool;
+use rewrite::Rewrite;
+
+/// If the program starts a thread, this turns the setting off, so that no retry blames it.
+pub fn remove_atomics<'a>(crates: &'a [Unit], removes_atomics: &mut bool) -> Units<'a>
+    ensures { IsSourceFor crates.now result }
+{
+    if *removes_atomics
+        && let Some(plain) = make_plain(crates)
+    {
+        return Units::Changed(plain);
+    }
+    *removes_atomics = false;
+    Units::Given(crates)
+}
+
+pub fn apply(
+    crates: &[Unit],
+    runs: &[Rewrite],
+    limits: CompilationConfig,
+) -> Result<Vec<Unit>, BuildError>
+    ensures { IfOk result (Applies limits crates.now runs.now) }
+{
+    match apply::apply(crates, runs, limits) {
+        Ok(applied) => Ok(applied),
+        Err(Misfit::Stale(id)) => Err(BuildError::StaleRewrite(id)),
+        Err(Misfit::SameId(id)) => Err(BuildError::SameId(id)),
+        Err(Misfit::OtherLimits) => Err(BuildError::OtherLimits),
+    }
+}
+
+pub fn hollow(crates: Vec<Unit>, main: ItemId, roots: &[ItemId], pool: &Pool) -> Vec<Unit>
+    ensures { IsHollowed crates main roots.now result }
+{
+    match pruning::hollow(&crates, main, roots, pool) {
+        Some(hollowed) => hollowed,
+        None => crates,
+    }
+}
+
+pub fn prune(
+    crates: &[Unit],
+    main: ItemId,
+    roots: Vec<ItemId>,
+    pool: &Pool,
+) -> Result<Vec<Unit>, BuildError>
+    ensures { IfOk result (PrunesFrom crates.now main roots) }
+{
+    match pruning::prune_from(crates, main, roots, pool) {
+        Ok(kept) => Ok(kept),
+        Err(same) => Err(BuildError::SameId(same.0)),
+    }
+}

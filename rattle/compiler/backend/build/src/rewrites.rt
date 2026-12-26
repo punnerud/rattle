@@ -8,11 +8,11 @@ ghost { from Rattle.rewrite.specs.Internal.Rewrite use IsRewrite };
 
 use crate::{Optimizer, Program, Scope, hint_of};
 use base::ItemId;
-use codegen::{Named, Unit};
+use codegen::Unit;
 use limits::CompilationConfig;
-use mir::PackedFunction;
-use mir_library::{Bodies, Declared, Defined, Hint, Library, Source};
+use mir_library::{Bodies, Defined, Library};
 use mir_optimizer::{Budget, Outgrown};
+use optimizing_mir::rewrites::{apart, as_one, each_crate, whole_program};
 use pool::Pool;
 use profile::Profile;
 use rewrite::Rewrite;
@@ -60,40 +60,6 @@ pub(crate) fn run(
     }
 }
 
-/// `original` is `None` if it is `source`.
-fn whole_program(
-    original: Option<&[Unit]>,
-    source: &[Unit],
-    hints: &Library<'_>,
-    limits: CompilationConfig,
-    budget: Budget,
-    profile: &Profile,
-    outgrown: &Outgrown,
-    pool: &Pool,
-) -> Vec<Rewrite>
-    ensures { Every IsRewrite result }
-{
-    let own = [as_one(source, hints, pool)];
-    let mut first = Vec::new();
-    if let Some(original) = original {
-        first.push(as_one(original, hints, pool));
-    }
-    let library = Library::new(&own, limits);
-    let originals = Library::of_functions(if first.is_empty() { &own } else { &first }, limits);
-    let id = ItemId::root("the whole program");
-    let budget = Budget {
-        sees_all_calls: true,
-        ..budget
-    };
-
-    let mut rewrites = Vec::new();
-    let (lent, before) = (library.lend(), originals.lend());
-    let run =
-        mir_optimizer::rewrite_by(id, &own[0], lent, before, budget, profile, outgrown, pool);
-    rewrites.push(run);
-    rewrites
-}
-
 /// The specializer inlines or copies the library's other functions.
 fn library_alone(
     source: &[Unit],
@@ -136,72 +102,4 @@ fn is_plain_in_library(it: &Defined) -> bool {
     specializing::is_of_library(&it.name)
         && source.function.get().generics.parameter_count == 0
         && matches!(hint_of(it), specializer::Hint::Unmarked | specializer::Hint::Never)
-}
-
-fn each_crate(
-    bodies: &[Bodies],
-    limits: CompilationConfig,
-    budget: Budget,
-    profile: &Profile,
-    outgrown: &Outgrown,
-    pool: &Pool,
-) -> Vec<Rewrite>
-    ensures { Every IsRewrite result }
-{
-    // Each crate's instances take their ids from its position.
-    let mut crates = Vec::new();
-    for own in bodies {
-        crates.push((ItemId::root(&format!("crate {}", crates.len())), own));
-    }
-
-    let library = &Library::new(bodies, limits);
-    pool.map(
-        &crates,
-        |it: &(ItemId, &Bodies)| -> Rewrite
-            ensures { IsRewrite result }
-        {
-            let lent = library.lend();
-            mir_optimizer::rewrite_by(it.0, it.1, lent, lent, budget, profile, outgrown, pool)
-        },
-    )
-}
-
-fn apart(units: &[Unit], hints: &Library<'_>, pool: &Pool) -> Vec<Bodies> {
-    let mut all = Vec::with_capacity(units.len());
-    for unit in units {
-        all.push(as_one(std::slice::from_ref(unit), hints, pool));
-    }
-    all
-}
-
-/// The bodies come from `units`. Those of `hints` may differ, and a run that read one would be stale.
-fn as_one(units: &[Unit], hints: &Library<'_>, pool: &Pool) -> Bodies {
-    let (mut functions, mut declarations) = (Vec::new(), Vec::new());
-    'units: for unit in units {
-        functions.append(&mut pool.map(unit.functions(), |named: &Named<PackedFunction>| {
-            defined(named, hints)
-        }));
-        'declarations: for named in unit.declarations() {
-            declarations.push(Declared {
-                id: named.id(),
-                name: named.name().clone(),
-                declaration: named.item().clone(),
-            });
-        }
-    }
-    Bodies::new(functions, declarations, Vec::new())
-}
-
-fn defined(named: &Named<PackedFunction>, hints: &Library<'_>) -> Defined {
-    let known = hints.function(named.id());
-    let hint = match hints.find(named.id()) {
-        Some(source) => source.summary.hint,
-        None => Hint::UNMARKED,
-    };
-    Defined {
-        id: named.id(),
-        name: named.name().clone(),
-        header: known.and_then(|it| it.header.clone()),
-        source: Some(Source::new(named.item().clone(), hint)),
-    }
 }
