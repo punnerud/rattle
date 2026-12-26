@@ -24,7 +24,7 @@ from Arm64.Decode use Instr, decode
 from Arm64.Execute use Access, Bytes, Machine, access_of, execute, reads, set_bytes, updates, writes
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
-from native.Bool use eqb, ltb
+from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
@@ -148,7 +148,10 @@ to_map_start = 0x100000025
 -- fails and whatever count it returns: the process model lets the system store anywhere in the buffer, and more than the count that it
 -- reports. So the race statement covers the whole buffer.
 --
--- Both go on as `moved_back`: X0 is any answer, the count or -1, and the thread's error (X32) any other.
+-- Both go on as `moved_back`. **This is an assumption about macOS: `read` and `write` give -1 with errno 1..4095, or a count no greater than
+-- asked** (and below 2^63, a `ssize_t`). X0 is `moved_count` and the thread's error (X32) `moved_error`: every such count and each such errno is
+-- some answer's, and after a success the error is any number. `arm64/darwin/lemmas/Replying` shows that these are the answers that Linux's rows
+-- for the two calls allow, which is what the process model asks.
 abbrev pub to_write : ℕ
 to_write = 0x100000026
 
@@ -235,9 +238,18 @@ returned s = returned_with (result s) s
 abbrev pub returned_from_others : Registers → Registers
 returned_from_others s = returned_with (answer s 0) s
 
--- After `write` and `read`: as after the others, and the thread's error (X32) is any answer.
+-- X0 after `write` and `read`: -1 if the answer says so, else the answer if it's a count of at most the X2 bytes that were asked for, else 0.
+abbrev pub moved_count : Registers → ℕ
+moved_count s =
+    cond (eqb (answer s 0) (2 ^ 64 - 1)) (2 ^ 64 - 1) (cond (leb (answer s 0) (s.x 2 % 2 ^ 64) && ltb (answer s 0) (2 ^ 63)) (answer s 0) 0)
+
+-- The thread's error after them: 1..4095 after a failure, and any number after a success.
+abbrev pub moved_error : Registers → ℕ
+moved_error s = cond (eqb (moved_count s) (2 ^ 64 - 1)) (answer s 80 % 4095 + 1) (answer s 80)
+
+-- After `write` and `read`: as after the others, with that count and that error.
 abbrev pub moved_back : Registers → Registers
-moved_back s = record (returned_from_others s) { x = λ n. cond (eqb n 32) (answer s 80) ((returned_from_others s).x n) }
+moved_back s = record (returned_with (moved_count s) s) { x = λ n. cond (eqb n 32) (moved_error s) ((returned_with (moved_count s) s).x n) }
 
 abbrev pub given : (gave : ℕ) → Registers → ℕ
 given gave s =

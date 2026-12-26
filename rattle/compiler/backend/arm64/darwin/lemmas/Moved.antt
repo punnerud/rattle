@@ -1,252 +1,43 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- **What the theorems ask of a program at `read` and `write` can be met together.** `CallsReach` asks `ReachesTransfer` of a thread that
--- comes to the word, and `AnswersFit` asks `MayReply` of the answer that the run takes. Here both are shown, with Linux's rows for the two
--- calls (which are the source's: `has_system_calls`), for a thread that is at libSystem's function: of a `write`, of a `read` that succeeds
--- and of a `read` that fails and stores something all the same. The word stores the whole buffer, whatever the call answers.
+-- **A thread at libSystem's `read` or `write` meets what `CallsReach` asks** (`ReachesTransfer`), under the looser kernel of `Loosest.antt`;
+-- `Replying.antt` shows the other part, `MayReply`. And three calls with numbers: a `write`, a `read` that succeeds and a `read` that fails and
+-- stores something all the same. The word stores the whole buffer, whatever the call answers.
 --
--- **The kernel of the example is looser** (`still_darwin`): it may give any answer to `read` or `write` that has the form `IsDarwin` says.
--- So this is no theorem of a run of macOS; it shows that nothing asked is false of each such kernel.
+-- **The kernel here is looser** (`still_darwin`): so this is no theorem of a run of macOS; it shows that nothing asked is false of each such
+-- kernel.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
-from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct
-from Rattle.arm64_darwin.specs.MachO use Name
-from Rattle.arm64_darwin.specs.System use
-    Call, IsDarwin, Returns, argument, is_kept, moves_bytes, reads_file, service_for, symbol_of, tells, writes_file
-from Rattle.arm64_order.specs.Lemmas.Calls use answer, kept_byte, moved_back
-from Rattle.arm64_darwin.specs.Lemmas.Served use are_their_own, read_row, write_row
+from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
+from Rattle.arm64_darwin.specs.Chip use Quiet
+from Rattle.arm64_darwin.specs.Lemmas.Loosest use AtCall, HasForm, a_read, a_write
 from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_steps
-from Rattle.arm64_darwin.specs.LastError use error_number
-from Rattle.arm64_theorems.specs.Lemmas.InProcess use
-    KeepsCallers, MayReply, PassesArguments, ReachesSystem, ReachesTransfer, reads_of, received_of, result_of_transfer, writes_of
-from Rattle.arm64_theorems.specs.Lemmas.Freed use HasMoved
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use IsDarwin, reads_file, symbol_of, writes_file
+from Rattle.arm64_order.specs.Lemmas.Calls use kept_byte
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use ReachesTransfer, reads_of, result_of_transfer, writes_of
 from Rattle.arm64_theorems.specs.Lemmas.Landed use IsLanded
 from Rattle.arm64_theorems.specs.Lemmas.Looser use looser
 from Rattle.arm64_theorems.specs.Lemmas.Unmapped use stay
 from Rattle.arm64_theorems.specs.Lemmas.Wider use wider
 from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
-from RattleDenotation.Platform use Event, SystemCall
 from RattleMemory.Memory use ThreadId
-from Prim.Native.String use String
-from RattleFunction.Processor use Image
-from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Value use fits
-from RattleLanguage.Syntax use i64
-from RattleLinux.Proofs use call_of
-from RattleLinux.SystemCalls use linux_calls
-from RattleThreads.Kernel use Service, Transfer, bytes_in, finds_transfer, request_for, sent_from
+from RattleIntegers.Integer use negsuc, pos
 from RattleThreads.Machine use Host, Process, ready
-from native.List use length
-from native.Bool use eqb, leb, ltb
-from std.Bool use Bool, cond, false, false≢true, true
-from std.List use List, [], ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, some, some-injective
-from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
-
-mod _ (address_of : Name → ℕ) (image : Image) where
-  -- The thread is at `read` or `write`, and what it asks there is this service.
-  abbrev pub AtMove : Service → Registers → Type 0
-  AtMove service s =
-      (call : Call) × ((call ≡ reads_file) ⊎ (call ≡ writes_file)) × (s.pc ≡ address_of (symbol_of call))
-      × (service_for image call (argument s) ≡ some service)
-
-  -- Any answer to one of them that has the form.
-  abbrev pub MovesForm : (before : Registers) (result : ℤ) (after : Registers) → Type 0
-  MovesForm before result after = (service : Service) × AtMove service before × Returns service before result after
-
-  -- **What `IsDarwin` says of the first kernel, it says of the looser one.**
-  pub moves_still_darwin : AreDistinct address_of → {quiet : Quiet} (abi : Abi (darwin_chip quiet))
-      (host : Host (processor_of (darwin_chip quiet) abi)) (may_call : Name → (sp : ℕ) → Bool)
-      → IsDarwin abi host.kernel image address_of may_call
-      → IsDarwin abi (looser host MovesForm).kernel image address_of may_call
-  moves_still_darwin distinct abi host may_call it = record {
-    is_quiet = it.is_quiet;
-    asks_room = it.asks_room;
-    finds_error = it.finds_error;
-    is_not_run = it.is_not_run;
-    panics = it.panics;
-    overflows = it.overflows;
-    serves = it.serves;
-    resumes = λ before after call service result is_at asks given. elim given [
-      | inl own ↦ it.resumes before after call service result is_at asks own
-      | inr (its, (other, _, is_there, its_ask), returns_it) ↦
-          let same : call ≡ other = distinct.among call other (sym is_at ∙ is_there) in
-          subst (λ service. Returns service before result after)
-            (some-injective _ _ (sym its_ask ∙ sym (ap (λ call. service_for image call (argument before)) same) ∙ asks)) returns_it
-    ];
-    keeps_stack = λ before after result given. elim given [
-      | inl own ↦ it.keeps_stack before after result own
-      | inr (_, _, returns_it) ↦ returns_it.keeps_stack
-    ];
-    new_stack_has_room = λ parent child forks. elim forks [
-      | inl own ↦ it.new_stack_has_room parent child own
-      | inr never ↦ absurd never
-    ];
-  }
-
--- **The answers of a real `read` or `write`**: a count within the buffer, or -1 and a number for the error (which Linux's rows bound).
-pub data IsAnswer (s : Registers) : Type 0 where
-  moved_count : answer s 0 ≤ s.x 2 % 2 ^ 64 → answer s 0 < 2 ^ 63 → IsAnswer s
-  failed_with : answer s 0 ≡ 2 ^ 64 - 1 → 1 ≤ answer s 80 → answer s 80 ≤ 4095 → IsAnswer s
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Option use some
+from std.Path use refl, ◌≡◌
 
 mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
-    (own : Host (processor_of (wider (silent_steps quiet)) abi)) (darwin : IsDarwin abi own.kernel own.image address_of may_call)
-    (linux : (name : String) → own.system_calls name ≡ linux_calls name) where
+    (own : Host (processor_of (wider (silent_steps quiet)) abi)) (darwin : IsDarwin abi own.kernel own.image address_of may_call) where
   abbrev the_host : Host (processor_of (wider (silent_steps quiet)) abi)
-  the_host = looser own (MovesForm address_of own.image)
-
-  length_of : (bytes : ℕ → ℕ) (from size : ℕ) → length (bytes_in bytes from size) ≡ size
-  length_of _ _ zero = refl
-  length_of bytes from (suc size) = ap suc (length_of bytes (suc from) size)
-
-  -- What the looser kernel resumes with: the registers that the word goes on with.
-  has_form : (s asker : Registers) → KeepsCallers s asker → IsAnswer s → (find : (ℕ → ℕ) → Option Transfer)
-      → Returns (finds_transfer find) asker (result_of_transfer s) (moved_back s)
-  has_form s asker same may _ = record {
-    to_caller = ap (λ x. x % 2 ^ 64) (sym same.link);
-    gives = gives_it may;
-    tells_error = tells_it may;
-    keeps_stack = sym same.stack;
-    keeps = λ number kept. kept_there number kept ∙ sym (same.kept number (grind_qf only kept) (grind_qf only kept));
-    keeps_doubles = λ number from to. half number from to ∙ ap (λ q. q % 2 ^ 64) (sym (same.doubles number from to));
-  }
-    where
-      counted : answer s 0 < 2 ^ 63 → result_of_transfer s ≡ pos (answer s 0)
-      counted low =
-          let not_failed : eqb (answer s 0) (2 ^ 64 - 1) ≡ false = grind_qf only low in
-          ap (λ b. cond b (negsuc (answer s 80 - 1)) (pos (answer s 0))) not_failed
-
-      failed : answer s 0 ≡ 2 ^ 64 - 1 → result_of_transfer s ≡ negsuc (answer s 80 - 1)
-      failed is =
-          let did : eqb (answer s 0) (2 ^ 64 - 1) ≡ true = grind_qf only is in
-          ap (λ b. cond b (negsuc (answer s 80 - 1)) (pos (answer s 0))) did
-
-      gives_it : IsAnswer s → moves_bytes (result_of_transfer s) ((moved_back s).x 0)
-      gives_it (moved_count _ low) = subst⁻¹ (λ result. moves_bytes result ((moved_back s).x 0)) (counted low) refl
-      gives_it (failed_with is _ _) = subst⁻¹ (λ result. moves_bytes result ((moved_back s).x 0)) (failed is) is
-
-      tells_it : IsAnswer s → tells (result_of_transfer s) ((moved_back s).x error_number)
-      tells_it (moved_count _ low) = subst⁻¹ (λ result. tells result ((moved_back s).x error_number)) (counted low) tt
-      tells_it (failed_with is one most) =
-          let number : (moved_back s).x error_number ≡ suc (answer s 80 - 1) = omega only one in
-          let small : (moved_back s).x error_number < 2 ^ 31 = omega only most in
-          subst⁻¹ (λ result. tells result ((moved_back s).x error_number)) (failed is) (number, small)
-
-      kept_there : (number : ℕ) → is_kept number ≡ true → (moved_back s).x number ≡ s.x number
-      kept_there number kept = grind_qf only kept
-
-      half : (number : ℕ) → 8 ≤ number → number < 16 → (moved_back s).q number % 2 ^ 64 ≡ s.q number % 2 ^ 64
-      half number low high = grind_qf only (low, high)
-
-  result_fits : (s : Registers) → IsAnswer s → fits i64 (result_of_transfer s) ≡ true
-  result_fits s may = go may
-    where
-      go : IsAnswer s → fits i64 (result_of_transfer s) ≡ true
-      go (moved_count _ low) =
-          let not_failed : eqb (answer s 0) (2 ^ 64 - 1) ≡ false = grind_qf only low in
-          let is : result_of_transfer s ≡ pos (answer s 0) =
-            ap (λ b. cond b (negsuc (answer s 80 - 1)) (pos (answer s 0))) not_failed in
-          subst⁻¹ (λ result. fits i64 result ≡ true) is (grind_qf only low)
-      go (failed_with failed one most) =
-          let did : eqb (answer s 0) (2 ^ 64 - 1) ≡ true = grind_qf only failed in
-          let is : result_of_transfer s ≡ negsuc (answer s 80 - 1) =
-            ap (λ b. cond b (negsuc (answer s 80 - 1)) (pos (answer s 0))) did in
-          subst⁻¹ (λ result. fits i64 result ≡ true) is (grind_qf only (one, most))
-
-  -- What Linux's rows allow: asked of each trace and memory, as `MayReply` asks, and neither is looked at.
-  write_allowed : (s : Registers) → IsAnswer s → (trace : List Event) (memory : ℕ → ℕ)
-      → (call_of write_row).allows trace
-          record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
-                   result = result_of_transfer s } ≡ true
-  write_allowed s may trace memory = go may
-    where
-      go : IsAnswer s → (call_of write_row).allows trace
-          record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
-                   result = result_of_transfer s } ≡ true
-      go (moved_count within low) =
-          let not_failed : eqb (answer s 0) (2 ^ 64 - 1) ≡ false = grind_qf only low in
-          let is : result_of_transfer s ≡ pos (answer s 0) =
-            ap (λ b. cond b (negsuc (answer s 80 - 1)) (pos (answer s 0))) not_failed in
-          let enough : leb (answer s 0 * 1) (length (bytes_in memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))) ≡ true =
-            subst⁻¹ (λ n. leb (answer s 0 * 1) n ≡ true) (length_of memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) (grind_qf only within) in
-          rw (is, enough) refl
-      go (failed_with failed one most) =
-          let did : eqb (answer s 0) (2 ^ 64 - 1) ≡ true = grind_qf only failed in
-          let is : result_of_transfer s ≡ negsuc (answer s 80 - 1) =
-            ap (λ b. cond b (negsuc (answer s 80 - 1)) (pos (answer s 0))) did in
-          let small : ltb (answer s 80 - 1) 4095 ≡ true = grind_qf only (one, most) in
-          rw (is, small) refl
-
-  read_allowed : (s : Registers) → IsAnswer s → (trace : List Event) (memory : ℕ → ℕ)
-      → (call_of read_row).allows trace
-          record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
-                   result = result_of_transfer s } ≡ true
-  read_allowed s may trace memory = go may
-    where
-      go : IsAnswer s → (call_of read_row).allows trace
-          record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
-                   result = result_of_transfer s } ≡ true
-      go (moved_count within low) =
-          let not_failed : eqb (answer s 0) (2 ^ 64 - 1) ≡ false = grind_qf only low in
-          let is : result_of_transfer s ≡ pos (answer s 0) =
-            ap (λ b. cond b (negsuc (answer s 80 - 1)) (pos (answer s 0))) not_failed in
-          let from : ℕ = s.x 1 % 2 ^ 64 in
-          let enough : leb (answer s 0 * 1) (length (bytes_in (λ a. kept_byte s (a - from)) from (s.x 2 % 2 ^ 64))) ≡ true =
-            subst⁻¹ (λ n. leb (answer s 0 * 1) n ≡ true) (length_of (λ a. kept_byte s (a - from)) from (s.x 2 % 2 ^ 64)) (grind_qf only within) in
-          rw (is, enough) refl
-      go (failed_with failed one most) =
-          let did : eqb (answer s 0) (2 ^ 64 - 1) ≡ true = grind_qf only failed in
-          let is : result_of_transfer s ≡ negsuc (answer s 80 - 1) =
-            ap (λ b. cond b (negsuc (answer s 80 - 1)) (pos (answer s 0))) did in
-          let small : ltb (answer s 80 - 1) 4095 ≡ true = grind_qf only (one, most) in
-          rw (is, small) refl
-
-  -- **Neither row looks at the trace, or at what the bytes that are sent are**, only at how many there are. So `MayReply` asks of each trace
-  -- and memory what it would ask of the one at the call.
-  pub write_ignores : (s : Registers) (trace other : List Event) (memory another : ℕ → ℕ) (received : List (List ℕ)) (result : ℤ)
-      → (call_of write_row).allows trace
-          record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received; result = result }
-        ≡ (call_of write_row).allows other
-          record { request = request_for (writes_of s) (sent_from another (writes_of s)); received = received; result = result }
-  write_ignores s _ _ memory another _ (negsuc _) = refl
-  write_ignores s _ _ memory another _ (pos count) =
-      rw (length_of memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64), length_of another (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) refl
-
-  pub read_ignores : (s : Registers) (trace other : List Event) (memory another : ℕ → ℕ) (received : List (List ℕ)) (result : ℤ)
-      → (call_of read_row).allows trace
-          record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received; result = result }
-        ≡ (call_of read_row).allows other
-          record { request = request_for (reads_of s) (sent_from another (reads_of s)); received = received; result = result }
-  read_ignores _ _ _ _ _ _ _ = refl
-
-  -- **It may give each such answer**, for any buffer and whatever bytes are stored: what `AnswersFit` asks at `to_write` and at `to_read`.
-  pub may_write : (s asker : Registers) (find : (ℕ → ℕ) → Option Transfer) → AtMove address_of own.image (finds_transfer find) asker
-      → KeepsCallers s asker → PassesArguments s asker → IsAnswer s → MayReply (silent_steps quiet) abi the_host asker s (writes_of s)
-  may_write s asker find asks same _ may = record {
-    row = call_of write_row;
-    has_row = linux "write" ∙ are_their_own.1;
-    allows = write_allowed s may;
-    fits = result_fits s may;
-    resumes = inr (finds_transfer find, asks, has_form s asker same may find);
-  }
-
-  pub may_read : (s asker : Registers) (find : (ℕ → ℕ) → Option Transfer) → AtMove address_of own.image (finds_transfer find) asker
-      → KeepsCallers s asker → PassesArguments s asker → IsAnswer s → MayReply (silent_steps quiet) abi the_host asker s (reads_of s)
-  may_read s asker find asks same _ may = record {
-    row = call_of read_row;
-    has_row = linux "read" ∙ are_their_own.0;
-    allows = read_allowed s may;
-    fits = result_fits s may;
-    resumes = inr (finds_transfer find, asks, has_form s asker same may find);
-  }
+  the_host = looser own (HasForm address_of own.image)
 
   -- **A thread at the function meets what `CallsReach` asks**: it's where the kernel is asked, and takes no step to get there.
   pub at_write : (now : Process (processor_of (wider (silent_steps quiet)) abi)) → IsLanded the_host now → (t : ThreadId) (s : Registers)
       → now.tasks t ≡ ready s → s.pc ≡ address_of (symbol_of writes_file) → may_call (symbol_of writes_file) s.sp ≡ true
-      → ReachesTransfer (silent_steps quiet) abi the_host (AtMove address_of own.image) now t s (writes_of s)
+      → ReachesTransfer (silent_steps quiet) abi the_host (AtCall address_of own.image) now t s (writes_of s)
   at_write now landed t s is_at at room = record {
     find = λ _. some (writes_of s);
     is_found = λ _ _. refl;
@@ -255,7 +46,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
       asker = s;
       moved = record { goes = stay the_host now; is_landed = landed; here = is_at; there = λ _ _. refl; ram = λ _. refl; gone = λ _ it. it };
       asks_it = darwin.serves s writes_file _ at room refl;
-      is_there = (writes_file, inr refl, at, refl);
+      is_there = (writes_file, a_write, at, refl);
       keeps_callers = record { link = refl; stack = refl; kept = λ _ _ _. refl; doubles = λ _ _ _. refl; to_come = λ _. refl };
     };
     passes = record { passes = λ _ _. refl };
@@ -263,7 +54,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
 
   pub at_read : (now : Process (processor_of (wider (silent_steps quiet)) abi)) → IsLanded the_host now → (t : ThreadId) (s : Registers)
       → now.tasks t ≡ ready s → s.pc ≡ address_of (symbol_of reads_file) → may_call (symbol_of reads_file) s.sp ≡ true
-      → ReachesTransfer (silent_steps quiet) abi the_host (AtMove address_of own.image) now t s (reads_of s)
+      → ReachesTransfer (silent_steps quiet) abi the_host (AtCall address_of own.image) now t s (reads_of s)
   at_read now landed t s is_at at room = record {
     find = λ _. some (reads_of s);
     is_found = λ _ _. refl;
@@ -272,7 +63,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
       asker = s;
       moved = record { goes = stay the_host now; is_landed = landed; here = is_at; there = λ _ _. refl; ram = λ _. refl; gone = λ _ it. it };
       asks_it = darwin.serves s reads_file _ at room refl;
-      is_there = (reads_file, inl refl, at, refl);
+      is_there = (reads_file, a_read, at, refl);
       keeps_callers = record { link = refl; stack = refl; kept = λ _ _ _. refl; doubles = λ _ _ _. refl; to_come = λ _. refl };
     };
     passes = record { passes = λ _ _. refl };
@@ -295,15 +86,20 @@ calling pc descriptor result error stored = record {
   q = λ _. 0;
 }
 
-pub written_all : (pc : ℕ) → IsAnswer (calling pc 1 4 0 0)
-written_all pc = moved_count omega omega
+pub written_all : (pc : ℕ) → result_of_transfer (calling pc 1 4 0 0) ≡ pos 4
+written_all _ = refl
 
-pub read_three : (pc : ℕ) → IsAnswer (calling pc 0 3 0 0x41424344)
-read_three pc = moved_count omega omega
+pub read_three : (pc : ℕ) → result_of_transfer (calling pc 0 3 0 0x41424344) ≡ pos 3
+read_three _ = refl
 
-pub read_failed : (pc : ℕ) → IsAnswer (calling pc 0 (2 ^ 64 - 1) 5 0x41424344)
-read_failed pc = failed_with omega omega omega
+-- The number 4 gives the error 5.
+pub read_failed : (pc : ℕ) → result_of_transfer (calling pc 0 (2 ^ 64 - 1) 4 0x41424344) ≡ negsuc 4
+read_failed _ = refl
 
 -- The failed one stores something: its first byte is 0x44.
-pub failed_stores : (pc : ℕ) → kept_byte (calling pc 0 (2 ^ 64 - 1) 5 0x41424344) 0 ≡ 0x44
+pub failed_stores : (pc : ℕ) → kept_byte (calling pc 0 (2 ^ 64 - 1) 4 0x41424344) 0 ≡ 0x44
 failed_stores _ = refl
+
+-- A count one past what was asked is none that the words leave.
+pub one_past : (pc : ℕ) → result_of_transfer (calling pc 1 5 0 0) ≡ pos 0
+one_past _ = refl

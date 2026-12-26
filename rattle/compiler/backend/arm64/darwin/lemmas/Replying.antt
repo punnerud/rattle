@@ -1,0 +1,342 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The answer to `read` and `write`.** `AnswersFit` asks `MayReply` of the answer that a run takes at `to_read` and `to_write`: Linux's row
+-- for the call allows it, and the kernel resumes with it. Here that is shown of every run of the words (`answered`): they leave a count within
+-- the buffer, or -1 with an error 1..4095. And every answer that those rows allow is left by some answers of the run (`reaches_reply`), so
+-- the words are no narrower than the process model. What the call stored isn't looked at.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.ByName use Answered, long_answer
+from Rattle.arm64_darwin.specs.Lemmas.Served use are_their_own, read_row, write_row
+from Rattle.arm64_darwin.specs.LastError use error_number
+from Rattle.arm64_darwin.specs.System use Returns, is_kept, moves_bytes, tells
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, kept_byte, moved_back, moved_count, moved_error, to_read, to_write
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use
+    KeepsCallers, MayReply, reads_of, received_of, result_of_transfer, writes_of
+from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleDenotation.Platform use Event, SystemCall
+from Prim.Native.String use String
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Value use fits
+from RattleLanguage.Syntax use i64
+from RattleLinux.Proofs use call_of
+from RattleLinux.SystemCalls use linux_calls
+from RattleThreads.Kernel use Transfer, bytes_in, finds_transfer, request_for, sent_from
+from RattleThreads.Machine use Host
+from native.List use length
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The rows that the run's host has for `read` and `write`, asked only where a word for the call is. **This is about the program's table and
+-- not about macOS**: the rows are the source program's (`IsLinked.same_calls`), the theorems take any source, and a table with a narrower row
+-- would allow fewer answers. A compiled program has Linux's (`linux_rows`; `Program.antt` has `system_calls = linux_calls`, and
+-- `has_system_calls` by `refl`).
+abbrev pub HasMoveRows : (word_at : (address : ℕ) → ℕ) (system_calls : (name : String) → Option SystemCall) → Type 0
+HasMoveRows word_at system_calls =
+    ((address : ℕ) → word_at address ≡ to_write → system_calls "write" ≡ some (call_of write_row))
+    × ((address : ℕ) → word_at address ≡ to_read → system_calls "read" ≡ some (call_of read_row))
+
+pub linux_rows : (word_at : (address : ℕ) → ℕ) (system_calls : (name : String) → Option SystemCall)
+    → ((name : String) → system_calls name ≡ linux_calls name) → HasMoveRows word_at system_calls
+linux_rows _ _ linux = (λ _ _. linux "write" ∙ are_their_own.1, λ _ _. linux "read" ∙ are_their_own.0)
+
+-- **What the words leave**: a count within the buffer, or -1 and a number for the error, as Linux's rows bound it.
+pub data IsAnswer (s : Registers) : Type 0 where
+  moved_some : moved_count s ≤ s.x 2 % 2 ^ 64 → moved_count s < 2 ^ 63 → IsAnswer s
+  failed_with : moved_count s ≡ 2 ^ 64 - 1 → 1 ≤ moved_error s → moved_error s ≤ 4095 → IsAnswer s
+
+-- **Every run of the words leaves such an answer**, whatever its answers are.
+pub answered : (s : Registers) → IsAnswer s
+answered s = by_failed (eqb (answer s 0) (2 ^ 64 - 1)) refl
+  where
+    by_count : (b : Bool) → eqb (answer s 0) (2 ^ 64 - 1) ≡ false
+        → leb (answer s 0) (s.x 2 % 2 ^ 64) && ltb (answer s 0) (2 ^ 63) ≡ b → IsAnswer s
+    by_count true not_failed within =
+        let is : moved_count s ≡ answer s 0 = rw (not_failed, within) refl in
+        let at_most : (answer s 0 ≤ s.x 2 % 2 ^ 64) × (answer s 0 < 2 ^ 63) = grind_qf only within in
+        moved_some (omega only (is, at_most.0)) (omega only (is, at_most.1))
+    by_count false not_failed beyond =
+        let is : moved_count s ≡ 0 = rw (not_failed, beyond) refl in
+        moved_some (omega only is) (omega only is)
+
+    by_failed : (b : Bool) → eqb (answer s 0) (2 ^ 64 - 1) ≡ b → IsAnswer s
+    by_failed true failed =
+        let is : moved_count s ≡ 2 ^ 64 - 1 = rw failed refl in
+        let did : eqb (moved_count s) (2 ^ 64 - 1) ≡ true = grind_qf only is in
+        let number : moved_error s ≡ answer s 80 % 4095 + 1 = rw did refl in
+        failed_with is (omega only number) (omega only number)
+    by_failed false not_failed = by_count (leb (answer s 0) (s.x 2 % 2 ^ 64) && ltb (answer s 0) (2 ^ 63)) not_failed refl
+
+length_of : (bytes : ℕ → ℕ) (from size : ℕ) → length (bytes_in bytes from size) ≡ size
+length_of _ _ zero = refl
+length_of bytes from (suc size) = ap suc (length_of bytes (suc from) size)
+
+-- What a kernel resumes with: the registers that the word goes on with.
+pub has_form : (s asker : Registers) → KeepsCallers s asker → IsAnswer s → (find : (ℕ → ℕ) → Option Transfer)
+    → Returns (finds_transfer find) asker (result_of_transfer s) (moved_back s)
+has_form s asker same may _ = record {
+  to_caller = ap (λ x. x % 2 ^ 64) (sym same.link);
+  gives = gives_it may;
+  tells_error = tells_it may;
+  keeps_stack = sym same.stack;
+  keeps = λ number kept. kept_there number kept ∙ sym (same.kept number (grind_qf only kept) (grind_qf only kept));
+  keeps_doubles = λ number from to. half number from to ∙ ap (λ q. q % 2 ^ 64) (sym (same.doubles number from to));
+}
+  where
+    counted : moved_count s < 2 ^ 63 → result_of_transfer s ≡ pos (moved_count s)
+    counted low =
+        let not_failed : eqb (moved_count s) (2 ^ 64 - 1) ≡ false = grind_qf only low in
+        ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) not_failed
+
+    failed : moved_count s ≡ 2 ^ 64 - 1 → result_of_transfer s ≡ negsuc (moved_error s - 1)
+    failed is =
+        let did : eqb (moved_count s) (2 ^ 64 - 1) ≡ true = grind_qf only is in
+        ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) did
+
+    gives_it : IsAnswer s → moves_bytes (result_of_transfer s) ((moved_back s).x 0)
+    gives_it (moved_some _ low) = subst⁻¹ (λ result. moves_bytes result ((moved_back s).x 0)) (counted low) refl
+    gives_it (failed_with is _ _) = subst⁻¹ (λ result. moves_bytes result ((moved_back s).x 0)) (failed is) is
+
+    tells_it : IsAnswer s → tells (result_of_transfer s) ((moved_back s).x error_number)
+    tells_it (moved_some _ low) = subst⁻¹ (λ result. tells result ((moved_back s).x error_number)) (counted low) tt
+    tells_it (failed_with is one most) =
+        let number : (moved_back s).x error_number ≡ suc (moved_error s - 1) = omega only one in
+        let small : (moved_back s).x error_number < 2 ^ 31 = omega only most in
+        subst⁻¹ (λ result. tells result ((moved_back s).x error_number)) (failed is) (number, small)
+
+    kept_there : (number : ℕ) → is_kept number ≡ true → (moved_back s).x number ≡ s.x number
+    kept_there number kept = grind_qf only kept
+
+    half : (number : ℕ) → 8 ≤ number → number < 16 → (moved_back s).q number % 2 ^ 64 ≡ s.q number % 2 ^ 64
+    half number low high = grind_qf only (low, high)
+
+result_fits : (s : Registers) → IsAnswer s → fits i64 (result_of_transfer s) ≡ true
+result_fits s may = go may
+  where
+    go : IsAnswer s → fits i64 (result_of_transfer s) ≡ true
+    go (moved_some _ low) =
+        let not_failed : eqb (moved_count s) (2 ^ 64 - 1) ≡ false = grind_qf only low in
+        let is : result_of_transfer s ≡ pos (moved_count s) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) not_failed in
+        subst⁻¹ (λ result. fits i64 result ≡ true) is (grind_qf only low)
+    go (failed_with failed one most) =
+        let did : eqb (moved_count s) (2 ^ 64 - 1) ≡ true = grind_qf only failed in
+        let is : result_of_transfer s ≡ negsuc (moved_error s - 1) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) did in
+        subst⁻¹ (λ result. fits i64 result ≡ true) is (grind_qf only (one, most))
+
+-- What Linux's rows allow: asked of each trace and memory, as `MayReply` asks, and neither is looked at.
+write_allowed : (s : Registers) → IsAnswer s → (trace : List Event) (memory : ℕ → ℕ)
+    → (call_of write_row).allows trace
+        record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
+                 result = result_of_transfer s } ≡ true
+write_allowed s may trace memory = go may
+  where
+    go : IsAnswer s → (call_of write_row).allows trace
+        record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
+                 result = result_of_transfer s } ≡ true
+    go (moved_some within low) =
+        let not_failed : eqb (moved_count s) (2 ^ 64 - 1) ≡ false = grind_qf only low in
+        let is : result_of_transfer s ≡ pos (moved_count s) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) not_failed in
+        let enough : leb (moved_count s * 1) (length (bytes_in memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))) ≡ true =
+          subst⁻¹ (λ n. leb (moved_count s * 1) n ≡ true) (length_of memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) (grind_qf only within) in
+        rw (is, enough) refl
+    go (failed_with failed one most) =
+        let did : eqb (moved_count s) (2 ^ 64 - 1) ≡ true = grind_qf only failed in
+        let is : result_of_transfer s ≡ negsuc (moved_error s - 1) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) did in
+        let small : ltb (moved_error s - 1) 4095 ≡ true = grind_qf only (one, most) in
+        rw (is, small) refl
+
+read_allowed : (s : Registers) → IsAnswer s → (trace : List Event) (memory : ℕ → ℕ)
+    → (call_of read_row).allows trace
+        record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
+                 result = result_of_transfer s } ≡ true
+read_allowed s may trace memory = go may
+  where
+    go : IsAnswer s → (call_of read_row).allows trace
+        record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
+                 result = result_of_transfer s } ≡ true
+    go (moved_some within low) =
+        let not_failed : eqb (moved_count s) (2 ^ 64 - 1) ≡ false = grind_qf only low in
+        let is : result_of_transfer s ≡ pos (moved_count s) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) not_failed in
+        let from : ℕ = s.x 1 % 2 ^ 64 in
+        let enough : leb (moved_count s * 1) (length (bytes_in (λ a. kept_byte s (a - from)) from (s.x 2 % 2 ^ 64))) ≡ true =
+          subst⁻¹ (λ n. leb (moved_count s * 1) n ≡ true) (length_of (λ a. kept_byte s (a - from)) from (s.x 2 % 2 ^ 64)) (grind_qf only within) in
+        rw (is, enough) refl
+    go (failed_with failed one most) =
+        let did : eqb (moved_count s) (2 ^ 64 - 1) ≡ true = grind_qf only failed in
+        let is : result_of_transfer s ≡ negsuc (moved_error s - 1) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) did in
+        let small : ltb (moved_error s - 1) 4095 ≡ true = grind_qf only (one, most) in
+        rw (is, small) refl
+
+-- **Neither row looks at the trace, or at what the bytes that are sent are**, only at how many there are. So `MayReply` asks of each trace
+-- and memory what it would ask of the one at the call.
+pub write_ignores : (s : Registers) (trace other : List Event) (memory another : ℕ → ℕ) (received : List (List ℕ)) (result : ℤ)
+    → (call_of write_row).allows trace
+        record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received; result = result }
+      ≡ (call_of write_row).allows other
+        record { request = request_for (writes_of s) (sent_from another (writes_of s)); received = received; result = result }
+write_ignores s _ _ memory another _ (negsuc _) = refl
+write_ignores s _ _ memory another _ (pos count) =
+    rw (length_of memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64), length_of another (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) refl
+
+pub read_ignores : (s : Registers) (trace other : List Event) (memory another : ℕ → ℕ) (received : List (List ℕ)) (result : ℤ)
+    → (call_of read_row).allows trace
+        record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received; result = result }
+      ≡ (call_of read_row).allows other
+        record { request = request_for (reads_of s) (sent_from another (reads_of s)); received = received; result = result }
+read_ignores _ _ _ _ _ _ _ = refl
+
+-- **It may give each such answer**, for any buffer and whatever bytes are stored, if it resumes with every answer that has the form.
+mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (s asker : Registers)
+    (same : KeepsCallers s asker) (find : (ℕ → ℕ) → Option Transfer)
+    (resumes : Returns (finds_transfer find) asker (result_of_transfer s) (moved_back s)
+        → host.kernel.Resumes asker (result_of_transfer s) (moved_back s)) where
+  pub may_write : host.system_calls "write" ≡ some (call_of write_row) → MayReply more abi host asker s (writes_of s)
+  may_write has = record {
+    row = call_of write_row;
+    has_row = has;
+    allows = write_allowed s (answered s);
+    fits = result_fits s (answered s);
+    resumes = resumes (has_form s asker same (answered s) find);
+  }
+
+  pub may_read : host.system_calls "read" ≡ some (call_of read_row) → MayReply more abi host asker s (reads_of s)
+  may_read has = record {
+    row = call_of read_row;
+    has_row = has;
+    allows = read_allowed s (answered s);
+    fits = result_fits s (answered s);
+    resumes = resumes (has_form s asker same (answered s) find);
+  }
+
+-- ## The words are no narrower than the rows
+--
+-- A run's answers are any numbers. Here are the two that give an outcome: X128 for X0 and X208 for the thread's error.
+abbrev pub with_answers : Registers → (count error : ℕ) → Registers
+with_answers s count error = record s { x = λ n. cond (eqb n 128) count (cond (eqb n 208) error (s.x n)) }
+
+-- Each count within the buffer, with any number left as the thread's error.
+pub reaches_count : (s : Registers) (count error : ℕ) → count ≤ s.x 2 % 2 ^ 64 → count < 2 ^ 63
+    → (moved_count (with_answers s count error) ≡ count) × (moved_error (with_answers s count error) ≡ error)
+reaches_count s count error within low =
+    let not_failed : eqb count (2 ^ 64 - 1) ≡ false = grind_qf only low in
+    let inside : leb count (s.x 2 % 2 ^ 64) && ltb count (2 ^ 63) ≡ true = grind_qf only (within, low) in
+    let is : moved_count (with_answers s count error) ≡ count =
+      let marker : eqb (answer (with_answers s count error) 0) (2 ^ 64 - 1) ≡ false = not_failed in
+      let counts : leb (answer (with_answers s count error) 0) ((with_answers s count error).x 2 % 2 ^ 64)
+          && ltb (answer (with_answers s count error) 0) (2 ^ 63) ≡ true = inside in
+      rw (marker, counts) refl in
+    let still : eqb (moved_count (with_answers s count error)) (2 ^ 64 - 1) ≡ false =
+      ap (λ c. eqb c (2 ^ 64 - 1)) is ∙ not_failed in
+    (is, rw still refl)
+
+-- Each failure, whatever was asked: so a call with more than `INT_MAX` bytes, which macOS refuses, is covered too.
+pub reaches_failure : (s : Registers) (number : ℕ) → 1 ≤ number → number ≤ 4095
+    → (moved_count (with_answers s (2 ^ 64 - 1) (number - 1)) ≡ 2 ^ 64 - 1)
+      × (moved_error (with_answers s (2 ^ 64 - 1) (number - 1)) ≡ number)
+reaches_failure s number one most =
+    let is : moved_count (with_answers s (2 ^ 64 - 1) (number - 1)) ≡ 2 ^ 64 - 1 = refl in
+    let again : (number - 1) % 4095 + 1 ≡ number = omega only (one, most) in
+    (is, again)
+
+one_less : (n : ℕ) → suc n - 1 ≡ n
+one_less _ = omega
+
+-- **What a row allows, some answers give**: so the process model lets the system answer nothing that the words leave out.
+pub reaches_reply : (s : Registers) (result : ℤ) → fits i64 result ≡ true
+    → ((pos_count : ℕ) → result ≡ pos pos_count → pos_count ≤ s.x 2 % 2 ^ 64)
+    → ((error : ℕ) → result ≡ negsuc error → error < 4095)
+    → (count : ℕ) × (error : ℕ) × (result_of_transfer (with_answers s count error) ≡ result)
+reaches_reply s (pos count) small within _ =
+    let low : count < 2 ^ 63 = grind_qf only small in
+    let (is, _) = reaches_count s count 0 (within count refl) low in
+    let not_failed : eqb (moved_count (with_answers s count 0)) (2 ^ 64 - 1) ≡ false =
+      ap (λ c. eqb c (2 ^ 64 - 1)) is ∙ grind_qf only low in
+    (count, 0,
+      ap (λ b. cond b (negsuc (moved_error (with_answers s count 0) - 1)) (pos (moved_count (with_answers s count 0)))) not_failed
+      ∙ ap pos is)
+reaches_reply s (negsuc error) _ _ bound =
+    let below : error < 4095 = bound error refl in
+    let (is, number) = reaches_failure s (suc error) omega (omega only below) in
+    let failed : eqb (moved_count (with_answers s (2 ^ 64 - 1) (suc error - 1))) (2 ^ 64 - 1) ≡ true =
+      ap (λ c. eqb c (2 ^ 64 - 1)) is in
+    let back : negsuc (suc error - 1) ≡ negsuc error = ap negsuc (one_less error) in
+    (2 ^ 64 - 1, suc error - 1,
+      ap (λ b. cond b (negsuc (moved_error (with_answers s (2 ^ 64 - 1) (suc error - 1)) - 1))
+            (pos (moved_count (with_answers s (2 ^ 64 - 1) (suc error - 1))))) failed
+      ∙ ap (λ (n : ℕ). negsuc (n - 1)) number ∙ back)
+
+-- So the two rows allow nothing more than what the words leave.
+pub write_reaches : (s : Registers) (trace : List Event) (memory : ℕ → ℕ) (result : ℤ) → fits i64 result ≡ true
+    → (call_of write_row).allows trace
+        record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
+                 result = result } ≡ true
+    → (count : ℕ) × (error : ℕ) × (result_of_transfer (with_answers s count error) ≡ result)
+write_reaches s trace memory result small allowed =
+    reaches_reply s result small
+      (λ count is.
+          let here : (call_of write_row).allows trace
+              record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
+                       result = pos count } ≡ true = subst (λ r. (call_of write_row).allows trace
+              record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
+                       result = r } ≡ true) is allowed in
+          let enough : leb (count * 1) (length (bytes_in memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))) && true ≡ true = here in
+          let inside : leb (count * 1) (s.x 2 % 2 ^ 64) && true ≡ true =
+            subst (λ n. leb (count * 1) n && true ≡ true) (length_of memory (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64)) enough in
+          grind_qf only inside)
+      (λ error is.
+          let here : ltb error 4095 ≡ true = subst (λ r. (call_of write_row).allows trace
+              record { request = request_for (writes_of s) (sent_from memory (writes_of s)); received = received_of (writes_of s) s;
+                       result = r } ≡ true) is allowed in
+          grind_qf only here)
+
+pub read_reaches : (s : Registers) (trace : List Event) (memory : ℕ → ℕ) (result : ℤ) → fits i64 result ≡ true
+    → (call_of read_row).allows trace
+        record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
+                 result = result } ≡ true
+    → (count : ℕ) × (error : ℕ) × (result_of_transfer (with_answers s count error) ≡ result)
+read_reaches s trace memory result small allowed =
+    reaches_reply s result small
+      (λ count is.
+          let from : ℕ = s.x 1 % 2 ^ 64 in
+          let here : (call_of read_row).allows trace
+              record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
+                       result = pos count } ≡ true = subst (λ r. (call_of read_row).allows trace
+              record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
+                       result = r } ≡ true) is allowed in
+          let enough : leb (count * 1) (length (bytes_in (λ a. kept_byte s (a - from)) from (s.x 2 % 2 ^ 64))) && true ≡ true = here in
+          let inside : leb (count * 1) (s.x 2 % 2 ^ 64) && true ≡ true =
+            subst (λ n. leb (count * 1) n && true ≡ true) (length_of (λ a. kept_byte s (a - from)) from (s.x 2 % 2 ^ 64)) enough in
+          grind_qf only inside)
+      (λ error is.
+          let here : ltb error 4095 ≡ true = subst (λ r. (call_of read_row).allows trace
+              record { request = request_for (reads_of s) (sent_from memory (reads_of s)); received = received_of (reads_of s) s;
+                       result = r } ≡ true) is allowed in
+          grind_qf only here)
+
+-- **And it's an answer as the theorems of the calls by name assume of `_read` and `_write`** (`Assumed.read_answers`): a `long`, a success below
+-- 2^63 or the word -1.
+pub answers_long : (s : Registers) → Answered long_answer (result_of_transfer s) ((moved_back s).x 0)
+answers_long s = go (answered s)
+  where
+    go : IsAnswer s → Answered long_answer (result_of_transfer s) ((moved_back s).x 0)
+    go (moved_some _ low) =
+        let not_failed : eqb (moved_count s) (2 ^ 64 - 1) ≡ false = grind_qf only low in
+        let is : result_of_transfer s ≡ pos (moved_count s) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) not_failed in
+        subst⁻¹ (λ result. Answered long_answer result ((moved_back s).x 0)) is (refl, low)
+    go (failed_with failed _ _) =
+        let did : eqb (moved_count s) (2 ^ 64 - 1) ≡ true = grind_qf only failed in
+        let is : result_of_transfer s ≡ negsuc (moved_error s - 1) =
+          ap (λ b. cond b (negsuc (moved_error s - 1)) (pos (moved_count s))) did in
+        subst⁻¹ (λ result. Answered long_answer result ((moved_back s).x 0)) is failed

@@ -8,8 +8,9 @@
 from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Replying use HasMoveRows, may_read, may_write
 from Rattle.arm64_darwin.specs.Lemmas.Answers use closes_may_answer, mapping_may_answer, may_answer, others_may_answer
-from Rattle.arm64_darwin.specs.Lemmas.Loosest use AtCall, HasForm, IsFollowed, never_closes, never_moves, never_starts
+from Rattle.arm64_darwin.specs.Lemmas.Loosest use AtCall, HasForm, IsFollowed, never_closes, never_starts
 from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct
 from Rattle.arm64_darwin.specs.Lemmas.ThreadSystem use
     ThreadCall, ThreadsAreDistinct, closes_pages, creates, maps_aligned, sleeps_there, wakes_there
@@ -55,7 +56,7 @@ from RattleFunction.Processor use Rights, atomic, plain
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Permits, loads
 from RattleLanguage.Options use is_some
-from RattleThreads.Kernel use Kernel, Service, closes, maps, starts_thread
+from RattleThreads.Kernel use Kernel, Service, closes, finds_transfer, maps, starts_thread
 from Rattle.arm64_theorems.specs.Lemmas.Others use OnlyReturns, may_wait, may_wake, may_yield
 from RattleThreads.Machine use Host, Label, Process, ready
 from RattleThreads.Mixing use MayMix
@@ -447,10 +448,10 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
 
   mod _ (ram : (address : ℕ) → ℕ) (starts_as : StartsAsAsked quiet may_call word_at start parts ram) where
     -- **It may give each answer that a run takes.**
-    pub starting_fits : ClosesKeep word_at start parts ram
+    pub starting_fits : HasMoveRows word_at host.system_calls → ClosesKeep word_at start parts ram
         → AnswersFit (silent_steps quiet) abi host word_at (AtStart address_of may_call own.image quiet)
             (AtMap address_of may_call own.image quiet) start parts ram
-    starting_fits closes_keep = (
+    starting_fits rows closes_keep = (
       λ turns allowed t n can low. (
         λ is_call asker asks is_there same.
           let its = followed address_of may_call own.image quiet _ asker (λ is. cc only is) (λ _ is. cc only is) is_there in
@@ -485,13 +486,14 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
         ],
         λ is_map asker asks is_there same passes word may_be placed.
           starting_tells address_of may_call quiet abi own darwin _ asker is_there same passes word may_be placed,
-        -- None of the calls that the looser kernel answers moves bytes (`Loosest.never_moves`).
-        λ is_write asker find asks is_there.
+        λ is_write asker find asks is_there same passes.
           let its = followed address_of may_call own.image quiet _ asker (λ is. cc only is) (λ _ is. cc only is) is_there in
-          absurd (never_moves address_of own.image asker its),
-        λ is_read asker find asks is_there.
+          may_write (silent_steps quiet) abi host _ asker same find (λ returns. inr (inl (finds_transfer find, its, returns)))
+            (rows.0 _ is_write),
+        λ is_read asker find asks is_there same passes.
           let its = followed address_of may_call own.image quiet _ asker (λ is. cc only is) (λ _ is. cc only is) is_there in
-          absurd (never_moves address_of own.image asker its)),
+          may_read (silent_steps quiet) abi host _ asker same find (λ returns. inr (inl (finds_transfer find, its, returns)))
+            (rows.1 _ is_read)),
       closes_keep)
 
     mod _
@@ -508,7 +510,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           (unborn (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at is_image none_outside asks
             calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) (AtMap address_of may_call own.image quiet) to_system start parts is_wide)
           (begins (code (arm64 word_at) start parts) ram) origin)
-        (closes_keep : ClosesKeep word_at start parts ram) (bound : ℕ) where
+        (rows : HasMoveRows word_at own.system_calls) (closes_keep : ClosesKeep word_at start parts ram) (bound : ℕ) where
       pub never_race_on_macos_with_starts : (turns : List ℕ) → Allowed (code (arm64 word_at) start parts) ram turns
           → Starts word_at start parts bound ram turns
           → (race : Races (code (arm64 word_at) start parts) ram (run (code (arm64 word_at) start parts) ram turns))
@@ -517,7 +519,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
       never_race_on_macos_with_starts =
           no_races_in_started_turns (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at is_image
             none_outside asks calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) (AtMap address_of may_call own.image quiet) to_system start parts is_wide
-            ram as_origin (starting_fits closes_keep) bound
+            ram as_origin (starting_fits rows closes_keep) bound
 
       pub keeps_barriers_on_macos_with_starts : (turns : List ℕ) → Allowed (code (arm64 word_at) start parts) ram turns
           → Starts word_at start parts bound ram turns → (t : ℕ) → (t ≡ 0) ⊎ IsStarted word_at start parts bound ram turns t
@@ -528,7 +530,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
       keeps_barriers_on_macos_with_starts =
           keeps_barriers_in_started_turns (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at
             is_image none_outside asks calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) (AtMap address_of may_call own.image quiet) to_system start
-            parts is_wide ram as_origin (starting_fits closes_keep) bound
+            parts is_wide ram as_origin (starting_fits rows closes_keep) bound
 
 -- ## A mapping of 2 MiB that is given, and one that is refused
 --

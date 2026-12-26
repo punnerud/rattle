@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- **`answers_fit` asks nothing more of macOS.** `IsDarwin` says which form each answer of the system has. For any such kernel, `looser` may also give
--- each answer to `munmap`, `mmap`, a wait, a wake or `sched_yield` that has the form. That is a kernel as `IsDarwin` says too (`still_darwin`), so all that is proved of such kernels holds
+-- each answer to `munmap`, `mmap`, a wait, a wake, `sched_yield`, `read` or `write` that has the form. That is a kernel as `IsDarwin` says too (`still_darwin`), so all that is proved of such kernels holds
 -- of it. Each run under the first is one under it, with the same answers and steps (`runs_there` in `Looser`). And it gives what `order` takes from
 -- a call (`fits`). What follows in `Safe.antt`, `NoRaces`, is of the words alone and has no kernel in it.
 --
@@ -14,11 +14,13 @@ from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.Answers use mapping_may_answer, may_answer, others_may_answer
+from Rattle.arm64_darwin.specs.Lemmas.Replying use HasMoveRows, may_read, may_write
 from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use
-    Call, IsDarwin, Returns, argument, gives_way, maps_pages, service_for, symbol_of, unmaps_pages, waits_on, wakes_all, wakes_one
+    Call, IsDarwin, Returns, argument, gives_way, maps_pages, reads_file, reads_nothing, service_for, symbol_of, unmaps_pages, waits_on,
+    wakes_all, wakes_one, writes_file
 from Rattle.arm64_order.specs.Lemmas.Calls use is_for_call, macos, table_at, table_size
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
 from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
@@ -37,6 +39,7 @@ from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use is_some, only_if
 use RattleDarwin.Mmap
 use RattleDarwin.Munmap
+use RattleDarwin.Pread
 use RattleDarwin.WaitOnAddress
 use RattleDarwin.WakeByAddress
 from RattleLists.Cases use by_test as by_bool
@@ -64,6 +67,9 @@ pub data IsFollowed : Call → Type 0 where
   wakes_a_thread : IsFollowed wakes_one
   wakes_every_thread : IsFollowed wakes_all
   a_yield : IsFollowed gives_way
+  a_read : IsFollowed reads_file
+  a_read_of_nothing : IsFollowed reads_nothing
+  a_write : IsFollowed writes_file
 
 mod _ (address_of : Name → ℕ) (image : Image) where
   -- The thread is at one of these functions, and what it asks there is this service.
@@ -148,6 +154,9 @@ mod _ (address_of : Name → ℕ) (image : Image) where
       none_starts _ wakes_a_thread is = not_asked (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
       none_starts _ wakes_every_thread is = not_asked (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
       none_starts _ a_yield is = false≢true (ap starts is)
+      none_starts _ a_read is = false≢true (ap starts is)
+      none_starts _ a_read_of_nothing is = not_asked (Pread.asks (argument asker 2) (argument asker 3)) _ refl is
+      none_starts _ a_write is = false≢true (ap starts is)
 
 
   abbrev shuts : Option Service → Bool
@@ -191,56 +200,16 @@ mod _ (address_of : Name → ℕ) (image : Image) where
       none_shuts _ wakes_a_thread is = not_shut (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
       none_shuts _ wakes_every_thread is = not_shut (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
       none_shuts _ a_yield is = false≢true (ap shuts is)
-
-  abbrev moves : Option Service → Bool
-  moves found = elim found [
-    | none ↦ false
-    | some service ↦ elim service [
-      | maps _ ↦ false
-      | unmaps _ ↦ false
-      | remaps _ _ ↦ false
-      | advises _ ↦ false
-      | discards _ ↦ false
-      | closes _ ↦ false
-      | starts_thread ↦ false
-      | ends_thread ↦ false
-      | ends_process _ ↦ false
-      | waits _ _ _ ↦ false
-      | wakes _ _ ↦ false
-      | yields ↦ false
-      | transfers _ ↦ false
-      | finds_transfer _ ↦ true
-      | sets_up _ ↦ false
-      | reads_size _ _ ↦ false
-      | claims_stack _ ↦ false
-    ]
-  ]
-
-  not_moving : (asked : Bool) (service : Service) {find : (ℕ → ℕ) → Option Transfer} → moves (some service) ≡ false
-      → only_if asked service ≡ some (finds_transfer find) → ⊥
-  not_moving false _ _ is = none-ne-some _ is
-  not_moving true service isnt is = false≢true (sym isnt ∙ ap moves is)
-
-  -- **None of these calls moves bytes**: `read` and `write` aren't among them, so a program that comes to the words for those can't meet
-  -- `CallsReach` with `AtCall`, and the theorem below says nothing of it.
-  pub never_moves : {find : (ℕ → ℕ) → Option Transfer} (asker : Registers) → AtCall (finds_transfer find) asker → ⊥
-  never_moves {find = find} asker (call, followed, _, asks) = none_moves call followed asks
-    where
-      none_moves : (call : Call) → IsFollowed call → service_for image call (argument asker) ≡ some (finds_transfer find) → ⊥
-      none_moves _ an_unmap is = not_moving (Munmap.asks (argument asker 0) (argument asker 1)) _ refl is
-      none_moves _ a_map is =
-          not_moving (Mmap.asks (argument asker 0) (argument asker 1) (argument asker 2) (argument asker 3) (argument asker 4) (argument asker 5)) _ refl is
-      none_moves _ a_wait is =
-          not_moving (WaitOnAddress.asks (argument asker 0) (argument asker 1) (argument asker 2) (argument asker 3)) _ refl is
-      none_moves _ wakes_a_thread is = not_moving (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
-      none_moves _ wakes_every_thread is = not_moving (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
-      none_moves _ a_yield is = false≢true (ap moves is)
+      none_shuts _ a_read is = false≢true (ap shuts is)
+      none_shuts _ a_read_of_nothing is = not_shut (Pread.asks (argument asker 2) (argument asker 3)) _ refl is
+      none_shuts _ a_write is = false≢true (ap shuts is)
 
   -- **It may give each answer that a run takes.**
   pub fits : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
-      (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ) → ClosesKeep word_at start parts ram
+      (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ) → HasMoveRows word_at host.system_calls
+      → ClosesKeep word_at start parts ram
       → AnswersFit more abi (looser host HasForm) word_at AtCall (λ _ _. ⊥) start parts ram
-  fits more abi host word_at start parts ram keeps = (
+  fits more abi host word_at start parts ram rows keeps = (
       λ turns allowed t n can low. (
         λ is_call asker asks is_there same. inr (_, is_there, may_answer _ _ asker same),
         λ is_call asker asks is_there same word may_be. inr (_, is_there, mapping_may_answer _ _ asker same word may_be),
@@ -248,12 +217,16 @@ mod _ (address_of : Name → ℕ) (image : Image) where
         λ is_create asker asks is_there. absurd (never_starts asker is_there),
         λ is_close asker asks is_there. absurd (never_closes asker is_there),
         λ is_map asker asks is_there. absurd is_there,
-        λ is_write asker find asks is_there. absurd (never_moves asker is_there),
-        λ is_read asker find asks is_there. absurd (never_moves asker is_there)),
+        λ is_write asker find asks is_there same passes.
+          may_write more abi (looser host HasForm) _ asker same find (λ returns. inr (finds_transfer find, is_there, returns))
+            (rows.0 _ is_write),
+        λ is_read asker find asks is_there same passes.
+          may_read more abi (looser host HasForm) _ asker same find (λ returns. inr (finds_transfer find, is_there, returns))
+            (rows.1 _ is_read)),
       keeps)
 
 -- **The theorem of `Safe.antt`, with nothing asked of the answers but what a closing stores** (`ClosesKeep`; an image with no word for a closing
--- meets it by itself, `closes_nothing`). The process runs under its own kernel, `own`. What the original asks of a program is asked under the
+-- meets it by itself, `closes_nothing`), and Linux's rows for `read` and `write` where there are words for those (`HasMoveRows`). The process runs under its own kernel, `own`. What the original asks of a program is asked under the
 -- looser one, which is what a proof from `IsDarwin` gives.
 mod _ (address_of : Name → ℕ) (more : More) (abi : Abi (wider more)) (own : Host (processor_of (wider more) abi)) (source : Source)
     -- What the original asks.
@@ -291,9 +264,9 @@ mod _ (address_of : Name → ℕ) (more : More) (abi : Abi (wider more)) (own : 
         (unborn more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
           has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) (λ _ _. ⊥) to_system start parts is_wide)
         (begins (code (arm64 word_at) start parts) ram) origin)
-      (keeps : ClosesKeep word_at start parts ram) where
+      (rows : HasMoveRows word_at own.system_calls) (keeps : ClosesKeep word_at start parts ram) where
     pub never_race_on_macos : NoRaces (code (arm64 word_at) start parts) ram
     never_race_on_macos =
         never_race_in_turns more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
           has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) (λ _ _. ⊥) to_system start parts is_wide
-          ram as_origin (fits address_of own.image more abi own word_at start parts ram keeps)
+          ram as_origin (fits address_of own.image more abi own word_at start parts ram rows keeps)
