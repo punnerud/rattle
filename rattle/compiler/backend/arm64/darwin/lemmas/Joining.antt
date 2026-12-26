@@ -19,6 +19,7 @@
 --                    `IsLoaded.has_stack`
 
 use Rattle.arm64_darwin.specs.Dyld
+use Rattle.arm64_darwin.specs.Lemmas.Entering
 use Rattle.runtime.specs.Begin as begin
 use Rattle.runtime.specs.Darwin as parts
 from Rattle.runtime.types use
@@ -27,8 +28,8 @@ from Rattle.runtime.types use
 from RattleLemmas.Text use codes
 use Rattle.assembler.specs.Lemmas.Running
 use RattleDarwin.Mprotect
-from Arm64.Decode use decode, decode_more
-from Arm64.Richer use decode_richer
+from Arm64.Decode use adr, decode, decode_more, richer
+from Arm64.Richer use decode_richer, sum_constant
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌/◌, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
@@ -48,7 +49,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Sizing use
 from Rattle.arm64_runtime_words.specs.Lemmas.Others use is_number, is_part
 from Rattle.arm64_darwin.specs.Lemmas.Strings use
     copy_are, copy_keeps, has_list, stored_are, words_are, words_beside
-from Rattle.arm64_darwin.specs.Lemmas.Invoking use reaches_main
+from Rattle.arm64_darwin.specs.Lemmas.Invoking use calls_words, loads_main, swaps_and_goes
 from Rattle.arm64_darwin.specs.Lemmas.Pointing use fills_pointers, filled_are, listed_moves, turn_words
 from Rattle.runtime_theory.specs.Lemmas.Start use IsListed, filled_in
 from Rattle.runtime_theory.specs.Starting use Entry
@@ -84,7 +85,7 @@ from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
 from Rattle.assembler.specs.Assembler use HasFragment
 from Rattle.assembler.specs.Assembler use Placement, RefersToAddress
-from Rattle.assembler.types use Call
+from Rattle.assembler.types use LoadAddress, Rax
 from Rattle.assembler.specs.Follows use AllPass, HasCode, Runs
 from Rattle.arm64_darwin.specs.Dyld use strings_size, user_end
 from Rattle.assembler.specs.Lemmas.Running use processor_of
@@ -175,7 +176,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
 
   -- The word after the call of `main`.
   abbrev pub ends_at : ℕ
-  ends_at = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle
+  ends_at = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle
 
   -- The loop that fills in the pointers in statics.
   abbrev pub pointing_at : ℕ
@@ -809,67 +810,135 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
                   (with_words words (linked.address bounds_symbol)
                     (with_copy process.arguments process.environment new before))
           → Early host AtMain next after.registers
-      unfolding replicate
+      unfolding replicate decode decode_more decode_richer
       calling next after now_ram new floor_size seen at_call at_sp has sizes stack_mapped image_kept
             image_outside are_bytes same before words are_words holds =
-          let loaded_call = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.first in
+          let loaded_address = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.first in
+          let loaded_calls = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.first in
+          let mid = found.meets.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.rest.middle in
           let sp = process.registers.sp in
           let reserved = parts.reserved reserve in
-          let readable : ℕ → Bool = λ address. host.is_loaded address || next.mapped address in
-          let writable : ℕ → Bool = within (new - 8) new in
-          let size = new - (new - floor_size + reserved) + 4112 in
+          let x15 = new - floor_size + reserved in
+          let low : mid + 4096 < 2 ^ 47 = omega only (loaded_calls.0.is_inside, linking.is_low) in
+          let aligned : mid % 4 ≡ 0 = loaded_calls.0.is_aligned in
+          let calls : HasWords host.image (mid + 4 * 0) calls_words =
+            words_at [] calls_words [] linking.has_code loaded_calls.0 refl (all_fit _ refl) tt in
           let placement : Placement = record {
             image = linked;
             base = base;
             offset = found.offset;
             has_label = found.has_label;
           } in
-          running quiet moves abi host AtMain {readable = readable} {writable = writable}
-            {Then = Knows (linked.address main) sp
-              [ (4, new - 8), (14, 0), (15, new - size + 4112) ]
-              (stored 8 (new - 8) ends_at now_ram)}
+          let image_read : (address n : ℕ) → host.image.bytes address ≡ some n
+                → host.is_loaded address ≡ true =
+            λ address n is. image_is_loaded address (rw is refl) in
+          running quiet moves abi host AtMain {readable = host.is_loaded}
+            {writable = host.is_loaded_writable}
+            {Then = Knows mid sp [ (0, linked.address main), (4, new), (14, 0), (15, x15) ] now_ram}
             {now = next} {cpu = after}
-            (within_mapped next.mapped writable
-              (λ address may.
-                stack_mapped address
-                  (grind_qf only (within_of (new - 8) new address may, sizes))))
+            (within_loaded next.mapped host.is_loaded_writable (λ _ may. may))
             seen
-            (reaches_main host.image placement linking.has_code
+            (loads_main host.image placement linking.has_code
               (λ address n is. omega only (image_kept address n is, are_bytes address))
-              (linked.address main) ends_at new size sp now_ram sizes.1 linking.main_low
-              (omega only (sizes)) image_outside are_bytes image_kept
-              {readable = readable} {writable = writable} {first = after}
-              (subst⁻¹ (λ (at : ℕ). RefersToAddress Call (linked.address main) placement at ends_at)
-                at_call loaded_call)
-              (λ address n is.
-                ap (λ (b : Bool). b || next.mapped address)
-                  (image_is_loaded address (rw is refl)))
-              (λ address may. may) same at_sp
+              (linked.address main) mid new floor_size sp now_ram are_bytes image_kept
+              {readable = host.is_loaded} {writable = host.is_loaded_writable} {first = after}
+              (subst⁻¹
+                (λ (at : ℕ). RefersToAddress (LoadAddress Rax) (linked.address main) placement at mid)
+                at_call loaded_address)
+              image_read same at_sp
               (has.0, has.1, omega (has.2, sizes)))
             λ last there next' same_mapped seen'.
-              Early.arrives (record {
-                floor = new;
-                size = floor_size;
-                ram = now_ram;
-                is_whole = sizes.0;
-                is_low = sizes.1;
-                has_room = (sizes.2, omega only (sizes));
-                is_mapped = λ address inside.
-                    ap (λ (f : ℕ → Bool). f address) same_mapped
-                    ∙ stack_mapped address inside;
-                image_kept = image_kept;
-                before = before;
-                copied = holds
-                  ∙ ap (λ (w : List ℕ). filled_in load_at pointers.entries
-                      (with_words w (linked.address bounds_symbol)
-                        (with_copy process.arguments process.environment new before))) are_words;
-                state = record {
-                  at = there.at;
-                  has_sp = there.has_sp;
-                  has = (there.has.0, (there.has.1.0, (there.has.1.1.0 ∙ omega (sizes), tt)));
-                  has_ram = seen' ∙ there.has_ram;
-                };
-              })
+              let (main_in, four, fourteen, fifteen, _) = there.has in
+              running quiet moves abi host AtMain {readable = host.is_loaded}
+                {writable = host.is_loaded_writable}
+                {Then = Knows (mid + 8) sp
+                  [ (9, mid + 16), (4, new - 8), (0, linked.address main), (14, 0), (15, x15) ]
+                  now_ram}
+                {now = next'} {cpu = last}
+                (within_loaded next'.mapped host.is_loaded_writable (λ _ may. may))
+                seen'
+                (Entering.sets {image = host.image} {readable = host.is_loaded}
+                  {writable = host.is_loaded_writable}
+                  (Knows (mid + 8) sp
+                    [ (9, mid + 16), (4, new - 8), (0, linked.address main), (14, 0), (15, x15) ]
+                    now_ram)
+                  mid sp {value = new - 8}
+                  {i = richer (sum_constant true true false 8 4 4)}
+                  {known = [ (0, linked.address main), (14, 0), (15, x15) ]} {ram = now_ram}
+                  {now = last} 0 4 4 _
+                  (record {
+                    at = there.at ∙ omega only;
+                    has_sp = there.has_sp;
+                    has = (main_in, (fourteen, (fifteen, tt)));
+                    has_ram = there.has_ram;
+                  })
+                  (aligned, refl, omega only low, refl) (word_at (omega only) (word_of calls 0 (omega only)))
+                  refl refl tt refl
+                  (omega only (four, sizes))
+                  refl
+                  λ one a.
+                    Entering.sets {image = host.image} {readable = host.is_loaded}
+                      {writable = host.is_loaded_writable}
+                      (Knows (mid + 8) sp
+                        [ (9, mid + 16), (4, new - 8), (0, linked.address main), (14, 0), (15, x15) ]
+                        now_ram)
+                      mid sp {value = mid + 16} {i = adr 9 12}
+                      {known = [ (4, new - 8), (0, linked.address main), (14, 0), (15, x15) ]}
+                      {ram = now_ram} {now = one} 4 8 9 _ a
+                      (aligned, refl, omega only low, refl) (word_at (omega only) (word_of calls 1 (omega only)))
+                      refl refl tt refl
+                      (omega only (a.at, low))
+                      refl
+                      λ two b. arrives b)
+                λ ready done following same_mapped' seen_b.
+                  let (nine, new_top, main_reg, fourteen_now, fifteen_now, _) = done.has in
+                  let top : ready.registers.x 4 % 2 ^ 64 ≡ new - 8 = new_top in
+                  swaps_and_goes quiet moves abi host AtMain {now = following} {cpu = ready} mid
+                    (linked.address main) seen_b
+                    (word_at (omega only) (word_of calls 2 (omega only)))
+                    (word_at (omega only) (word_of calls 3 (omega only)))
+                    (aligned, omega only low)
+                    (λ address is. image_is_loaded address is)
+                    done.at
+                    (omega only (top, sizes), omega only (top, sizes))
+                    (nine, main_reg)
+                    (λ address inside.
+                      ap (λ (f : ℕ → Bool). f address) (same_mapped' ∙ same_mapped)
+                      ∙ stack_mapped address
+                        (grind_qf only (top, within_of (new - 8) new address, sizes)))
+                    λ final end same_mapped_end seen_end none entered regs bytes_end.
+                      Early.arrives none (record {
+                        floor = new;
+                        size = floor_size;
+                        ram = now_ram;
+                        is_whole = sizes.0;
+                        is_low = sizes.1;
+                        has_room = (sizes.2, omega only (sizes));
+                        is_mapped = λ address inside.
+                            ap (λ (f : ℕ → Bool). f address)
+                              (same_mapped_end ∙ same_mapped' ∙ same_mapped)
+                            ∙ stack_mapped address inside;
+                        image_kept = image_kept;
+                        before = before;
+                        copied = holds
+                          ∙ ap (λ (w : List ℕ). filled_in load_at pointers.entries
+                              (with_words w (linked.address bounds_symbol)
+                                (with_copy process.arguments process.environment new before)))
+                            are_words;
+                        state = record {
+                          at = entered.0;
+                          has_sp = entered.1 ∙ done.has_sp;
+                          has = (ap (λ (x : ℕ). x % 2 ^ 64) regs.0 ∙ top,
+                            (ap (λ (x : ℕ). x % 2 ^ 64) regs.1 ∙ fourteen_now,
+                              (ap (λ (x : ℕ). x % 2 ^ 64) regs.2 ∙ fifteen_now ∙ omega (sizes), tt)));
+                          has_ram = seen_end ∙ bytes_end
+                            ∙ ap (λ (b : ℕ → ℕ). stored 8 (ready.registers.x 4 % 2 ^ 64) (mid + 16) b)
+                              done.has_ram
+                            ∙ ap (λ (at : ℕ). stored 8 at (mid + 16) now_ram) top
+                            ∙ ap (λ (end_at : ℕ). stored 8 (new - 8) end_at now_ram)
+                              (sym loaded_calls.1);
+                        };
+                      })
 
       -- From the loop that fills in the pointers, then the call of `main`.
       recording : (next : Process (processor_of (starting_chip moves quiet) abi))
