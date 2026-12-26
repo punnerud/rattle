@@ -14,8 +14,10 @@ use Arm64.Richer
 from Arm64.Execute use holds, invert, is_predictable, total, with_flags
 from Arm64.Richer use Place, ahead, decode_richer, pair, pair_vector, return
 from Arm64.State use Registers, reg
+from Prim.Native.String use String
 use Arm64.RicherRuns
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond
 from Rattle.arm64_darwin.specs.ByName use Answered, long_answer
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 use Rattle.arm64_darwin.specs.Lemmas.CallingC
@@ -25,6 +27,20 @@ use Rattle.arm64_theory.specs.Lemmas.Operands
 from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows, still
 use Rattle.arm64_darwin.specs.Lemmas.Library
 from Rattle.arm64_darwin.specs.Lemmas.Library use find, without
+from Rattle.arm64_darwin.specs.Lemmas.Carried use carried
+from Rattle.arm64_theory.specs.Lemmas.Follows use arm64_follows
+from Rattle.runtime_theory.specs.Lemmas.SystemCalls use AreHeld, one_more_shared
+from Rattle.runtime_theory.specs.Lemmas.Vectored use bind_found
+from Rattle.x64_refinement.specs.Convention use reserved_stack
+from RattleCallTable.Linux.External.Signature use Param
+from RattleDenotation.Platform use Footprint
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Syntax use u64
+from RattleLanguage.Value use Pointer, ptr
+from RattleLinux.SystemCalls use report
+from RattleLinux.Translation use add_operands, add_or_skip, kind_of, room_size, wide
+from RattleMemory.Memory use Memory
+from RattleThreads.Kernel use Kernel
 from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, gets
 from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
 from Rattle.arm64_darwin.specs.Lemmas.Stub use as_asked, goes_on
@@ -55,13 +71,14 @@ from RattleThreads.Build use Build, Region, setting_of
 from RattleThreads.Kernel use Service, Transfer, finds_transfer
 use RattleThreads.Stubs
 from RattleThreads.Stubs use
-    HasBuilt, IsPublicIn, Knowledge, OnResult, Requests, RunsTo, RunsWithin, knows_image
-from native.Bool use eqb
-from native.List use get_or
-from std.Bool use Bool, cond, false, false≢true, true
+    AllShared, DoesCall, HasBuilt, IsPublicIn, Knowledge, OnResult, Requests, RunsTo, RunsWithin,
+    knows_image, transfer_of
+from native.Bool use eqb, ltb
+from native.List use get_or, take
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, some
+from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## The words
@@ -820,3 +837,141 @@ mod _ {quiet : Quiet} {interface : Interface}
                                         {writable = writable} may_pop code.after has_word
                                         return_kept after answered back)))))
                         )
+
+-- ## What MIR says of the call
+
+abbrev pub reporting_it : (text size : ℕ) → Transfer
+reporting_it text size = record {
+  name = "report";
+  arguments = [ size ];
+  sent = [ range text size ];
+  unshown = 0;
+  filled = [];
+  lent = none;
+}
+
+abbrev text_footprint : Pointer → (size : ℕ) → Footprint
+text_footprint text size = record {
+  arguments = [ size ];
+  sent = [ record { start = text; size = size * 1 } ];
+  filled = [];
+}
+
+abbrev no_footprint : Footprint
+no_footprint = record { arguments = []; sent = []; filled = [] }
+
+has_size : (first : Value) (rest : List Value) (before after : Footprint)
+    → add_operands (first ∷ rest) 2 [ wide ] rest before ≡ some after
+    → (size : ℕ) × (rest ≡ [ int u64 (pos size) ])
+has_size _ [ int u64 (pos size) ] _ _ _ = (size, refl)
+has_size _ _ _ _ never = absurd (grind_qf only never)
+
+mod _ (memory : Memory) (word : ℕ → ℕ) (header list : Bytes) (footprint : Footprint) where
+  abbrev FindsReport : Footprint → Type 0
+  FindsReport it =
+      (AllShared memory it.sent × AllShared memory it.filled)
+      × (transfer_of "report" it ≡ reporting_it (word 0) (word 1))
+
+  abbrev IsReportNamed : List Value → Type 0
+  IsReportNamed operands =
+      AreHeld operands memory word
+      → report.footprint header list operands ≡ some footprint
+      → FindsReport footprint
+
+  text_is_named : (text : Pointer) (size : ℕ) (test : Bool)
+      → ltb 0 (size * 1) || eqb text.address 1 ≡ test
+      → IsReportNamed [ ptr text, int u64 (pos size) ]
+  text_is_named _ _ false fails _ found = absurd (none-ne-some footprint (rw fails at found))
+  text_is_named text size true passes holds found =
+      let (is_text, is_shared) = holds 0 (ptr text) omega refl in
+      let is_size = holds 1 (int u64 (pos size)) omega refl in
+      let times_one : size * 1 ≡ size = omega only in
+      subst FindsReport (some-injective (text_footprint text size) footprint (rw passes at found))
+        ((one_more_shared memory _ [] is_shared λ _ _ never. cc only never,
+            λ _ _ never. cc only never),
+          rw (is_text, is_size, times_one) refl)
+
+  pub report_is_named : (operands : List Value) → IsReportNamed operands
+  report_is_named (ptr text ∷ rest) holds found =
+      let (whole, is_whole, _) =
+        bind_found
+          (add_operands (ptr text ∷ rest) 2 [ kind_of room_size (Param.inCounted 1), wide ]
+            (ptr text ∷ rest) no_footprint) _ found in
+      let (before, _, later) =
+        bind_found (add_or_skip (ptr text ∷ rest) (kind_of room_size (Param.inCounted 1)) (ptr text)
+          no_footprint) _ is_whole in
+      let (size, is_last) = has_size (ptr text) rest before whole later in
+      subst⁻¹ (λ it. IsReportNamed (ptr text ∷ it)) is_last (text_is_named text size _ refl) holds
+        found
+  report_is_named _ _ never = absurd (none-ne-some footprint never)
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+    (kernel : Kernel (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (is_plain : build.host.kernel ≡ kernel) (address_of : Name → ℕ)
+    (may_call : Name → (sp : ℕ) → Bool)
+    (assumed : IsAssumedBeyond (abi_for (darwin_chip quiet) interface) kernel address_of may_call)
+    (region : Region) (known : Knowledge build) (start : Cpu Registers)
+    (is_region : IsRegion build region)
+    (has_room : quiet.has_room start.registers.sp ≡ true)
+    (may_report : may_call report_symbol start.registers.sp ≡ true) where
+  from Rattle.runtime_theory.specs.Lemmas.Routines.Arguments {chip = darwin_chip quiet}
+      {interface = interface} {build = build}
+      (carried quiet.has_room quiet arm64_follows)
+      is_for_x86 region known start is_region use
+        IsCalledAs, has_whole_frame, held, holds_operands, passings_of
+
+  pub does_report : (operands values : List Value)
+      → take 6 values ≡ take 6 operands
+      → {base : ℕ} → build.host.image.entry (Routine.system_call "report") ≡ some base
+      → base % 4 ≡ 0
+      → base + 4480 < 2 ^ 47
+      → ((ram : ℕ → ℕ)
+          → Holds ram build.host.image.bytes
+          → HasReport build.host.image ram base (address_of report_symbol))
+      → IsCalledAs (Routine.system_call "report") values
+      → DoesCall build region known
+          (Routine.system_call "report")
+          values start "report" operands report
+  does_report operands values same {base} entry aligned low code called =
+      let routine = Routine.system_call "report" in
+      let w4 = start.registers.x 4 % 2 ^ 64 in
+      let free = Stubs.scratch_of build region known routine values start in
+      let find : (ℕ → ℕ) → Option Transfer = λ _. some (reporting_it (held 0) (held 1)) in
+      let frame = has_whole_frame "report" values called in
+      let (_, passed) = called in
+      let is_inside = (rw refl at passed.has_result_place).is_above.1 in
+      let reserved : reserved_stack build.source.program ≡ 4112 = refl in
+      let bounds : (region.stack.start + 4112 ≤ w4 + 8) × (w4 + 8 ≤ end_of region.stack) =
+        omega only (is_inside, passed.has_limit, passed.is_above_limit, reserved) in
+      let deep : 224 ≤ w4 = omega only bounds in
+      let top_is_low : w4 + 8 < 2 ^ 47 = omega only (bounds, is_region.has_stack) in
+      let holds = holds_operands "report" operands values same called in
+      (λ _ never. cc only never,
+        λ header _ _. (λ _ never. cc only never,
+          λ listed footprint _ found.
+            let (shared, named) =
+              report_is_named known.memory held header listed footprint operands holds found in
+            inr (refl, shared.0, shared.1, none, λ _ never. cc only never, [], λ _. 0,
+              λ _ never. absurd (cc only never), find,
+              λ bytes _ _ _ _. ap some (sym named),
+              runs_report {quiet = quiet} {interface = interface} build region known routine values
+                start is_for_x86 has_room base aligned low deep top_is_low frame
+                (λ address above below. grind_qf only (above, below, bounds))
+                address_of may_call may_report (some-injective _ _ (sym called.0 ∙ entry)) find
+                (λ registers holding at room.
+                  let (x0, x1, x2) = holding in
+                  ap (λ (it : Kernel (processor_of (darwin_chip quiet)
+                        (abi_for (darwin_chip quiet) interface))). it.service_at registers) is_plain
+                  ∙ assumed.reporting.serves registers (finds_transfer find) at room
+                      (rw (x0, x1, x2) refl))
+                (λ before after result holding at resumes.
+                  let (x0, x1, x2) = holding in
+                  let ran = subst
+                      (λ (it : Kernel (processor_of (darwin_chip quiet)
+                          (abi_for (darwin_chip quiet) interface))). it.Resumes before result after)
+                      is_plain resumes in
+                  assumed.reporting.resumes before after (finds_transfer find) result at
+                    (rw (x0, x1, x2) refl) ran)
+                (passings_of values) code)))
