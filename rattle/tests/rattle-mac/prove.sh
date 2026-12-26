@@ -12,6 +12,9 @@
 #   changed  two crates without std, one of whose sources becomes another program when the verdict has ended. The
 #        driver's program is still the proved one and exits 42. With --objects, which compiles the sources, the
 #        driver refuses and leaves no program.
+#   o3   one crate without std, built with -O3 and without: both exit with the same status, and the verdict's note
+#        counts at least one function from each of O3, Quick and the baseline generator. The program has a function
+#        too large for O3.
 #   io   a proved hello on std (prove-io.crates), built with --prove and without it: both print
 #        `Hello, world!`; with RATTLE_SHIM_LOG=2, the proved one's write goes through the runtime's shim (the
 #        Linux-call layer) and the unproved one's doesn't (std's libSystem layer).
@@ -33,9 +36,9 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 build=$here/../../tools/rattle-mac/build.sh
-[ $# -ge 1 ] || { sed -n '5,38p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || { sed -n '5,35p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 work=$1; shift
-cases=${*:-changed std io c ffi locals}
+cases=${*:-changed o3 std io c ffi locals}
 mkdir -p "$work" && work=$(cd "$work" && pwd)
 RATTLE_BIN=${RATTLE_BIN:-$(command -v rattle || true)}
 [ -x "$RATTLE_BIN" ] || { echo "prove.sh: no rattle (set RATTLE_BIN)" >&2; exit 2; }
@@ -123,8 +126,8 @@ END
         check changed/objects $? "the driver refuses with exit $st, and there is no program"
       fi
     done
-    # Only the baseline generator has a promise about a Mac program. The options of the other two are refused at once.
-    for way in -O3 "--fuel 3" --no-fallback; do
+    # A build that compiles the sources again uses the baseline generator. The options of the other two are refused at once.
+    for way in "--fuel 3" --no-fallback; do
       tag=${way%% *}
       # shellcheck disable=SC2086
       "$driver" $way --rattle "$d/rattle" --work "$d/refused$tag" --output "$d/app$tag" low="$d/low.rt" app="$d/app.rt",low \
@@ -138,6 +141,21 @@ END
     st=$?
     [ "$st" != 0 ] && [ ! -e "$d/app-quick" ] && grep -qF -- '--quick cannot be combined with --prove' "$d/refused-quick.log"
     check changed/refuses--quick $? "exit $st, and no program ($d/refused-quick.log)"
+    ;;
+  o3)
+    d=$work/o3 driver=${RATTLE_PROVE:-$here/../../tools/prove/rattle-prove}
+    rm -rf "$d"; mkdir -p "$d"
+    bash "$here/o3.sh" > "$d/app.rt"
+    for way in -O3 --baseline; do
+      # shellcheck disable=SC2086
+      "$driver" $way --notes --rattle "$RATTLE_BIN" --work "$d/work$way" ${RATTLE_PROVE_ARGS:-} --output "$d/app$way" \
+        app="$d/app.rt",core > "$d/$way.log" 2>&1
+      check "o3/prove$way" $? "the driver with $way ($d/$way.log)"
+    done
+    a=$(run "$d/app-O3") b=$(run "$d/app--baseline")
+    [ -x "$d/app-O3" ] && [ "$a" = "$b" ]; check o3/same $? "exit $a with -O3, $b without"
+    grep -qE 'generators: [1-9][0-9]* functions from O3, [1-9][0-9]* from Quick, [1-9][0-9]* from the baseline' "$d/-O3.log"
+    check o3/generators $? "$(grep -o 'generators: .*' "$d/-O3.log")"
     ;;
   std)
     d=$work/std
