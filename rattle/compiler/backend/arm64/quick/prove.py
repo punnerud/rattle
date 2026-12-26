@@ -57,6 +57,19 @@ x64_encode {B}x86/encode core parts x64 machine x64_support goal_lemmas std_lemm
 flat {Q[:-1]} core arm64_leaving layout tables recipes x64_refinement x64_backend o3_graph o3_interface o3_lanes o3_rules o3_tracking o3_words o3_bytes mid wide_run lanes_theory walk_rules x64_layout_theory x64_select_theory flat_emission flat_ir flat_machine flat_rules flat_stages flat_sweeping fallback object specializer_passes specializer_rules specializer assembler assembler_theory parts x64_encode x64 machine x64_theory base base_slices stack walk goal_lemmas std_lemmas limits mir std arm64_processor arm64_theory arm64_performs
 evidence {P}common/evidence core goal_lemmas std
 lanes {B}build/lanes core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std
+recursion_outcome {P}recursion/outcome core mir std
+recursion {P}recursion/pass core recursion_outcome base stack goal_lemmas mir std
+inlined {P}common/executable core codegen link linux std
+recurred {P}recursion/executable core codegen link inlined recursion_outcome linux mir std
+rewrite {P}optimize/rewrite core codegen inlined folded base goal_lemmas limits mir std
+pruned {P}prune/executable core codegen x64_refinement link object inlined linux mir std
+pruning {P}prune/pass core layout codegen pruned base stack walk goal_lemmas std_lemmas limits mir pool std
+one_thread {P}atomics/executable core codegen link inlined pruned linux mir std
+plain_atomics {P}atomics/pass core codegen one_thread stack goal_lemmas mir std
+apply {P}optimize/apply core layout codegen rewrite folded base goal_lemmas std_lemmas limits mir std
+mir_optimizer {P}optimize core layout mir_library codegen x64_backend hooks inlined resume rewrite folded static_loads profile base stack goal_lemmas std_lemmas limits mir pool std
+rewrite_theory {B}build/theory core codegen link one_thread inlined rewrite pruned pruning recurred folded linux mir std
+optimizing_mir {B}build/optimizing core layout mir_library rewrite_theory codegen one_thread plain_atomics apply rewrite mir_optimizer pruned pruning recurred recursion_outcome recursion folded static_loads profile base goal_lemmas limits mir pool std
 mac_objects {B}build/mac core layout recipes mir_library codegen x64_linking lanes inlined rewrite rewrite_theory mir_optimizer profile optimizing_mir object runtime base goal_lemmas limits mir pool std
 chosen {B}codegen/chosen core layout codegen x64_backend o3_worker flat fallback base goal_lemmas mir std
 """.split("\n"):
@@ -83,6 +96,11 @@ PASSES = [(name, P + at) for name, at in (
     ("RattleRecursion", "recursion/theory"), ("RattleSpecializer", "quick-specialize/theory"))]
 prove, layers = performs.prove, performs.prove.layers
 check = performs.check  # contracts, with the interfaces first, or theorem, with typing after it
+# Some lemmas about the passes over MIR compose a pass with the theorem about an x86-64 executable, through `beside`, which
+# isn't checked on ARM64. These crates are checked in part, without the modules that name it and those that need them:
+# left_out.tsv lists them.
+for name in ("inlined", "recurred", "pruned", "one_thread", "rewrite_theory"): prove.PARTLY[name] = set()
+
 named, sizes = prove.libraries()
 prove.libraries = lambda: (named + [(name, at + "/src") for name, at in PASSES], {**sizes, "passes": len(named) + len(PASSES)})
 layers.LAYERS = (*layers.LAYERS, "passes")
