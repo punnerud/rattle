@@ -14,7 +14,7 @@
 #        driver refuses and leaves no program.
 #   o3   one crate without std, built with -O3 and without: both exit with the same status, and the verdict's notes
 #        count at least one function from each of O3, Quick and the baseline generator, and say that the passes over
-#        MIR rewrote functions and left fewer of them. The program has a function too large for O3.
+#        MIR rewrote functions and left fewer of them. The program has a function that takes more words than O3 passes in a call.
 #   io   a proved hello on std (prove-io.crates), built with --prove and without it: both print
 #        `Hello, world!`; with RATTLE_SHIM_LOG=2, the proved one's write goes through the runtime's shim (the
 #        Linux-call layer) and the unproved one's doesn't (std's libSystem layer).

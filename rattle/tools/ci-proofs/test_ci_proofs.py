@@ -1009,9 +1009,9 @@ echo "$step $2" >> "$(dirname "$0")/ran"
                 r = subprocess.run([sys.executable, "-B", "-c", ask, at + "/list.md"], cwd=ci_proofs.HERE, capture_output=True, text=True)
                 return r.returncode, r.stdout.strip() or r.stderr.strip()
             self.assertEqual(its(text), (0, str(len(ci_proofs.said_unchecked()))))
-            self.assertTrue(its(text.replace("`apply`", "it"))[1].startswith("apply has code and rests on a file of ours"))
-            self.assertTrue(its(text.replace("`apply`", "`apply`, `link`"))[1].startswith("link is in UNCHECKED.md, but it is checked"))
-            self.assertEqual(its(text.replace("`apply`", "`apply`, `rewrite`"))[1], "rewrite is in UNCHECKED.md twice")
+            self.assertTrue(its(text.replace("`specialized`", "it"))[1].startswith("specialized has code and rests on a file of ours"))
+            self.assertTrue(its(text.replace("`specialized`", "`specialized`, `link`"))[1].startswith("link is in UNCHECKED.md, but it is checked"))
+            self.assertEqual(its(text.replace("`specialized`", "`specialized`, `beside`"))[1], "beside is in UNCHECKED.md twice")
 
     def test_the_list_of_what_the_original_checks(self):
         import original

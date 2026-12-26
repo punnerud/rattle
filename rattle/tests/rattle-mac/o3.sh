@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 
-# o3.sh: writes the program of prove.sh's case o3. `big` is too large for O3, and neither it nor `frame` may be inlined away.
+# o3.sh: writes the program of prove.sh's case o3. `many` takes more words than O3 passes in a call, so Quick compiles it, and
+# it is called through a pointer that the passes over MIR can't see through. Neither `big` nor `frame` may be inlined away.
 cat <<'END'
 #![dialect(Rust)]
 
@@ -89,6 +90,15 @@ for i in $(seq 1 1499); do echo "    let v$i = seed.wrapping_mul($((2 * i + 3)))
 echo '    let mut out = 0u64;'
 for i in $(seq 0 1499); do echo "    out = out.wrapping_add(v$i).rotate_left(1);"; done
 printf '    out\n}\n\n'
+printf '#[inline(never)]\nfn many('
+for i in $(seq 1 300); do printf 'a%s: u64, ' "$i"; done
+printf ') -> u64 {\n    let mut out = 0u64;\n'
+for i in $(seq 1 300); do echo "    out = out.wrapping_add(a$i) ^ (out >> 7);"; done
+printf '    out\n}\n\nfn call_many(s: u64) -> u64 {\n    let f: fn('
+for i in $(seq 1 300); do printf 'u64, '; done
+printf ') -> u64 = core::hint::black_box(many);\n    f('
+for i in $(seq 1 300); do printf 's, '; done
+printf ')\n}\n\n'
 cat <<'END'
 #[inline(never)]
 fn frame(seed: u64) -> u64 {
@@ -111,7 +121,7 @@ fn main() -> u8 {
     let p = picture() as u64;
     let w = wide(7);
     let m = mix(h, p, h > p) ^ mix(w, 3u64, true);
-    let k = mixed(200) ^ big(h_seed()) ^ frame(5);
+    let k = mixed(200) ^ big(h_seed()) ^ frame(5) ^ call_many(h_seed());
     let out = k.wrapping_add(h).wrapping_mul(31).wrapping_add(p).wrapping_mul(31).wrapping_add(m);
     ((out ^ (out >> 8) ^ (out >> 16) ^ (out >> 32)) & 0xff) as u8
 }
