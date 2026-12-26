@@ -40,9 +40,9 @@ REFUSED = [
     ("errno left as before by `read` and `write`", "tells_it", TO_MOVED, [
         (CALLS, "cond (eqb n 32) (moved_error s) (", "cond (eqb n 32) (s.x n) (")]),
     # The count and the error that the two words leave (`darwin/lemmas/Replying.antt`): no more than the rows allow, and no less.
-    ("a count one past what was asked", "answered", TO_MOVED, [
+    ("a count one past what was asked", "by_count", TO_MOVED, [
         (CALLS, "leb (answer s 0) (s.x 2 % 2 ^ 64) && ltb", "leb (answer s 0) (s.x 2 % 2 ^ 64 + 1) && ltb")]),
-    ("an error one past 4095", "answered", TO_MOVED, [(CALLS, "(answer s 80 % 4095 + 1)", "(answer s 80 % 4096 + 1)")]),
+    ("an error one past 4095", "by_failed", TO_MOVED, [(CALLS, "(answer s 80 % 4095 + 1)", "(answer s 80 % 4096 + 1)")]),
     ("no error 4095", "reaches_failure", TO_MOVED, [(CALLS, "(answer s 80 % 4095 + 1)", "(answer s 80 % 4094 + 1)")]),
     ("no count as large as what was asked", "reaches_count", TO_MOVED, [
         (CALLS, "leb (answer s 0) (s.x 2 % 2 ^ 64) && ltb", "ltb (answer s 0) (s.x 2 % 2 ^ 64) && ltb")]),

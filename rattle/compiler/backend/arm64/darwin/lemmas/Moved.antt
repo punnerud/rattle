@@ -12,22 +12,28 @@ from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
 from Rattle.arm64_darwin.specs.Chip use Quiet
 from Rattle.arm64_darwin.specs.Lemmas.Loosest use AtCall, HasForm, a_read, a_write
 from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_steps
+from Rattle.arm64_darwin.specs.Lemmas.Replying use may_read, may_write
+from Rattle.arm64_darwin.specs.Lemmas.Served use are_their_own
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.System use IsDarwin, reads_file, symbol_of, writes_file
 from Rattle.arm64_order.specs.Lemmas.Calls use kept_byte
-from Rattle.arm64_theorems.specs.Lemmas.InProcess use ReachesTransfer, reads_of, result_of_transfer, writes_of
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use KeepsCallers, MayReply, ReachesTransfer, reads_of, result_of_transfer, writes_of
 from Rattle.arm64_theorems.specs.Lemmas.Landed use IsLanded
 from Rattle.arm64_theorems.specs.Lemmas.Looser use looser
 from Rattle.arm64_theorems.specs.Lemmas.Unmapped use stay
 from Rattle.arm64_theorems.specs.Lemmas.Wider use wider
 from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
 from RattleMemory.Memory use ThreadId
+from Prim.Native.String use String
+from RattleLinux.SystemCalls use linux_calls
 from RattleIntegers.Integer use negsuc, pos
+from RattleThreads.Kernel use finds_transfer
 from RattleThreads.Machine use Host, Process, ready
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true
+from std.Logic use inr
 from std.Option use some
-from std.Path use refl, ◌≡◌
+from std.Path use refl, ◌∙◌, ◌≡◌
 
 mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
     (own : Host (processor_of (wider (silent_steps quiet)) abi)) (darwin : IsDarwin abi own.kernel own.image address_of may_call) where
@@ -103,3 +109,48 @@ failed_stores _ = refl
 -- A count one past what was asked is none that the words leave.
 pub one_past : (pc : ℕ) → result_of_transfer (calling pc 1 5 0 0) ≡ pos 0
 one_past _ = refl
+
+-- ## The two calls of two threads
+--
+-- **What the theorems ask at `read` and at `write` can be met together for the registers of two threads, and that and no more**: thread `t` is at
+-- `read` (three of four bytes at 2^40) and thread `u` at `write` (the same four bytes), each comes to where the kernel is asked
+-- (`ReachesTransfer`), and the looser kernel has the answer that the run takes (`MayReply`, with Linux's rows, as a compiled program has them).
+-- **It is no run**: the process is any that has the two threads standing so, nothing hands the buffer from the one to the other, and no
+-- theorem's other premises are met. A program that does that is owed, and with it the wrong variant in which the buffer isn't handed over.
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
+    (own : Host (processor_of (wider (silent_steps quiet)) abi)) (darwin : IsDarwin abi own.kernel own.image address_of may_call)
+    (linux : (name : String) → own.system_calls name ≡ linux_calls name)
+    (now : Process (processor_of (wider (silent_steps quiet)) abi)) (landed : IsLanded (looser own (HasForm address_of own.image)) now)
+    (t u : ThreadId)
+    (reads : now.tasks t ≡ ready (calling (address_of (symbol_of reads_file)) 0 3 0 0x41424344))
+    (writes : now.tasks u ≡ ready (calling (address_of (symbol_of writes_file)) 1 4 0 0))
+    (read_room : may_call (symbol_of reads_file) (2 ^ 42) ≡ true) (write_room : may_call (symbol_of writes_file) (2 ^ 42) ≡ true) where
+  abbrev reading : Registers
+  reading = calling (address_of (symbol_of reads_file)) 0 3 0 0x41424344
+
+  abbrev writing : Registers
+  writing = calling (address_of (symbol_of writes_file)) 1 4 0 0
+
+  abbrev host : Host (processor_of (wider (silent_steps quiet)) abi)
+  host = looser own (HasForm address_of own.image)
+
+  pub both_reach :
+      ReachesTransfer (silent_steps quiet) abi host (AtCall address_of own.image) now t reading (reads_of reading)
+        × ReachesTransfer (silent_steps quiet) abi host (AtCall address_of own.image) now u writing (writes_of writing)
+  both_reach = (
+      at_read address_of may_call quiet abi own darwin now landed t reading reads refl read_room,
+      at_write address_of may_call quiet abi own darwin now landed u writing writes refl write_room)
+
+  same : (s : Registers) → KeepsCallers s s
+  same _ = record { link = refl; stack = refl; kept = λ _ _ _. refl; doubles = λ _ _ _. refl; to_come = λ _. refl }
+
+  pub both_answered :
+      MayReply (silent_steps quiet) abi host reading reading (reads_of reading)
+        × MayReply (silent_steps quiet) abi host writing writing (writes_of writing)
+  both_answered = (
+      may_read (silent_steps quiet) abi host reading reading (same reading) (λ _. some (reads_of reading))
+        (λ returns. inr (finds_transfer (λ _. some (reads_of reading)), (reads_file, a_read, refl, refl), returns))
+        (linux "read" ∙ are_their_own.0),
+      may_write (silent_steps quiet) abi host writing writing (same writing) (λ _. some (writes_of writing))
+        (λ returns. inr (finds_transfer (λ _. some (writes_of writing)), (writes_file, a_write, refl, refl), returns))
+        (linux "write" ∙ are_their_own.1))
