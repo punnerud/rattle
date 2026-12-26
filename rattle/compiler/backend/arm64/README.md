@@ -167,7 +167,8 @@ modules of the other crates in `THEOREMS` are checked. Of the crates that only p
 | `linux` and `runtime_theory`: the modules in the first table | What that table says | **Yes, for the whole program** |
 | `x64_linking`: the 2 modules above | The other 27, `arm64_loading` and `arm64_theorems`, about each function of a program that `codegen` links | **Yes, for the whole program** |
 | `codegen`: `AnyClaim` | Nothing | **Yes, for the whole program** |
-| `folded`: `Crates`, `Theorem`, that a build of the program with loads of constant statics folded is a build of the original | Nothing. That the pass folds only what it may is proved | **Yes, for the whole program** |
+| `folded`: `Theorem`, that a build of the program with loads of constant statics folded is a build of the original | `Crates`, about the program's crates. That the pass folds only what it may is proved | **Yes, for the whole program** |
+| `inlined`: `Hosts`, `Theorem`. `recurred`: `Theorem`. `one_thread`: `Chain`. `pruned`: `Crates`, `Hollowed`, `Theorem`, `Vacated`, `Hollowing`, `Vacating`. `rewrite_theory`: `Declaring`, `Joining`. All join a pass to a process of x86's Linux | For a Mac's `-O3` build, `rewrite_theory`'s `Joined` and `Passed` and `optimizing_mir`, which `mac_objects`' theorem uses | No. Quick's own build of a program doesn't run these passes |
 
 So each function that Quick compiles has a proof down to its words. Three crates then make a program of them: `specializing`, which also
 picks the baseline where Quick gives up, `specialized` and `backend`. `prove.py` doesn't check these for ARM64, as their statements are

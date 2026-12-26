@@ -10,21 +10,17 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 | Crate | What isn't known |
 | --- | --- |
-| `mir_optimizer` | that the optimizer's own functions meet their contracts: what it inlines and specializes for O3 |
-| `rewrite` | that one run of the MIR optimizer gives what its record says |
-| `apply` | that the optimizer's functions are put in place of the crates' own only if they fit |
-| `inlined` | that an executable of the inlined program is one of the program as written |
-| `recurred` | the same after the pass on recursion |
-| `pruning`, `pruned` | that dropping what `main` can't reach is done as specified, and leaves an executable of the same program |
 | `specialized` | that an executable of the specialized program is one of the program as written |
-| `plain_atomics`, `one_thread` | that making atomics plain is only done where no thread is ever started, and leaves an executable of the same program |
+
+The other passes are checked by `quick/prove.py`, as what a Mac's `-O3` build rests on. `inlined`, `recurred`, `pruned`,
+`one_thread` and `rewrite_theory` are checked in part: their theorems that join a pass to an x86-64 executable are left out
+(`compiler/backend/arm64/quick/left_out.tsv`). What the passes keep for a Mac program is said by `mac_objects`' theorem.
 
 ## The build
 
 | Crate | What isn't known |
 | --- | --- |
 | `backend` | that the stages put together, from a program's MIR to its executable, give an executable of that program. Its statement is about an x86-64 process on Linux |
-| `rewrite_theory` | the step from the optimizer's runs to that executable |
 | `specializing` | that Quick's build of a proved program (specialize, compile, link) meets its contract |
 | `beside`, `assembled` | what a program with code from outside MIR, such as an `asm fn`, does |
 | `objects` | only that its functions meet their contracts. It serves builds with no verdict, and the original says that no theorem covers the code it writes |
@@ -50,12 +46,9 @@ No script checks these, so they stay in the tables above. On 25 December 2026 th
 names what an x86-64 executable is.
 
 - `driver`, `prover`, `link_versions`: whole.
-- `rewrite`, `apply`, `folded`, `pruning`, `plain_atomics`, `mir_optimizer`: whole.
-- In part, with these modules left out: `inlined` (`Lemmas.Hosts`, `Lemmas.Theorem`), `recurred` (`Lemmas.Theorem`),
-  `one_thread` (`Lemmas.Chain`), `pruned` (`Hollowing`, `Vacating`, `Lemmas.Crates`, `Lemmas.Hollowed`, `Lemmas.Theorem`,
-  `Lemmas.Vacated`), `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`: `Copies`, `Holding`,
-  `Reaching`, `Specializing`, `Theorem`), `rewrite_theory` (`Lemmas.Declaring`, `Lemmas.Joining`). What is left out is what
-  composes a pass with the theorem about an x86-64 executable, so no chain from a pass to an ARM64 program follows from this.
+- In part, with these modules left out: `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`:
+  `Copies`, `Holding`, `Reaching`, `Specializing`, `Theorem`). What is left out is what composes the pass with the theorem about
+  an x86-64 executable, so no chain from it to an ARM64 program follows from this.
 
 ## What the generators' note says
 
