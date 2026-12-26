@@ -1,0 +1,150 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A process's numbers for threads aren't taken back**: `task_count` never falls. A thread that is started gets a number that no thread had,
+-- as no number from `task_count` on has a task.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from native.Decide use dec_lt
+from RattleFunction.Processor use Processor
+from RattleThreads.Machine use
+    Host, KernelStep, Label, Process, ProcessStep, Task, UserStep, absent, by_kernel, by_user, executing, flushes, flushes_early, in_kernel, ready,
+    begins, acts, retires, enters, resumes, leaves, reserves_pages, grants_pages, refuses_pages, removes_pages, keeps_pages, moves_pages, refuses_move, takes_advice, has_advised, starts_discard, has_discarded, starts_closing, has_closed, refuses_closing, grants_thread, refuses_thread, set_up, has_set_up, tells_size, has_told, grants_stack, refuses_stack, ends, sleeps, retries, settles, skips_sleep, stops_sleeping, has_yielded, wakes_some, gathers, uses_stack, sends, replies, copies, has_copied, abandons, clobbers, withdraws, clobbers_early, woken_up
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use assigned
+from RattleThreads.Proofs.Endless.Timeline use assigned_other
+from RattleThreads.Runs use ProcessSteps, stays, then_steps
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} {host : Host processor} where
+  user_counts : {now : Process processor} {id : _} {task : _} {label : Label} {after : Process processor} → UserStep host now id task label after
+      → now.task_count ≤ after.task_count
+  user_counts (begins _) = omega
+  user_counts (acts _ _ _) = omega
+  user_counts (retires _ _ _ _) = omega
+  user_counts (enters _) = omega
+  user_counts (resumes _) = omega
+  user_counts leaves = omega
+
+  kernel_counts : {now : Process processor} {id : _} {registers : _} {service : _} {phase next : _} {after : Process processor}
+      → KernelStep host now id registers service phase next after → now.task_count ≤ after.task_count
+  kernel_counts reserves_pages = omega
+  kernel_counts (grants_pages _ _ _ _ _) = omega
+  kernel_counts (refuses_pages _) = omega
+  kernel_counts (removes_pages _ _) = omega
+  kernel_counts (keeps_pages _ _) = omega
+  kernel_counts (moves_pages _ _ _ _ _) = omega
+  kernel_counts (refuses_move _) = omega
+  kernel_counts takes_advice = omega
+  kernel_counts (has_advised _) = omega
+  kernel_counts (starts_discard _) = omega
+  kernel_counts (has_discarded _) = omega
+  kernel_counts (starts_closing _) = omega
+  kernel_counts (has_closed _) = omega
+  kernel_counts (refuses_closing _) = omega
+  kernel_counts (grants_thread _ _ _ _) = omega
+  kernel_counts (refuses_thread _) = omega
+  kernel_counts set_up = omega
+  kernel_counts (has_set_up _) = omega
+  kernel_counts (tells_size _ _) = omega
+  kernel_counts (has_told _) = omega
+  kernel_counts (grants_stack _ _) = omega
+  kernel_counts refuses_stack = omega
+  kernel_counts ends = omega
+  kernel_counts (sleeps _ _) = omega
+  kernel_counts retries = omega
+  kernel_counts settles = omega
+  kernel_counts (skips_sleep _) = omega
+  kernel_counts (stops_sleeping _) = omega
+  kernel_counts (has_yielded _) = omega
+  kernel_counts (wakes_some _ _ _ _ _) = omega
+  kernel_counts gathers = omega
+  kernel_counts (uses_stack _ _ _) = omega
+  kernel_counts sends = omega
+  kernel_counts (replies _ _ _ _ _ _ _ _ _) = omega
+  kernel_counts (copies _ _ _) = omega
+  kernel_counts (has_copied _) = omega
+  kernel_counts abandons = omega
+  kernel_counts (clobbers _ _ _) = omega
+  kernel_counts withdraws = omega
+  kernel_counts (clobbers_early _ _ _) = omega
+
+  pub step_counts : {now : Process processor} {id : _} {label : Label} {after : Process processor} → ProcessStep host now id label after
+      → now.task_count ≤ after.task_count
+  step_counts (by_user _ it) = user_counts it
+  step_counts (by_kernel _ it) = kernel_counts it
+  step_counts (flushes _ _ _) = omega
+  step_counts (flushes_early _ _ _ _ _ _) = omega
+
+  pub steps_count : {now after : Process processor} {labels : _} → ProcessSteps host now labels after → now.task_count ≤ after.task_count
+  steps_count stays = omega
+  steps_count (then_steps _ _ step rest) =
+      let one = step_counts step in
+      let others = steps_count rest in
+      omega only (one, others)
+
+-- ## No task from `task_count` on
+
+abbrev pub is_absent : {processor : Processor} → Task processor → Bool
+is_absent absent = true
+is_absent _ = false
+
+mod _ {processor : Processor} {host : Host processor} where
+  abbrev pub Unborn : (now : Process processor) → Type 0
+  Unborn now = (u : ThreadId) → now.task_count ≤ u → now.tasks u ≡ absent
+
+  -- A thread that has a task has a number below `task_count`.
+  pub born : {now : Process processor} → Unborn now → (id : ThreadId) → (is_absent (now.tasks id) ≡ false) → id < now.task_count
+  born {now} unborn id there = elim (dec_lt id now.task_count) [
+    | yes below ↦ below
+    | no past ↦ absurd (false≢true (sym there ∙ ap is_absent (unborn id (omega only past))))
+  ]
+
+  others_stay : {now : Process processor} → Unborn now → (id : ThreadId) → (is_absent (now.tasks id) ≡ false)
+      → (u : ThreadId) → now.task_count ≤ u → ¬ (u ≡ id)
+  others_stay {now} unborn id there u late is =
+      let below : id < now.task_count = born {now = now} unborn id there in
+      absurd (omega only (below, late, is))
+
+  -- The thread that takes a step is the one whose task changes.
+  set_below : {now : Process processor} → Unborn now → (id : ThreadId) → (is_absent (now.tasks id) ≡ false) → (task : Task processor)
+      → (u : ThreadId) → now.task_count ≤ u → assigned now.tasks id task u ≡ absent
+  set_below {now} unborn id there task u late =
+      assigned_other now.tasks id task u (others_stay {now = now} unborn id there u late) ∙ unborn u late
+
+  user_unborn : {now : Process processor} {id : ThreadId} {task : Task processor} {label : Label} {after : Process processor}
+      → UserStep host now id task label after → Unborn now → now.tasks id ≡ task → Unborn after
+  user_unborn {now = now} {id = id} (begins _) unborn is_at = set_below {now = now} unborn id (ap is_absent is_at) _
+  user_unborn {now = now} {id = id} (acts _ _ _) unborn is_at = set_below {now = now} unborn id (ap is_absent is_at) _
+  user_unborn {now = now} {id = id} (retires _ _ _ _) unborn is_at = set_below {now = now} unborn id (ap is_absent is_at) _
+  user_unborn {now = now} {id = id} (enters _) unborn is_at = set_below {now = now} unborn id (ap is_absent is_at) _
+  user_unborn {now = now} {id = id} (resumes _) unborn is_at = set_below {now = now} unborn id (ap is_absent is_at) _
+  user_unborn {now = now} {id = id} leaves unborn is_at = set_below {now = now} unborn id (ap is_absent is_at) _
+
+  -- What the kernel changes, before it says where the calling thread is.
+  kernel_unborn : {now : Process processor} {id : ThreadId} {registers : processor.Registers} {service : _} {phase next : _}
+      {after : Process processor} → KernelStep host now id registers service phase next after → Unborn now → Unborn after
+  kernel_unborn {now = now} (grants_thread child _ _ _) unborn = λ u late.
+      assigned_other now.tasks now.task_count (ready child) u (λ is. absurd (omega only (late, is))) ∙ unborn u (omega only late)
+  kernel_unborn (wakes_some is_woken _ _ _ _) unborn = λ u late.
+      ap (λ task. cond (is_woken u) (woken_up task) task) (unborn u late) ∙ kept (is_woken u)
+    where
+      kept : (b : Bool) → cond b (woken_up {processor = processor} absent) absent ≡ absent
+      kept true = refl
+      kept false = refl
+  kernel_unborn _ unborn = unborn
+
+  pub step_unborn : {now : Process processor} {id : ThreadId} {label : Label} {after : Process processor}
+      → ProcessStep host now id label after → Unborn now → Unborn after
+  step_unborn (by_user is_at step) unborn = user_unborn step unborn is_at
+  step_unborn {now = now} {id = id} (by_kernel {registers = registers} {service = service} {next = next} {after = after} is_at step) unborn = λ u late.
+      let fewer : now.task_count ≤ after.task_count = kernel_counts step in
+      assigned_other after.tasks id (in_kernel registers service next) u
+        (others_stay {now = now} unborn id (ap is_absent is_at) u (omega only (fewer, late)))
+      ∙ kernel_unborn step unborn u late
+  step_unborn (flushes _ _ _) unborn = unborn
+  step_unborn (flushes_early _ _ _ _ _ _) unborn = unborn
+
+  pub steps_unborn : {now after : Process processor} {labels : _} → ProcessSteps host now labels after → Unborn now → Unborn after
+  steps_unborn stays unborn = unborn
+  steps_unborn (then_steps _ _ step rest) unborn = steps_unborn rest (step_unborn step unborn)

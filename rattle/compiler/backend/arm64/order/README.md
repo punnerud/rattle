@@ -106,12 +106,24 @@ starts it stores 1 there, atomically ([`Granting.antt`](lemmas/Granting.antt)); 
 stores at one. [`Published.antt`](lemmas/Published.antt) shows that where a thread is past its gate, its parent's turns up to the call
 were done before.
 
+**The gates can be left out again** ([`Dropped.antt`](lemmas/Dropped.antt)). From turns of the code with the gates, leaving out the
+turns that a thread takes at its gate gives turns of the code without gates. There each thread but the first has its turns after a turn
+of a call that started it, a thread that has run finds what it found, and every byte of the program's is the same (`without_gates`). So
+the code with the gates has no race if the code without them has none, in such turns, between two threads that are started
+(`no_races_gated`). It takes that the gates are 0 at first.
+
+**A call of `pthread_create` is two steps** ([`Calls.antt`](lemmas/Calls.antt)). The first is the call, which starts the thread where
+the system answers 0; it touches no memory of the program. The second is one plain write of any 8 bytes, the new thread's ID, at the
+address that the caller passed in X0, also where the start is refused. The system may write the ID at any time during the call, so the
+new thread may not rely on it, and a program that reads it without an order of its own has a race. The call here is the one with no
+attributes (X1 null), which the runtime makes; with attributes it would read them, and `no_attributes` rules that out.
+
 **For the author of a program,** `NoRaces` of the code with gates means: there is no race when the threads take turns, where a new
 thread does nothing before the call that starts it. What a thread stored plainly before the call, the new one may load plainly. What it
 stores after the call needs an order of its own.
 
 [`Handed.antt`](lemmas/Handed.antt) is a run that meets all that the theorem takes: the first thread stores a word with STR and starts
-a thread, and the new thread's LDR gives that word (`child_reads`). With the store after the call the code with gates has a race between
+a thread, whose ID is written beside it, and the new thread's LDR gives that word (`child_reads`). With the store after the call the code with gates has a race between
 the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
 
 **What the theorem takes, and who has to show it:**
@@ -123,18 +135,47 @@ the store and the load (`late_write_races` in [`Late.antt`](lemmas/Late.antt)).
 | `barrier_at`, `is_form` in `FromRun` | the call that starts a thread is `DMB ISH` and `BL` | the words that the compiler writes. `darwin/lemmas/ThreadBarriers` shows them of `spawn_itself`, which isn't joined to a run yet |
 | `child_begins` in `FromRun` | a started thread begins at `DMB ISH` | the same |
 | `to_call`, `to_link` in `FromRun` | no jump leads in between those words | open, as for the calls which map and unmap pages: one premise, `ComesFrom` |
+| `no_attributes` in `FromRun` | each call of `pthread_create` passes no attributes: X1 is null | the runtime's words (`start_pthread` in `pushed.rt` passes NULL, and darwin's `PthreadCreate` accepts nothing else), which aren't joined to a run yet |
 | `never_first` in `FromRun` | no start gives the number of the first thread | an assumption about macOS |
 | `all_started` | each thread but the first was started by a call of the run | an assumption about macOS and the program |
-| `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from the source, which is still to be done |
+| `NoRaces`, `KeepsBarriers` | no race in turns, and the barrier of each CASAL | from a safe source, by the theorem below |
 
 That no two calls give the same number follows from `HasEvents` (`one_call_per_number` in `GatedRun`), so it is taken there, and is
 an assumption about macOS too.
+
+### From a safe source, on macOS
+
+**The theorem** is `source_theorem` in [`Sourced.antt`](../darwin/lemmas/Sourced.antt). It takes a safe source, linked and started as
+the original asks, `IsDarwin`, and a run of the words that Arm's rules allow, with an end, in which calls of the program start
+threads. It gives turns of the words as they lie, **without gates**, each thread after a call that started it, in which every load
+gets what the run has for it and memory ends as the run's newest stores left it. The process of the source comes to where those turns
+are, and no turns of that kind have a data race. Of the process it takes that the first thread's task is where the run begins
+(`IsBegun`); the other threads have none before the calls that start them. No premise says `NoRaces` or `KeepsBarriers`, and none says what memory holds from
+`parts.limit` on: the run is first moved to a graph in which those addresses are out of the way of the gates
+([`Cleared.antt`](lemmas/Cleared.antt)). The order of the atomic accesses that `threads_in_turns` states is of the turns with gates
+and isn't said of these.
+
+**An assumption that is made openly: `StartsAsAsked`** ([`AskedStarts.antt`](../darwin/lemmas/AskedStarts.antt)). The thread that the run calls
+`k` begins as `pthread_create` was asked to begin it: at the routine in X2, with the argument in X3, on a stack with room. It follows
+from `HasThreads` and `IsDarwin` where the kernel started the threads with the registers that the run has for them
+(`starts_as_the_kernel_gave` in [`Starting.antt`](../darwin/lemmas/Starting.antt)).
+
+**What is met together by one program.** Every premise about the run of the words, and `StartsAsAsked`, by the program of
+`Handed` ([`HandedStarts.antt`](../darwin/lemmas/HandedStarts.antt)). **No program is yet shown to meet every premise of
+`source_theorem` at once:** what it takes of a source program that starts a thread, and of its process, is met by none.
+
+**It doesn't yet cover a real program's started thread.** `source_theorem` speaks of a run only up to each thread's first call of
+libSystem other than `mmap`, `munmap`, the futex and yield calls and `pthread_create`: at any other call the thread stops in the model.
+A compiled program calls `sigaction` before `main`, and every thread that our runtime starts calls `pthread_self` and `pthread_detach`
+before its function. So today it says something useful only of hand-written code that keeps to those calls, as in `Handed`, and no
+compiled program's threads are covered. We read this off the code; no theorem states it.
 
 **Not covered:**
 - A run without an end, such as a server's. `runs_in_turns` in [`Safe.antt`](../theorems/lemmas/Safe.antt) covers those, on the premise
   that the events have an order (`ordered`), but it takes that no thread is started.
 - A thread that isn't made by a call of the run, such as one that C code makes and that calls back into Rattle: `all_started` rules it out.
-- A thread's end.
+- A thread's end, and so a join.
+- That the call that starts a thread has the form that `FromRun` asks in the words of a whole program.
 
 **A pair isn't one atomic step.** The processor's model gives LDP and STP one access of 16 or 32 bytes, since it is of one thread. Here an access falls into
 pieces, and only the bytes of one piece are single-copy atomic (`one_load`, `one_store` in `lemmas/OfRun.antt`). The run says which pieces a plain access
@@ -176,8 +217,8 @@ outside the image (`AreOutside`). For macOS itself that is where `dyld` puts lib
   (`AreOutside`). There `word_at` is 0, which `decode` has no instruction for. Inside the image that kernel serves only the two traps, a word of
   zeros and `BRK #1`, and `decode` has neither. So no word of the model asks for a service.
 
-**So a thread is followed only up to its next jump into libSystem, unless it is to map, unmap, wait, wake or yield.** A run has only words of the model
-and these calls (`is_known` in `OfRun`). At another call it may stop, but nothing here goes on after it, such as `write` or `pthread_create`.
+**So a thread is followed only up to its next jump into libSystem, unless it is to map, unmap, wait, wake, yield or start a thread.** A run has only
+words of the model and these calls (`is_known` in `OfRun`). At another call it may stop, but nothing here goes on after it, such as `write`.
 
 **A wait, a wake and a yield touch no memory of the program and order nothing here** (`call_of_others` in `Calls`). The original's machine lets a wait
 come back at any time, whatever the word holds (`skips_sleep`), and a waiting thread of ours always does that. So we needn't say what the kernel

@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 
-# A verdict for aarch64-macos writes a program with the baseline generator only, and has to be told so. Otherwise it
+# A verdict for aarch64-macos writes a program with `--baseline` or `-O3`, and has to be told which. Otherwise it
 # must say so before it reads any proof, and must not leave an x86-64 Linux program. RATTLE_BIN is the compiler.
 set -euo pipefail
 rattle=${RATTLE_BIN:?}
@@ -29,11 +29,15 @@ says 'only `link` and `verdict` for aarch64-macos take' --target aarch64-macos -
 says "$refusal" --sliced --target aarch64-macos --no-fallback
 says "$refusal"  # The host is the default.
 says 'rattle build --unproved' --target aarch64-macos
-# A compiler with native -O3 has it for `build` and `object` only.
+# A compiler without native -O3 says so. One with it takes `-O3` where it takes `--baseline`.
 no_o3='native -O3 is unavailable'
 said=$("$rattle" build -O3 --target aarch64-macos "$work/none.rt" --output "$work/none" 2>&1) || true
-[[ $said = *"$no_o3"* ]] || no_o3='only `build` and `object` take `-O3`'
-says "$no_o3" --target aarch64-macos -O3
+if [[ $said = *"$no_o3"* ]]; then
+  says "$no_o3" --target aarch64-macos -O3
+else
+  says "$refusal" --target aarch64-macos -O3
+  says "$work/" --target aarch64-macos -O3 --executable --native-object "$work/shim.o"
+fi
 # These go on to their inputs.
 says "$work/" --target aarch64-macos --baseline --executable --native-object "$work/shim.o"
 says "$work/" --target aarch64-macos --mir

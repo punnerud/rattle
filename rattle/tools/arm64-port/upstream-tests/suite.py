@@ -6,7 +6,7 @@ its targets. A program_test gives one row per upstream variant: `baseline` and `
 from the two code generators, `interpret` runs the MIR. Resumable: a row in OUT/verdicts.tsv is kept.
 
 The interpreter models Linux's system calls and not libSystem, so for `interpret` std is compiled with
-`--feature std/linux-calls`, as tools/prove/rattle-prove proves it. Native programs get std's Darwin layer.
+`--feature std/linux-calls`, as tools/prove/rattle-prove proves it. Native programs get the Mac's std.
 """
 import argparse
 import collections
@@ -23,6 +23,9 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools/rattle-mac"))
+import c_halves  # noqa: E402
+import lay_std  # noqa: E402
 UPSTREAM = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 BASH = "/opt/homebrew/bin/bash"
 PANICKED, OVERFLOWED = 132, 133
@@ -30,6 +33,13 @@ DARWIN = Path(__file__).resolve().parent / "darwin"
 # Tests that state a fact about Linux. The original still runs and gets its own verdict. The extra variant
 # `darwin` runs the same Rattle program with the attribute replaced, or with C sources from darwin/, and
 # `darwin-dev` does that with the other code generator.
+# What `tests/library/io:extensions` does with abstract names, which the Mac's variant leaves out.
+EXTENSIONS_ABSTRACT = """    let address = SocketAddr::from_abstract_name(b"a\\0b")?;
+    println!("{:?} {:?} {}", address.as_abstract_name(), address.as_pathname(), address.is_unnamed());
+    println!("{:?}", SocketAddr::from_pathname("a")?.as_abstract_name());
+    println!("{:?}", SocketAddr::from_abstract_name([1; 108]).map_err(|error| error.to_string()).err());
+    println!("{}", SocketAddr::from_abstract_name([1; 107]).is_ok());
+"""
 ADAPTED = {
     "tests/ffi/callbacks:callbacks": {},
     "tests/ffi/environment:cleared": {},
@@ -41,15 +51,68 @@ ADAPTED = {
     # Apple's convention passes variadic arguments on the stack, so snprintf has to be declared as variadic.
     "tests/ffi/values:values": {"root": ROOT / "tests/ffi/values/src/main.rt"},
     # APFS refuses a file name that is not UTF-8, so this one is.
-    "tests/library/paths:tree": {"root_text": (r'b"\xff"', r'b"\xc3\xbf"'), "expected_text": (r"\xFF", "\u00ff")},
-    # /dev/null is device 3:2 and not 1:3.
-    "tests/library/io:extensions": {"expected_text": ("259 259", "770 770")},
+    # And a loop of links is error 62 there.
+    "tests/library/paths:tree": {"root_text": (r'b"\xff"', r'b"\xc3\xbf"'),
+                                 "expected_text": [(r"\xFF", "\u00ff"), ("Err(Some(40))", "Err(Some(62))")]},
     "tests/library/process:variables": {"expected_text": ("x86_64 lib .so so", "aarch64 lib .dylib dylib")},
+    # std::os::linux's trait of a file's status becomes macOS's, abstract socket names are Linux's alone, and
+    # /dev/null is device 3:2, which macOS numbers 3 << 24 | 2.
+    "tests/library/io:extensions": {
+        "root_text": [("os::linux::fs::MetadataExt", "os::macos::fs::MetadataExt"),
+                      ("use std::os::linux::net::SocketAddrExt;\n", ""),
+                      ("use std::os::unix::net::SocketAddr;\n", ""),
+                      (EXTENSIONS_ABSTRACT, "")],
+        "expected_text": [("259 259", "50331650 50331650"),
+                          ('Some([97, 0, 98]) None false\nNone\nSome("abstract socket name must be shorter than SUN_LEN")'
+                           '\ntrue\n', "")]},
+    # macOS sends to a group from 127.0.0.1 only with IP_MULTICAST_IF, which std has no call for, and by a route that
+    # a Mac may not have. So no datagram is sent; joining, leaving and the options are checked.
+    "tests/library/net:options": {
+        "root_text": [('    sender.send_to(&[1], (group, port))?;\n', ""), ('    sender.send_to(&[2], (group, port))?;\n', ""),
+                      ('    let mut received = [0; 1];\n    member.recv(&mut received)?;\n    println!("{received:?}");\n', "")],
+        "expected_text": ("[2]\n", "")},
+    # std::os::linux's dup2 is macOS's.
+    **{f"tests/library/{name}": {"root_text": ("use std::os::linux;", "use std::os::macos as linux;")}
+       for name in ("formatting:failed_impl", "formatting:failed_print", "io:failed_writes")},
+    # macOS knows 41 and 58.
+    "tests/library/io:unknown_codes": {"root_text": ("[41, 58,", "[141, 158,"),
+                                       "output_file": ROOT / "tests/library/io/unknown_codes.macos.stdout"},
     # Its limit on addresses finds stacks that are never freed. macOS has none, so this checks only the rest.
     "tests/ffi/threads:threads": {"ulimits": ["-s 8192"]},
+    # The system's numbers are macOS's: ECONNREFUSED 61, EADDRINUSE 48, EAGAIN 35, ELOOP 62.
+    "tests/library/io:streams": {"root_text": ("from_raw_os_error(111)", "from_raw_os_error(61)"),
+                                 "expected_text": ("111", "61")},
+    "tests/library/net:sockets": {"expected_text": [("code: 98,", "code: 48,"), ("code: 11,", "code: 35,"),
+                                                    ("code: 111,", "code: 61,"),
+                                                    ("code: 89,", "code: 39,"), ("code: 107,", "code: 57,"),
+                                                    ("Transport endpoint is not connected", "Socket is not connected")]},
+    # A Unix socket's path holds 103 bytes on macOS.
+    "tests/library/net:unix_names": {"root_text": ("[0, 1, 107, 108]", "[0, 1, 103, 104]"),
+                                     "expected_text": [("107", "103"), ("108", "104")]},
+    # `custom_flags` takes the system's own numbers, and these are macOS's.
+    "tests/library/paths:flags": {"root_text": [("O_CREAT: i32 = 0o100;", "O_CREAT: i32 = 0x200;"),
+                                                ("O_DIRECTORY: i32 = 0o200000;", "O_DIRECTORY: i32 = 0x100000;"),
+                                                ("O_NOFOLLOW: i32 = 0o400000;", "O_NOFOLLOW: i32 = 0x100;")],
+                                  "expected_text": ("Some(Some(40))", "Some(Some(62))")},
     # The message names the host.
     "tests/language/errors:target_test": {"expected_text": ("x86_64-linux", "aarch64-macos")},
 }
+# These state facts about Linux: their native rows are skipped, and say which variant stands for them on a Mac.
+LINUX_ONLY = {
+    "tests/library/paths:tree": "a file name that is not UTF-8",
+    "tests/library/io:extensions": "std::os::linux, abstract socket names, Linux's device numbers",
+    "tests/library/process:variables": "x86-64 Linux's constants",
+    "tests/library/io:streams": "Linux's error numbers",
+    "tests/library/net:sockets": "Linux's error numbers",
+    "tests/library/net:unix_names": "a socket path of 107 bytes",
+    "tests/library/paths:flags": "Linux's open flags",
+    "tests/library/net:options": "Linux's choice of interface for a multicast from 127.0.0.1",
+    "tests/library/io:unknown_codes": "codes that Linux has no name for",
+    "tests/library/formatting:failed_impl": "std::os::linux's dup2",
+    "tests/library/formatting:failed_print": "std::os::linux's dup2",
+    "tests/library/io:failed_writes": "std::os::linux's dup2",
+} | {f"tests/programs/linux/{name}:{name}": "calls std::os::linux" for name in
+     ("exists", "options", "others", "sockets", "tcp", "unclaimed")}
 # Seconds for `rattle interpret` to run a program. `sorts` takes 5 minutes on an M3 Pro, and twice that on a busy one.
 INTERPRET_LIMIT = 600
 INTERPRET_LIMITS = {"tests/library/sorting:sorts": 1800}
@@ -114,6 +177,11 @@ def absolute(label, package):
 
 
 # --- classifying ---------------------------------------------------------------------------------------
+
+def pairs(text):
+    """One (old, new) pair of ADAPTED's, or a list of them."""
+    return [text] if isinstance(text, tuple) else text
+
 
 def rows(targets):
     """(suite, label, rule, variant) of every test that Bazel would declare from these files."""
@@ -191,9 +259,17 @@ class Runner:
         targets = self.targets
         self.store = out / ("crates-linux-calls" if linux_calls else "crates")
         self.crates, self.guard, self.locks = {}, threading.Lock(), collections.defaultdict(threading.Lock)
+        # Native programs get the Mac's std, laid from library/std and library/std/macos.
+        self.laid = None if linux_calls else out / "mac"
+        if self.laid:
+            lay_std.lay(str(self.laid / "library"), str(ROOT / "library"))
         for name in LIBRARY:
-            build = ROOT / "library" / name / "BUILD.bazel"
+            folder = ROOT / "library" / name
+            if name == "std" and self.laid:
+                folder = self.laid / "library" / name
+            build = folder / "BUILD.bazel"
             exec(compile(build.read_text(), str(build), "exec"), Names(build.parent, f"library/{name}", targets))
+        self.check_std(linux_calls)
         if linux_calls:
             self.targets["library/std:std"]["crate_features"] = ["linux-calls"]
             return
@@ -203,6 +279,15 @@ class Runner:
             subprocess.run(["clang", "-arch", "arm64", "-O2", "-c", source, "-o", o], check=True)
             self.runtime.append(o)
         self.runtime.pop()
+
+    def check_std(self, linux_calls):
+        """Says which std these programs are built with, and stops if it is the other system's."""
+        root = self.root(self.targets["library/std:std"]).parent
+        macos, linux = (root / "os/macos.rt").exists(), (root / "os/linux.rt").exists()
+        print(f"suite: std for {'interpret' if linux_calls else 'native programs'}: {root} "
+              f"(os::macos {'yes' if macos else 'no'}, os::linux {'yes' if linux else 'no'})", flush=True)
+        if (macos, linux) != ((False, True) if linux_calls else (True, False)):
+            sys.exit(f"suite: {root} is not {'Linux' if linux_calls else 'the Mac'}'s std")
 
     def step(self, log, step, *words, cwd=None):
         command = [str(w) for w in (self.rattle, step, *words)]
@@ -286,6 +371,8 @@ class Runner:
         try:
             root = self.root(t)
             base = self.top if root.is_relative_to(self.top) else ROOT  # The library is the port's.
+            if self.laid and root.is_relative_to(self.laid):
+                base = self.laid
             if root.is_relative_to(base):  # Bazel names it so, and panics print it.
                 self.step(folder / "build.log", *step, *words, "--output", output, root.relative_to(base), cwd=base)
             else:
@@ -345,10 +432,15 @@ class Runner:
                   *options, "--output", linked, *objects)
         # As tools/rattle-mac/build.sh does for foreign objects.
         native = [*native, self.out / "entry.o", "-Wl,-e,_rattle_darwin_main"] if native else []
-        done = subprocess.run(["cc", "-arch", "arm64", linked, *self.runtime, *native, "-o", exe],
+        halves = [str(o) for o in self.runtime if o.name != "entry.o"]
+        needed = [dict(zip(c_halves.HALVES, halves))[half]
+                  for half, _, _ in c_halves.need(*halves, [str(linked), *map(str, native[:1])])]
+        done = subprocess.run(["cc", "-arch", "arm64", linked, *needed, *native, "-o", exe],
                               capture_output=True, text=True)
         if done.returncode:
             raise Failed("ld: " + (done.stderr.strip().splitlines() or [""])[0][:200])
+        # A pass says what it is a pass of: read from the finished file.
+        (work / "route").write_text(c_halves.route(*halves, str(exe)) + (" own-C" if native else ""))
 
     def program(self, t, variant, work):
         name = t["name"].split(".")[0]
@@ -419,9 +511,11 @@ class Runner:
         return f"exit {status}"
 
     def compare(self, t, work):
-        expected = (t["folder"] / t["output"]).read_bytes() if t.get("output") else b""
+        output = t.get("output_file", t.get("output"))
+        expected = (t["folder"] / output).read_bytes() if output else b""
         if "expected_text" in t:
-            expected = expected.decode().replace(*t["expected_text"]).encode()
+            for old, new in pairs(t["expected_text"]):
+                expected = expected.decode().replace(old, new).encode()
         if (work / "stdout").read_bytes() != expected:
             raise Failed("stdout differs")
 
@@ -540,6 +634,9 @@ class Runner:
         reason = excluded(t, variant)
         if reason:
             return reason
+        if variant in ("baseline", "dev") and label in LINUX_ONLY:
+            has = f"the Mac's variant is darwin{'-dev' if variant == 'dev' else ''}" if label in ADAPTED else "no Mac variant"
+            return "skip", f"Linux only ({LINUX_ONLY[label]}); {has}"
         work = self.out / "cases" / re.sub(r"[^\w.]", "-", f"{label}-{variant}")
         subprocess.run(["rm", "-rf", work], check=True)
         work.mkdir(parents=True)
@@ -556,13 +653,16 @@ class Runner:
                 return "pass", self.interpret(t, work)
             if "root_text" in t:
                 root = work / self.root(t).name
-                old, new = t["root_text"]
                 text = self.root(t).read_text()
-                assert old in text, label
-                root.write_text(text.replace(old, new))
+                for old, new in pairs(t["root_text"]):
+                    assert old in text, label
+                    text = text.replace(old, new)
+                root.write_text(text)
                 t["root"] = root
             exe = self.program(t, {"darwin": "baseline", "darwin-dev": "dev"}.get(variant, variant), work)
             detail = self.run_program(t, exe, work)
+            if (work / "route").exists():
+                detail = f"{detail}; linked: {(work / 'route').read_text()}"
             exe.unlink()  # The sources, objects and logs say how to make it again.
             return "pass", detail
         except Unsupported as e:

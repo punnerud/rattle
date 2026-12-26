@@ -1,0 +1,1511 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A run of a real process is a run of a shadow of it, which is the process that the theorem about threads starts
+-- from. The shadow differs from the real one in what the start before `main` leaves, and in nothing that a step
+-- asks about:
+--
+--   * empty stores still queued, which the shadow doesn't have (`front`). One that reaches memory is no step of the
+--     shadow's, and there are only so many;
+--   * pages marked as leaving, which the shadow doesn't have (`gone`): only `maps` and `remaps` ask, and they ask
+--     that a page isn't leaving, which holds of the shadow if it holds of the real one;
+--   * what the process asked for before `main` (`base`), which the shadow hasn't asked for;
+--   * whether there is a main stack and which, which no step asks about.
+--
+-- The real processor may also let instructions run in more places (`extra`, the start's moves of SP): then fewer
+-- instructions are free to do anything, so each real step is still a step on the processor without them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ◌*◌
+from RattleBehavior.Behavior use
+    Status, crashed, deadlocked, exited, overflowed, panicked, running
+from RattleBehavior.Budget use Resource, bytes_for
+from RattleDenotation.Platform use replied, requested
+from RattleFunction.Processor use Cpu, Image, Processor, Rights
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Options use any, is_some
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use
+    Action, Buffered, CanAct, IsWithin, Patch, Store, after_action, after_move, assigned, loads,
+    locks, moved_memory, moved_store, no_patch, patched, seen_by, stores, through
+from RattleThreads.Kernel use
+    Kernel, Service, Size, advises, claims_stack, closes, discards, ends_process, ends_thread,
+    filled_with, finds_transfer, found_in, maps, memory_size, reads_size, remaps, request_for, sent_from, sets_up,
+    stack_limit, starts_thread, transfers, unmaps, waits, wakes, whole_pages, yields
+from RattleThreads.Machine use
+    Host, IsAnswer, KernelStep, Label, MayBeAlone, Phase, Process, ProcessStep, Task, UserStep,
+    abandoned, abandons, absent, acts, advancing, answered, asking, asleep, begins, by_kernel,
+    by_user, charged, clobbers, clobbers_early, copies, copying, cost, ends, entered, enters,
+    executing, flushes, flushes_early, gathers, grants_pages, grants_stack, grants_thread,
+    has_advised, has_closed, has_copied, has_discarded, has_set_up, has_told, has_yielded, holding,
+    in_kernel, keeps_pages, landing, leaves, moves_pages, other_step, ready, refuses_closing,
+    refuses_move, refuses_pages, refuses_stack, refuses_thread, removes_pages, replies,
+    reserves_pages, resumes, retires, retries, sends, set_up, settles, skips_sleep, sleeps,
+    sleeps_at, stack_above, starts_closing, starts_discard, stops_sleeping, takes_advice,
+    tells_size, uses_stack, wakes_some, with_action, with_bytes, with_task, withdrawn, withdraws,
+    woken_up, working
+from RattleThreads.Runs use
+    FairRun, HasStatus, ProcessSteps, is_advance_of, is_landing_of, is_stuck, may_stay, stays,
+    then_steps
+from RattleBehavior.Behavior use HangingCalls
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Lists of stores
+
+abbrev pub AllEmpty : List Store → Type 0
+AllEmpty [] = Unit
+AllEmpty (first ∷ rest) = ((address : ℕ) → first.patch address ≡ none) × AllEmpty rest
+
+abbrev pub size : List Store → ℕ
+size [] = 0
+size (_ ∷ rest) = suc (size rest)
+
+append_assoc : (a b c : List Store) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+append_assoc [] _ _ = refl
+append_assoc (first ∷ rest) b c = ap (λ (it : List Store). first ∷ it) (append_assoc rest b c)
+
+pub append_nil : (a : List Store) → a ++ [] ≡ a
+append_nil [] = refl
+append_nil (first ∷ rest) = ap (λ (it : List Store). first ∷ it) (append_nil rest)
+
+nil_of_append : (a b : List Store) → a ++ b ≡ [] → b ≡ []
+nil_of_append [] _ is = is
+nil_of_append (_ ∷ _) _ is = absurd (cc only is)
+
+patched_empty : (patch : Patch) → ((address : ℕ) → patch address ≡ none) → (ram : ℕ → ℕ)
+    → patched patch ram ≡ ram
+patched_empty patch empty ram =
+    λ i address. elim (empty address i) [ some n ↦ n | none ↦ ram address ]
+
+pub through_empty : (front : List Store) → AllEmpty front → (back : List Store) (ram : ℕ → ℕ)
+    → through (front ++ back) ram ≡ through back ram
+through_empty [] _ _ _ = refl
+through_empty (first ∷ rest) empty back ram =
+    through_empty rest empty.1 back (patched first.patch ram)
+    ∙ ap (through back) (patched_empty first.patch empty.0 ram)
+
+abbrev empty_middle : (older : List Store) (it : Store) (newer : List Store)
+    → AllEmpty (older ++ it ∷ newer)
+    → (address : ℕ) → it.patch address ≡ none
+empty_middle [] _ _ empty = empty.0
+empty_middle (_ ∷ older) it newer empty = empty_middle older it newer empty.1
+
+abbrev empty_replaced : (older : List Store) (it other : Store) (newer : List Store)
+    → ((address : ℕ) → other.patch address ≡ none)
+    → AllEmpty (older ++ it ∷ newer)
+    → AllEmpty (older ++ other ∷ newer)
+empty_replaced [] _ _ _ is empty = (is, empty.1)
+empty_replaced (_ ∷ older) it other newer is empty =
+    (empty.0, empty_replaced older it other newer is empty.1)
+
+size_replaced : (older : List Store) (it other : Store) (newer : List Store)
+    → size (older ++ other ∷ newer) ≡ size (older ++ it ∷ newer)
+size_replaced [] _ _ _ = refl
+size_replaced (_ ∷ older) it other newer = ap suc (size_replaced older it other newer)
+
+-- A store in `front ++ back` is in the one or the other.
+abbrev Split : (front back older : List Store) (it : Store) (newer : List Store) → Type 0
+Split front back older it newer =
+    ((rest : List Store) × (front ≡ older ++ it ∷ rest) × (newer ≡ rest ++ back))
+    ⊎ ((rest : List Store) × (older ≡ front ++ rest) × (back ≡ rest ++ it ∷ newer))
+
+abbrev head_of : Store → List Store → Store
+head_of other [] = other
+head_of _ (first ∷ _) = first
+
+abbrev tail_of : List Store → List Store
+tail_of [] = []
+tail_of (_ ∷ rest) = rest
+
+splits : (front back older : List Store) (it : Store) (newer : List Store)
+    → front ++ back ≡ older ++ it ∷ newer
+    → Split front back older it newer
+splits [] _ older _ _ is = inr (older, refl, is)
+splits (first ∷ front) back [] it newer is =
+    let same : first ≡ it = ap (head_of it) is in
+    inl (front, ap (λ (x : Store). x ∷ front) same, sym (ap tail_of is))
+splits (first ∷ front) back (other ∷ older) it newer is =
+    let same : first ≡ other = ap (head_of it) is in
+    elim (splits front back older it newer (ap tail_of is)) [
+      | inl (rest, front_is, newer_is) ↦
+          inl (rest,
+            ap (λ (x : Store). x ∷ front) same ∙ ap (λ (x : List Store). other ∷ x) front_is,
+            newer_is)
+      | inr (rest, older_is, back_is) ↦
+          inr (rest,
+            ap (λ (x : Store). x ∷ older) (sym same) ∙ ap (λ (x : List Store). first ∷ x) older_is,
+            back_is)
+    ]
+
+any_past : (test : Store → Bool) (front back : List Store)
+    → ((it : Store) → ((address : ℕ) → it.patch address ≡ none) → test it ≡ false)
+    → AllEmpty front
+    → any test (front ++ back) ≡ any test back
+any_past _ [] _ _ _ = refl
+any_past test (first ∷ front) back blank_fails empty =
+    ap (λ (x : Bool). x || any test (front ++ back)) (blank_fails first empty.0)
+    ∙ any_past test front back blank_fails empty.1
+
+same_both : {A : Type 0} (test : Bool) (value : A) → cond test value value ≡ value
+same_both true _ = refl
+same_both false _ = refl
+
+moved_empty : (old new : Range) (it : Store)
+    → ((address : ℕ) → it.patch address ≡ none)
+    → (address : ℕ) → (moved_store old new it).patch address ≡ none
+moved_empty old new it empty address =
+    let cleared : it.patch ≡ no_patch = λ i a. empty a i in
+    ap (λ (patch : Patch). after_move old new none patch address) cleared
+    ∙ moved_nothing
+  where
+    moved_nothing : after_move old new none no_patch address ≡ none
+    moved_nothing =
+        let value : Option ℕ = none in
+        ap (λ (x : Option ℕ). cond (in_range new address) x
+              (cond (in_range old address) value value))
+          (same_both (ltb (address - new.start) old.size) value)
+        ∙ ap (λ (x : Option ℕ). cond (in_range new address) value x)
+          (same_both (in_range old address) value)
+        ∙ same_both (in_range new address) value
+
+all_moved : (old new : Range) (front : List Store) → AllEmpty front
+    → AllEmpty (map (moved_store old new) front)
+all_moved _ _ [] _ = tt
+all_moved old new (first ∷ rest) empty =
+    (moved_empty old new first empty.0, all_moved old new rest empty.1)
+
+size_moved : (old new : Range) (front : List Store)
+    → size (map (moved_store old new) front) ≡ size front
+size_moved _ _ [] = refl
+size_moved old new (_ ∷ rest) = ap suc (size_moved old new rest)
+
+map_append : (old new : Range) (a b : List Store)
+    → map (moved_store old new) (a ++ b)
+      ≡ map (moved_store old new) a ++ map (moved_store old new) b
+map_append _ _ [] _ = refl
+map_append old new (first ∷ rest) b =
+    ap (λ (it : List Store). moved_store old new first ∷ it) (map_append old new rest b)
+
+added : (a b c : ℕ) → a + b + c ≡ a + (b + c)
+added _ _ _ = omega only
+
+-- ## The shadow
+
+mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Registers → Type 0) where
+  -- The processor on which the real process runs.
+  abbrev pub wider : Processor
+  wider = record processor {
+    MayRun = λ image rights cpu. processor.MayRun image rights cpu ⊎ extra image rights cpu;
+  }
+
+  mod _ (host : Host processor) where
+    abbrev pub widened : Host wider
+    widened = record {
+      kernel = record {
+        service_at = host.kernel.service_at;
+        Resumes = host.kernel.Resumes;
+        Forks = host.kernel.Forks;
+      };
+      image = host.image;
+      system_calls = host.system_calls;
+      is_loaded = host.is_loaded;
+      is_loaded_writable = host.is_loaded_writable;
+      stack_limit = host.stack_limit;
+      stack_room = host.stack_room;
+      freed = host.freed;
+      freed_is_inside = host.freed_is_inside;
+      handed = host.handed;
+      guard = host.guard;
+      guard_is_pages = host.guard_is_pages;
+    }
+
+    abbrev pub up : Task processor → Task wider
+    up (ready registers) = ready registers
+    up (executing start log) = executing start log
+    up (in_kernel registers service phase) = in_kernel registers service phase
+    up absent = absent
+
+    abbrev pub down : Task wider → Task processor
+    down (ready registers) = ready registers
+    down (executing start log) = executing start log
+    down (in_kernel registers service phase) = in_kernel registers service phase
+    down absent = absent
+
+    down_up : (task : Task processor) → down (up task) ≡ task
+    down_up (ready _) = refl
+    down_up (executing _ _) = refl
+    down_up (in_kernel _ _ _) = refl
+    down_up absent = refl
+
+    pub up_down : (task : Task wider) → up (down task) ≡ task
+    up_down (ready _) = refl
+    up_down (executing _ _) = refl
+    up_down (in_kernel _ _ _) = refl
+    up_down absent = refl
+
+    -- What the real process has over its shadow.
+    pub record Dressing : Type 0 where
+      pub front : ThreadId → List Store
+      pub is_empty : (id : ThreadId) → AllEmpty (front id)
+      pub gone : (address : ℕ) → Bool
+      pub base : Resource → ℕ
+      pub has_stack : Bool
+      pub main_stack : Range
+
+    abbrev pub dress : Dressing → Process processor → Process wider
+    dress over now = record {
+      tasks = λ id. up (now.tasks id);
+      task_count = now.task_count;
+      memory = record {
+        ram = now.memory.ram;
+        buffers = λ id. over.front id ++ now.memory.buffers id;
+      };
+      mapped = now.mapped;
+      leaving = λ address. over.gone address || now.leaving address;
+      stable = now.stable;
+      trace = now.trace;
+      ledger = record {
+        asked = λ resource. over.base resource + now.ledger.asked resource;
+        refused_maps = now.ledger.refused_maps;
+        refused_threads = now.ledger.refused_threads;
+      };
+      is_set_up = now.is_set_up;
+      has_stack = over.has_stack;
+      main_stack = over.main_stack;
+      ended = now.ended;
+    }
+
+    -- The front gets no longer, and a real step that is none of the shadow's shortens it if a store of it lands.
+    abbrev pub Shorter : Dressing → Dressing → Type 0
+    Shorter after before = (id : ThreadId) → size (after.front id) ≤ size (before.front id)
+
+    pub data Kept (now : Process processor) (id : ThreadId) (label : Label)
+        (before : Dressing) (after : Dressing) (next : Process processor) : Type 0 where
+      steps : ProcessStep host now id label next → Kept now id label before after next
+      stutters : next ≡ now
+          → ((other : ThreadId) → is_advance_of other label ≡ false)
+          → ((other : ThreadId) → is_landing_of other label ≡ true
+              → size (after.front other) < size (before.front other))
+          → Kept now id label before after next
+
+    -- What a real step from a dressed process is.
+    pub record Shadowed (over : Dressing) (now : Process processor) (id : ThreadId) (label : Label)
+        (real : Process wider) : Type 0 where
+      pub dressing : Dressing
+      pub next : Process processor
+      pub is_dressed : real ≡ dress dressing next
+      pub shorter : Shorter dressing over
+      pub same_base : dressing.base ≡ over.base
+      pub kept : Kept now id label over dressing next
+
+    mod _ (over : Dressing) (now : Process processor) (id : ThreadId) where
+      same_length : Shorter over over
+      same_length _ = omega only
+
+      plainly : {label : Label} {real : Process wider} (next : Process processor)
+          → real ≡ dress over next
+          → ProcessStep host now id label next
+          → Shadowed over now id label real
+      plainly next is step = record {
+        dressing = over;
+        next = next;
+        is_dressed = is;
+        same_base = refl;
+        shorter = same_length;
+        kept = steps step;
+      }
+
+      -- ### The thread's own steps
+
+      tasks_after : (task : Task wider)
+          → assigned (λ other. up (now.tasks other)) id task
+            ≡ (λ other. up (assigned now.tasks id (down task) other))
+      tasks_after task = λ i other. choose (eqb other id) other i
+        where
+          choose : (test : Bool) → (other : ThreadId)
+              → cond test task (up (now.tasks other)) ≡ up (cond test (down task) (now.tasks other))
+          choose true _ = sym (up_down task)
+          choose false _ = refl
+
+      seen : through (over.front id ++ now.memory.buffers id) now.memory.ram
+          ≡ through (now.memory.buffers id) now.memory.ram
+      seen = through_empty (over.front id) (over.is_empty id) (now.memory.buffers id) now.memory.ram
+
+      can : (action : Action) → CanAct (dress over now).memory id action → CanAct now.memory id action
+      can action it = record {
+        finds = λ address n is.
+            sym (ap (λ (bytes : ℕ → ℕ). bytes address) seen) ∙ it.finds address n is;
+        writes_bytes = it.writes_bytes;
+        is_drained = λ locked.
+            nil_of_append (over.front id) (now.memory.buffers id) (it.is_drained locked);
+      }
+
+      acted : (action : Action) → CanAct now.memory id action
+          → CanAct (dress over now).memory id action
+          → after_action (dress over now).memory id action
+            ≡ (dress over (record now { memory = after_action now.memory id action })).memory
+      acted (loads _) _ _ = refl
+      acted (locks _ _) _ _ = refl
+      acted (stores piece) _ _ =
+          λ i. record {
+            ram = now.memory.ram;
+            buffers = λ other. buffer (eqb other id) other refl i;
+          }
+        where
+          buffer : (test : Bool) (other : ThreadId) → eqb other id ≡ test
+              → cond test ((over.front id ++ now.memory.buffers id) ++ [ piece ])
+                  (over.front other ++ now.memory.buffers other)
+                ≡ over.front other
+                  ++ cond test (now.memory.buffers id ++ [ piece ]) (now.memory.buffers other)
+          buffer false _ _ = refl
+          buffer true other same =
+              let is_id : other ≡ id = grind_qf only (same) in
+              append_assoc (over.front id) (now.memory.buffers id) [ piece ]
+              ∙ ap (λ (at : ThreadId). over.front at ++ (now.memory.buffers id ++ [ piece ]))
+                  (sym is_id)
+
+      alone : {start : processor.Registers} {log : _} {rights : Rights} {bytes : ℕ → ℕ}
+          (stable : ℕ → Bool)
+          → MayBeAlone host stable start log rights bytes
+          → MayBeAlone widened stable start log rights bytes
+      alone _ it = record {
+        may_run = inl it.may_run;
+        can_read = it.can_read;
+        can_write = it.can_write;
+        reads_enough = it.reads_enough;
+        has_bytes = it.has_bytes;
+        has_image = it.has_image;
+        replays = it.replays;
+      }
+
+      user : {task : Task wider} {label : Label} {real : Process wider}
+          → up (now.tasks id) ≡ task
+          → UserStep widened (dress over now) id task label real
+          → Shadowed over now id label real
+      user is_task (begins {start} none_asked) =
+          let next = record (with_task now id (executing start [])) {
+                stable = assigned now.stable id now.mapped;
+              } in
+          plainly next
+            (λ i. record (dress over now) {
+              tasks = tasks_after (executing start []) i;
+              stable = assigned now.stable id now.mapped;
+            })
+            (by_user (sym (down_up _) ∙ ap down is_task) (begins none_asked))
+      user is_task (acts {start} {log} action able explained) =
+          let next = with_task (record now { memory = after_action now.memory id action }) id
+                (executing start (action ∷ log)) in
+          plainly next
+            (λ i. record (dress over now) {
+              tasks = tasks_after (executing start (action ∷ log)) i;
+              memory = acted action (can action able) able i;
+            })
+            (by_user (sym (down_up _) ∙ ap down is_task)
+              (acts action (can action able)
+                (λ rights bytes it. explained rights bytes (alone (now.stable id) it))))
+      user is_task (retires {start} {log} last registers able explained) =
+          let next = with_task (record now { memory = after_action now.memory id last }) id
+                (ready registers) in
+          plainly next
+            (λ i. record (dress over now) {
+              tasks = tasks_after (ready registers) i;
+              memory = acted last (can last able) able i;
+            })
+            (by_user (sym (down_up _) ∙ ap down is_task)
+              (retires last registers (can last able)
+                (λ rights bytes it. explained rights bytes (alone (now.stable id) it))))
+      user is_task (enters {registers} {service} asked) =
+          let found = found_in (seen_by now.memory id) service in
+          plainly (with_task now id (in_kernel registers found entered))
+            (λ i. record (dress over now) {
+              tasks = (
+                  ap (λ (bytes : ℕ → ℕ). assigned (λ other. up (now.tasks other)) id
+                      (in_kernel registers (found_in bytes service) entered)) seen
+                  ∙ tasks_after (in_kernel registers found entered)) i;
+            })
+            (by_user (sym (down_up _) ∙ ap down is_task) (enters asked))
+      user is_task (resumes {before} {after} {service} {result} resumed) =
+          plainly (with_task now id (ready after))
+            (λ i. record (dress over now) { tasks = tasks_after (ready after) i })
+            (by_user (sym (down_up _) ∙ ap down is_task) (resumes resumed))
+      user is_task (leaves {registers}) =
+          plainly (with_task now id absent)
+            (λ i. record (dress over now) { tasks = tasks_after absent i })
+            (by_user (sym (down_up _) ∙ ap down is_task) leaves)
+
+      -- ### The kernel's steps
+
+    sleeps_up : (address : ℕ) (task : Task processor) → sleeps_at address (up task) ≡ sleeps_at address task
+    sleeps_up _ (ready _) = refl
+    sleeps_up _ (executing _ _) = refl
+    sleeps_up _ absent = refl
+    sleeps_up _ (in_kernel _ (maps _) _) = refl
+    sleeps_up _ (in_kernel _ (unmaps _) _) = refl
+    sleeps_up _ (in_kernel _ (remaps _ _) _) = refl
+    sleeps_up _ (in_kernel _ (advises _) _) = refl
+    sleeps_up _ (in_kernel _ (discards _) _) = refl
+    sleeps_up _ (in_kernel _ (closes _) _) = refl
+    sleeps_up _ (in_kernel _ starts_thread _) = refl
+    sleeps_up _ (in_kernel _ ends_thread _) = refl
+    sleeps_up _ (in_kernel _ (ends_process _) _) = refl
+    sleeps_up _ (in_kernel _ (waits _ _ _) entered) = refl
+    sleeps_up _ (in_kernel _ (waits _ _ _) working) = refl
+    sleeps_up _ (in_kernel _ (waits _ _ _) (asleep _)) = refl
+    sleeps_up _ (in_kernel _ (waits _ _ _) (holding _)) = refl
+    sleeps_up _ (in_kernel _ (waits _ _ _) (asking _)) = refl
+    sleeps_up _ (in_kernel _ (waits _ _ _) (copying _ _)) = refl
+    sleeps_up _ (in_kernel _ (waits _ _ _) abandoned) = refl
+    sleeps_up _ (in_kernel _ (waits _ _ _) withdrawn) = refl
+    sleeps_up _ (in_kernel _ (waits _ _ _) (answered _)) = refl
+    sleeps_up _ (in_kernel _ (wakes _ _) _) = refl
+    sleeps_up _ (in_kernel _ yields _) = refl
+    sleeps_up _ (in_kernel _ (transfers _) _) = refl
+    sleeps_up _ (in_kernel _ (finds_transfer _) _) = refl
+    sleeps_up _ (in_kernel _ (sets_up _) _) = refl
+    sleeps_up _ (in_kernel _ (reads_size _ _) _) = refl
+    sleeps_up _ (in_kernel _ (claims_stack _) _) = refl
+
+    stays_up : (may_hang : HangingCalls) (task : Task processor)
+        → may_stay may_hang (up task) ≡ may_stay may_hang task
+    stays_up _ (ready _) = refl
+    stays_up _ (executing _ _) = refl
+    stays_up _ absent = refl
+    stays_up _ (in_kernel _ (maps _) _) = refl
+    stays_up _ (in_kernel _ (unmaps _) _) = refl
+    stays_up _ (in_kernel _ (remaps _ _) _) = refl
+    stays_up _ (in_kernel _ (advises _) _) = refl
+    stays_up _ (in_kernel _ (discards _) _) = refl
+    stays_up _ (in_kernel _ (closes _) _) = refl
+    stays_up _ (in_kernel _ starts_thread _) = refl
+    stays_up _ (in_kernel _ ends_thread _) = refl
+    stays_up _ (in_kernel _ (ends_process _) _) = refl
+    stays_up _ (in_kernel _ (waits _ _ _) entered) = refl
+    stays_up _ (in_kernel _ (waits _ _ _) working) = refl
+    stays_up _ (in_kernel _ (waits _ _ none) (asleep false)) = refl
+    stays_up _ (in_kernel _ (waits _ _ none) (asleep true)) = refl
+    stays_up _ (in_kernel _ (waits _ _ (some _)) (asleep _)) = refl
+    stays_up _ (in_kernel _ (waits _ _ _) (holding _)) = refl
+    stays_up _ (in_kernel _ (waits _ _ _) (asking _)) = refl
+    stays_up _ (in_kernel _ (waits _ _ _) (copying _ _)) = refl
+    stays_up _ (in_kernel _ (waits _ _ _) abandoned) = refl
+    stays_up _ (in_kernel _ (waits _ _ _) withdrawn) = refl
+    stays_up _ (in_kernel _ (waits _ _ _) (answered _)) = refl
+    stays_up _ (in_kernel _ (wakes _ _) _) = refl
+    stays_up _ (in_kernel _ yields _) = refl
+    stays_up _ (in_kernel _ (transfers _) entered) = refl
+    stays_up _ (in_kernel _ (transfers _) working) = refl
+    stays_up _ (in_kernel _ (transfers _) (asleep _)) = refl
+    stays_up _ (in_kernel _ (transfers _) (holding _)) = refl
+    stays_up _ (in_kernel _ (transfers _) (asking _)) = refl
+    stays_up _ (in_kernel _ (transfers _) (copying _ _)) = refl
+    stays_up _ (in_kernel _ (transfers _) abandoned) = refl
+    stays_up _ (in_kernel _ (transfers _) withdrawn) = refl
+    stays_up _ (in_kernel _ (transfers _) (answered _)) = refl
+    stays_up _ (in_kernel _ (finds_transfer _) _) = refl
+    stays_up _ (in_kernel _ (sets_up _) _) = refl
+    stays_up _ (in_kernel _ (reads_size _ _) _) = refl
+    stays_up _ (in_kernel _ (claims_stack _) _) = refl
+
+    stuck_up : (task : Task processor) → is_stuck (up task) ≡ is_stuck task
+    stuck_up (ready _) = refl
+    stuck_up (executing _ _) = refl
+    stuck_up absent = refl
+    stuck_up (in_kernel _ (maps _) _) = refl
+    stuck_up (in_kernel _ (unmaps _) _) = refl
+    stuck_up (in_kernel _ (remaps _ _) _) = refl
+    stuck_up (in_kernel _ (advises _) _) = refl
+    stuck_up (in_kernel _ (discards _) _) = refl
+    stuck_up (in_kernel _ (closes _) _) = refl
+    stuck_up (in_kernel _ starts_thread _) = refl
+    stuck_up (in_kernel _ ends_thread _) = refl
+    stuck_up (in_kernel _ (ends_process _) _) = refl
+    stuck_up (in_kernel _ (waits _ _ _) entered) = refl
+    stuck_up (in_kernel _ (waits _ _ _) working) = refl
+    stuck_up (in_kernel _ (waits _ _ none) (asleep false)) = refl
+    stuck_up (in_kernel _ (waits _ _ none) (asleep true)) = refl
+    stuck_up (in_kernel _ (waits _ _ (some _)) (asleep _)) = refl
+    stuck_up (in_kernel _ (waits _ _ _) (holding _)) = refl
+    stuck_up (in_kernel _ (waits _ _ _) (asking _)) = refl
+    stuck_up (in_kernel _ (waits _ _ _) (copying _ _)) = refl
+    stuck_up (in_kernel _ (waits _ _ _) abandoned) = refl
+    stuck_up (in_kernel _ (waits _ _ _) withdrawn) = refl
+    stuck_up (in_kernel _ (waits _ _ _) (answered _)) = refl
+    stuck_up (in_kernel _ (wakes _ _) _) = refl
+    stuck_up (in_kernel _ yields _) = refl
+    stuck_up (in_kernel _ (transfers _) _) = refl
+    stuck_up (in_kernel _ (finds_transfer _) _) = refl
+    stuck_up (in_kernel _ (sets_up _) _) = refl
+    stuck_up (in_kernel _ (reads_size _ _) _) = refl
+    stuck_up (in_kernel _ (claims_stack _) _) = refl
+
+    pub shown_status : {over : Dressing} {state : Process processor} (status : Status)
+        → HasStatus state status
+        → HasStatus (dress over state) status
+    shown_status running it = it
+    shown_status {state = state} deadlocked it =
+        (it.0, λ id. stuck_up (state.tasks id) ∙ it.1 id)
+    shown_status panicked it = it
+    shown_status overflowed it = it
+    shown_status (exited _) it = it
+    shown_status crashed it = it
+
+    woken_up_up : (task : Task processor) → woken_up (up task) ≡ up (woken_up task)
+    woken_up_up (ready _) = refl
+    woken_up_up (executing _ _) = refl
+    woken_up_up (in_kernel _ _ _) = refl
+    woken_up_up absent = refl
+
+    answer : (size_asked : Size) {place : ℕ} {bytes : ℕ → ℕ}
+        → IsAnswer widened size_asked place bytes
+        → IsAnswer host size_asked place bytes
+    answer stack_limit it = it
+    answer memory_size it = it
+
+    tasks_on : (other : Process processor) (id : ThreadId) (task : Task wider)
+        → assigned (λ at. up (other.tasks at)) id task
+          ≡ (λ at. up (assigned other.tasks id (down task) at))
+    tasks_on other id task = λ i at. choose (eqb at id) at i
+      where
+        choose : (test : Bool) → (at : ThreadId)
+            → cond test task (up (other.tasks at)) ≡ up (cond test (down task) (other.tasks at))
+        choose true _ = sym (up_down task)
+        choose false _ = refl
+
+    -- What a step of a service changes, but for the task that asked: `over` and `now` after it.
+    mod _ (over : Dressing) (now : Process processor) (id : ThreadId)
+        (registers : processor.Registers) (service : Service) (phase : Phase)
+        (is_task : now.tasks id ≡ in_kernel registers service phase) where
+      -- The task's phase goes on, and the shadow takes the same step.
+      went : {next shadow_next : Phase} {real : Process wider}
+          (other : Process processor) (dressing : Dressing) (keeps : dressing.base ≡ over.base)
+          → next ≡ shadow_next
+          → real ≡ dress dressing other
+          → KernelStep host now id registers service phase shadow_next other
+          → Shorter dressing over
+          → Shadowed over now id other_step (with_task real id (in_kernel registers service next))
+      went {next} {shadow_next} other dressing keeps same_phase is step no_longer = record {
+        dressing = dressing;
+        next = with_task other id (in_kernel registers service shadow_next);
+        is_dressed =
+            ap (λ (real : Process wider). with_task real id (in_kernel registers service next)) is
+            ∙ ap (λ (it : Phase). with_task (dress dressing other) id
+                  (in_kernel registers service it)) same_phase
+            ∙ λ i. record (dress dressing other) {
+              tasks = tasks_on other id (in_kernel registers service shadow_next) i;
+            };
+        same_base = keeps;
+        shorter = no_longer;
+        kept = steps (by_kernel is_task step);
+      }
+
+    mod _ (over : Dressing) (now : Process processor) where
+      charge : (service : Service)
+          → charged (dress over now).ledger service
+            ≡ (dress over (record now { ledger = charged now.ledger service })).ledger
+      charge service = λ i. record {
+        asked = λ resource.
+            added (over.base resource) (now.ledger.asked resource) (cost service resource) i;
+        refused_maps = now.ledger.refused_maps;
+        refused_threads = now.ledger.refused_threads;
+      }
+
+    drained : (over : Dressing) (now : Process processor) (id : ThreadId)
+        → over.front id ++ now.memory.buffers id ≡ []
+        → now.memory.buffers id ≡ []
+    drained over now id is = nil_of_append (over.front id) (now.memory.buffers id) is
+
+    not_leaving : (a b c d : Bool) → a || b || (c || d) ≡ false → a || b || d ≡ false
+    not_leaving _ _ _ _ is = grind_qf only (is)
+
+    woken_task : (test : Bool) (task : Task processor)
+        → cond test (woken_up (up task)) (up task) ≡ up (cond test (woken_up task) task)
+    woken_task true task = woken_up_up task
+    woken_task false _ = refl
+
+    both_or : (keep a b : Bool) → keep && (a || b) ≡ keep && a || keep && b
+    both_or true _ _ = refl
+    both_or false _ _ = refl
+
+    or_past : (p a b : Bool) → p || (a || b) ≡ a || (p || b)
+    or_past true true _ = refl
+    or_past true false _ = refl
+    or_past false _ _ = refl
+
+    not_leaving_after : (a b c d : Bool) → a || b || (c || d) ≡ false → a || b || d ≡ false
+    not_leaving_after a b c d is = not_leaving a b c d is
+
+    mod _ (over : Dressing) (now : Process processor) (id : ThreadId) where
+      mod _ (registers : processor.Registers) (service : Service) (phase : Phase)
+          (is_task : now.tasks id ≡ in_kernel registers service phase) where
+        -- Nothing changes that the dressing has a part in.
+        same : {next : Phase} {real : Process wider} (other : Process processor)
+            → real ≡ dress over other
+            → KernelStep host now id registers service phase next other
+            → Shadowed over now id other_step (with_task real id (in_kernel registers service next))
+        same other is step =
+            went over now id registers service phase is_task other over refl refl is step
+              (same_length over now id)
+
+      kernel : (registers : processor.Registers) (service : Service) (phase : Phase)
+          → (is_task : now.tasks id ≡ in_kernel registers service phase)
+          → {next : Phase} {real : Process wider}
+          → KernelStep widened (dress over now) id registers service phase next real
+          → Shadowed over now id other_step (with_task real id (in_kernel registers service next))
+      kernel registers _ _ is_task (reserves_pages {size = amount}) =
+          same registers (maps amount) entered is_task
+            (record now { ledger = charged now.ledger (maps amount) })
+            (λ i. record (dress over now) { ledger = charge over now (maps amount) i; })
+            (reserves_pages)
+      kernel registers _ _ is_task (grants_pages {size = amount} start aligned low high fresh) =
+          same registers (maps amount) working is_task
+            (record now {
+              mapped = λ address.
+                  in_range (whole_pages (range start amount)) address || now.mapped address;
+              memory.ram = λ address.
+                  cond (in_range (whole_pages (range start amount)) address) 0 (now.memory.ram address);
+            })
+            refl
+            (grants_pages start aligned low high
+              (λ address inside.
+                not_leaving (host.is_loaded address) (now.mapped address) (over.gone address)
+                  (now.leaving address) (fresh address inside)))
+      kernel registers _ _ is_task (refuses_pages {size = amount} error) =
+          let ledger = record (charged now.ledger (maps amount)) {
+                refused_maps = λ has_size.
+                    now.ledger.refused_maps has_size
+                    + cond (ltb 0 (bytes_for amount) && has_size (bytes_for amount)) 1 0;
+              } in
+          same registers (maps amount) entered is_task (record now { ledger = ledger })
+            (λ i. record (dress over now) {
+              ledger = record {
+                asked = (charge over now (maps amount) i).asked;
+                refused_maps = ledger.refused_maps;
+                refused_threads = now.ledger.refused_threads;
+              };
+            })
+            (refuses_pages error)
+      kernel registers _ _ is_task (removes_pages {part} result is_drained) =
+          let pages = whole_pages part in
+          let other = record now {
+                ledger = charged now.ledger (unmaps part);
+                mapped = λ address. not (in_range pages address) && now.mapped address;
+                leaving = λ address. not (in_range pages address) && now.leaving address;
+                stable = λ at address. not (in_range pages address) && now.stable at address;
+              } in
+          let dressing = record over {
+                gone = λ address. not (in_range pages address) && over.gone address;
+              } in
+          went over now id registers (unmaps part) entered is_task other dressing refl refl
+            (λ i. record (dress over now) {
+              ledger = charge over now (unmaps part) i;
+              mapped = other.mapped;
+              leaving = λ address.
+                  (both_or (not (in_range pages address)) (over.gone address) (now.leaving address)) i;
+              stable = other.stable;
+            })
+            (removes_pages result (drained over now id is_drained))
+            (same_length over now id)
+      kernel registers _ _ is_task (keeps_pages {part} result is_drained) =
+          same registers (unmaps part) entered is_task
+            (record now { ledger = charged now.ledger (unmaps part) })
+            (λ i. record (dress over now) { ledger = charge over now (unmaps part) i; })
+            (keeps_pages result (drained over now id is_drained))
+      kernel registers _ _ is_task (moves_pages {part = part} {size = amount} start aligned low high fresh) =
+          let old = whole_pages part in
+          let new = whole_pages (range start amount) in
+          let other = record now {
+                ledger = charged now.ledger (remaps part amount);
+                mapped = λ address.
+                    in_range new address || not (in_range old address) && now.mapped address;
+                stable = λ at address.
+                    not (in_range old address && not (in_range new address)) && now.stable at address;
+                memory = moved_memory old new now.memory;
+              } in
+          let dressing : Dressing = record {
+                front = λ at. map (moved_store old new) (over.front at);
+                is_empty = λ at. all_moved old new (over.front at) (over.is_empty at);
+                gone = over.gone;
+                base = over.base;
+                has_stack = over.has_stack;
+                main_stack = over.main_stack;
+              } in
+          went over now id registers (remaps part amount) entered is_task other dressing refl refl
+            (λ i. record (dress over now) {
+              ledger = charge over now (remaps part amount) i;
+              mapped = other.mapped;
+              stable = other.stable;
+              memory = record {
+                ram = other.memory.ram;
+                buffers = λ at. map_append old new (over.front at) (now.memory.buffers at) i;
+              };
+            })
+            (moves_pages start aligned low high
+              (λ address inside.
+                not_leaving_after (host.is_loaded address)
+                  (not (in_range old address) && now.mapped address) (over.gone address)
+                  (now.leaving address) (fresh address inside)))
+            (λ at. subst (λ (it : ℕ). it ≤ size (over.front at))
+              (sym (size_moved old new (over.front at))) (same_length over now id at))
+      kernel registers _ _ is_task (refuses_move {part = part} {size = amount} error) =
+          same registers (remaps part amount) entered is_task
+            (record now { ledger = charged now.ledger (remaps part amount) })
+            (λ i. record (dress over now) { ledger = charge over now (remaps part amount) i; })
+            (refuses_move error)
+      kernel registers _ _ is_task (takes_advice {part}) =
+          same registers (advises part) entered is_task
+            (record now { ledger = charged now.ledger (advises part) })
+            (λ i. record (dress over now) { ledger = charge over now (advises part) i; })
+            takes_advice
+      kernel registers _ _ is_task (has_advised {part} result) =
+          same registers (advises part) working is_task
+            now
+            refl
+            (has_advised result)
+      kernel registers _ _ is_task (starts_discard {part} is_drained) =
+          let pages = whole_pages part in
+          let other = record now {
+                mapped = λ address. not (in_range pages address) && now.mapped address;
+                leaving = λ address. in_range pages address || now.leaving address;
+                stable = λ at address. not (in_range pages address) && now.stable at address;
+              } in
+          same registers (discards part) entered is_task other
+            (λ i. record (dress over now) {
+              mapped = other.mapped;
+              leaving = λ address.
+                  (or_past (in_range pages address) (over.gone address) (now.leaving address)) i;
+              stable = other.stable;
+            })
+            (starts_discard (drained over now id is_drained))
+      kernel registers _ _ is_task (has_discarded {part} result) =
+          same registers (discards part) working is_task
+            now
+            refl
+            (has_discarded result)
+      kernel registers _ _ is_task (starts_closing {part} is_drained) =
+          let pages = whole_pages part in
+          let other = record now {
+                mapped = λ address. not (in_range pages address) && now.mapped address;
+                leaving = λ address. in_range pages address || now.leaving address;
+                stable = λ at address. not (in_range pages address) && now.stable at address;
+              } in
+          same registers (closes part) entered is_task other
+            (λ i. record (dress over now) {
+              mapped = other.mapped;
+              leaving = λ address.
+                  (or_past (in_range pages address) (over.gone address) (now.leaving address)) i;
+              stable = other.stable;
+            })
+            (starts_closing (drained over now id is_drained))
+      kernel registers _ _ is_task (has_closed {part} number) =
+          same registers (closes part) working is_task
+            now
+            refl
+            (has_closed number)
+      kernel registers _ _ is_task (refuses_closing {part} error) =
+          same registers (closes part) working is_task
+            (record now { ledger.refused_threads = suc now.ledger.refused_threads; })
+            refl
+            (refuses_closing error)
+      kernel registers _ _ is_task (grants_thread child number is_drained forks) =
+          let other = record (with_task now now.task_count (ready child)) {
+                task_count = suc now.task_count;
+                ledger = charged now.ledger starts_thread;
+              } in
+          same registers starts_thread entered is_task other
+            (λ i. record (dress over now) {
+              tasks = tasks_on now now.task_count (ready child) i;
+              task_count = suc now.task_count;
+              ledger = charge over now starts_thread i;
+            })
+            (grants_thread child number (drained over now id is_drained) forks)
+      kernel registers _ _ is_task (refuses_thread error) =
+          let ledger = record (charged now.ledger starts_thread) {
+                refused_threads = suc now.ledger.refused_threads;
+              } in
+          same registers starts_thread entered is_task (record now { ledger = ledger })
+            (λ i. record (dress over now) {
+              ledger = record {
+                asked = (charge over now starts_thread i).asked;
+                refused_maps = now.ledger.refused_maps;
+                refused_threads = suc now.ledger.refused_threads;
+              };
+            })
+            (refuses_thread error)
+      kernel registers _ _ is_task (set_up {settings}) =
+          same registers (sets_up settings) entered is_task
+            (record now { is_set_up = true })
+            refl
+            (set_up)
+      kernel registers _ _ is_task (has_set_up {settings} is_drained) =
+          same registers (sets_up settings) working is_task
+            now
+            refl
+            (has_set_up (drained over now id is_drained))
+      kernel registers _ _ is_task (tells_size {size = size_asked} {place = place} wanted is_answer) =
+          same registers (reads_size size_asked place) entered is_task
+            now
+            refl
+            (tells_size wanted (answer size_asked is_answer))
+      kernel registers _ _ is_task (has_told {size = size_asked} {place = place} {wanted = wanted} {result = result} is_answer) =
+          same registers (reads_size size_asked place) (copying wanted result) is_task
+            now
+            refl
+            (has_told (subst (IsAnswer host size_asked place) (seen over now id) (answer size_asked is_answer)))
+      kernel registers _ _ is_task (grants_stack {probe} bytes are_free) =
+          let pages = stack_above host probe in
+          let other = record now {
+                mapped = in_range pages;
+                stable = λ at address. in_range pages address && now.stable at address;
+                memory.ram = with_bytes pages bytes now.memory.ram;
+                has_stack = true;
+                main_stack = pages;
+              } in
+          let dressing = record over { has_stack = true; main_stack = pages; } in
+          went over now id registers (claims_stack probe) entered is_task other dressing refl refl refl
+            (grants_stack bytes are_free)
+            (same_length over now id)
+      kernel registers _ _ is_task (refuses_stack {probe}) =
+          same registers (claims_stack probe) entered is_task
+            now
+            refl
+            (refuses_stack)
+      kernel registers _ _ is_task (ends {status}) =
+          same registers (ends_process status) entered is_task
+            (record now { ended = some status })
+            refl
+            (ends)
+      kernel registers _ _ is_task (sleeps {address} {expected} {timeout} is_drained is_there) =
+          same registers (waits address expected timeout) entered is_task
+            now
+            refl
+            (sleeps (drained over now id is_drained) is_there)
+      kernel registers _ _ is_task (retries {service = service_asked}) =
+          same registers service_asked (asleep true) is_task
+            now
+            refl
+            (retries)
+      kernel registers _ _ is_task (settles {service = service_asked}) =
+          same registers service_asked (asleep true) is_task
+            now
+            refl
+            (settles)
+      kernel registers _ _ is_task (skips_sleep {address} {expected} {timeout} result) =
+          same registers (waits address expected timeout) entered is_task
+            now
+            refl
+            (skips_sleep result)
+      kernel registers _ _ is_task (stops_sleeping {service = service_asked} {may_retry} result) =
+          same registers service_asked (asleep may_retry) is_task
+            now
+            refl
+            (stops_sleeping result)
+      kernel registers _ _ is_task (has_yielded result) =
+          same registers yields entered is_task
+            now
+            refl
+            (has_yielded result)
+      kernel registers _ _ is_task
+            (wakes_some {address} {count} is_woken result is_drained woken_ok enough) =
+          let other = record now {
+                tasks = λ at. cond (is_woken at) (woken_up (now.tasks at)) (now.tasks at);
+              } in
+          let woken : (at : ThreadId)
+              → cond (is_woken at) (woken_up (up (now.tasks at))) (up (now.tasks at))
+                ≡ up (other.tasks at) =
+            λ at. woken_task (is_woken at) (now.tasks at) in
+          same registers (wakes address count) entered is_task other
+            (λ i. record (dress over now) { tasks = λ at. woken at i; })
+            (wakes_some is_woken result
+              (λ aligned low. drained over now id (is_drained aligned low))
+              (λ at is. sym (sleeps_up address (now.tasks at)) ∙ woken_ok at is)
+              (elim enough [
+                | inl it ↦ inl it
+                | inr all ↦ inr (λ at. all at ∙ sleeps_up address (now.tasks at))
+              ]))
+      kernel registers _ _ is_task (gathers {it}) =
+          let sent = sent_from (seen_by now.memory id) it in
+          went over now id registers (transfers it) entered is_task now over refl
+            (ap (λ (bytes : ℕ → ℕ). holding (sent_from bytes it)) (seen over now id))
+            refl
+            gathers
+            (same_length over now id)
+      kernel registers _ _ is_task (uses_stack {it} {sent} piece able within) =
+          same registers (transfers it) (holding sent) is_task
+            (record now { memory = after_action now.memory id (stores piece) })
+            (λ i. record (dress over now) {
+              memory = acted over now id (stores piece) (can over now id (stores piece) able) able i;
+            })
+            (uses_stack piece (can over now id (stores piece) able) within)
+      kernel registers _ _ is_task (sends {it} {sent}) =
+          same registers (transfers it) (holding sent) is_task
+            (record now { trace = now.trace ++ [ requested id (request_for it sent) ] })
+            refl
+            (sends)
+      kernel registers _ _ is_task (replies {it} {sent} row received result event is_event found allows fit fit_buffers) =
+          went over now id registers (transfers it) (asking sent) is_task
+            (record now { trace = now.trace ++ [ replied id event ] })
+            over refl
+            (ap (λ (bytes : ℕ → ℕ). copying (filled_with it.filled received bytes) result)
+              (seen over now id))
+            refl
+            (replies row received result event is_event found allows fit fit_buffers)
+            (same_length over now id)
+      kernel registers _ _ is_task (copies {service = service_asked} {wanted} {result} piece able within) =
+          same registers service_asked (copying wanted result) is_task
+            (record now { memory = after_action now.memory id (stores piece) })
+            (λ i. record (dress over now) {
+              memory = acted over now id (stores piece) (can over now id (stores piece) able) able i;
+            })
+            (copies piece (can over now id (stores piece) able) within)
+      kernel registers _ _ is_task (has_copied {service = service_asked} {wanted} {result} is_same) =
+          same registers service_asked (copying wanted result) is_task now refl
+            (has_copied (λ address filled.
+              sym (ap (λ (bytes : ℕ → ℕ). bytes address) (seen over now id))
+              ∙ is_same address filled))
+      kernel registers _ _ is_task (abandons {service = service_asked} {sent}) =
+          same registers service_asked (asking sent) is_task
+            now
+            refl
+            (abandons)
+      kernel registers _ _ is_task (clobbers {service = service_asked} piece able within) =
+          same registers service_asked abandoned is_task
+            (record now { memory = after_action now.memory id (stores piece) })
+            (λ i. record (dress over now) {
+              memory = acted over now id (stores piece) (can over now id (stores piece) able) able i;
+            })
+            (clobbers piece (can over now id (stores piece) able) within)
+      kernel registers _ _ is_task (withdraws {service = service_asked} {sent}) =
+          same registers service_asked (holding sent) is_task
+            now
+            refl
+            (withdraws)
+      kernel registers _ _ is_task (clobbers_early {service = service_asked} piece able within) =
+          same registers service_asked withdrawn is_task
+            (record now { memory = after_action now.memory id (stores piece) })
+            (λ i. record (dress over now) {
+              memory = acted over now id (stores piece) (can over now id (stores piece) able) able i;
+            })
+            (clobbers_early piece (can over now id (stores piece) able) within)
+
+      -- ### A store reaches memory
+
+      kept_buffer : (at : ThreadId)
+          → assigned now.memory.buffers id (now.memory.buffers id) at ≡ now.memory.buffers at
+      kept_buffer at = choose (eqb at id) refl
+        where
+          choose : (test : Bool) → eqb at id ≡ test
+              → cond test (now.memory.buffers id) (now.memory.buffers at) ≡ now.memory.buffers at
+          choose true is =
+              let same : at ≡ id = grind_qf only (is) in
+              ap now.memory.buffers (sym same)
+          choose false _ = refl
+
+      -- One thread's buffer changes, in the front, the shadow's own part, or both.
+      put : (front own value : List Store) → front ≡ front
+          → value ≡ front ++ own
+          → (at : ThreadId)
+          → assigned (λ other. over.front other ++ now.memory.buffers other) id value at
+            ≡ assigned over.front id front at ++ assigned now.memory.buffers id own at
+      put front own value _ is at = choose (eqb at id)
+        where
+          choose : (test : Bool)
+              → cond test value (over.front at ++ now.memory.buffers at)
+                ≡ cond test front (over.front at) ++ cond test own (now.memory.buffers at)
+          choose true = is
+          choose false = refl
+
+      empty_put : (front : List Store) → AllEmpty front
+          → (at : ThreadId) → AllEmpty (assigned over.front id front at)
+      empty_put front empty at = choose (eqb at id)
+        where
+          choose : (test : Bool) → AllEmpty (cond test front (over.front at))
+          choose true = empty
+          choose false = over.is_empty at
+
+      size_put : (front : List Store) → size front ≤ size (over.front id)
+          → (at : ThreadId) → size (assigned over.front id front at) ≤ size (over.front at)
+      size_put front fewer at = choose (eqb at id) refl
+        where
+          choose : (test : Bool) → eqb at id ≡ test
+              → size (cond test front (over.front at)) ≤ size (over.front at)
+          choose true is =
+              let same : at ≡ id = grind_qf only (is) in
+              subst (λ (it : ThreadId). size front ≤ size (over.front it)) (sym same) fewer
+          choose false _ = omega only
+
+      abbrev dressed_with : (front : List Store) → AllEmpty front → Dressing
+      dressed_with front empty = record over {
+        front = assigned over.front id front;
+        is_empty = empty_put front empty;
+      }
+
+      at_self : (front : List Store) → assigned over.front id front id ≡ front
+      at_self front = choose (eqb id id) (grind_qf only)
+        where
+          choose : (test : Bool) → test ≡ true → cond test front (over.front id) ≡ front
+          choose true _ = refl
+          choose false is = absurd (false≢true is)
+
+      shortened : (first_front : List Store) {first : Store}
+          → over.front id ≡ first ∷ first_front
+          → size (assigned over.front id first_front id) < size (over.front id)
+      shortened front is =
+          subst⁻¹ (λ (it : List Store). size it < size (over.front id)) (at_self front)
+            (subst⁻¹ (λ (it : List Store). size front < size it) is (omega only))
+
+      flushed : (oldest : Store) (rest : List Store)
+          → (front : List Store) → over.front id ≡ front
+          → over.front id ++ now.memory.buffers id ≡ oldest ∷ rest
+          → Shadowed over now id (landing id) (record (dress over now) {
+            memory = record {
+              ram = patched oldest.patch now.memory.ram;
+              buffers = assigned (dress over now).memory.buffers id rest;
+            };
+          })
+      flushed oldest rest [] front_is is =
+          let own : now.memory.buffers id ≡ oldest ∷ rest =
+            sym (ap (λ (it : List Store). it ++ now.memory.buffers id) front_is) ∙ is in
+          let next = record now {
+                memory = record {
+                  ram = patched oldest.patch now.memory.ram;
+                  buffers = assigned now.memory.buffers id rest;
+                };
+              } in
+          let dressing = dressed_with [] tt in
+          record {
+            dressing = dressing;
+            next = next;
+            is_dressed = λ i. record (dress over now) {
+              memory = record {
+                ram = patched oldest.patch now.memory.ram;
+                buffers = λ at. put [] rest rest refl refl at i;
+              };
+            };
+            same_base = refl;
+            shorter = size_put [] (omega only);
+            kept = steps (flushes oldest rest own);
+          }
+      flushed oldest rest (first ∷ front) front_is is =
+          let all : first ∷ front ++ now.memory.buffers id ≡ oldest ∷ rest =
+            sym (ap (λ (it : List Store). it ++ now.memory.buffers id) front_is) ∙ is in
+          let same : first ≡ oldest = ap (head_of oldest) all in
+          let after : front ++ now.memory.buffers id ≡ rest = ap tail_of all in
+          let empty : AllEmpty (first ∷ front) = subst AllEmpty front_is (over.is_empty id) in
+          let unchanged : patched oldest.patch now.memory.ram ≡ now.memory.ram =
+            patched_empty oldest.patch
+              (λ address.
+                sym (ap (λ (it : Store). it.patch address) same) ∙ empty.0 address)
+              now.memory.ram in
+          let dressing = dressed_with front empty.1 in
+          record {
+            dressing = dressing;
+            next = now;
+            is_dressed = λ i. record (dress over now) {
+              memory = record {
+                ram = unchanged i;
+                buffers = λ at.
+                    (put front (now.memory.buffers id) rest refl (sym after) at
+                    ∙ ap (λ (it : List Store). assigned over.front id front at ++ it)
+                      (kept_buffer at)) i;
+              };
+            };
+            same_base = refl;
+            shorter = size_put front
+              (subst (λ (it : List Store). size front ≤ size it) (sym front_is) (omega only));
+            kept = stutters refl (λ _. refl)
+              (λ other landed.
+                let is_id : other ≡ id = grind_qf only (is_landing_of, landed) in
+                subst (λ (it : ThreadId).
+                    size (assigned over.front id front it) < size (over.front it))
+                  (sym is_id) (shortened front front_is));
+          }
+
+      abbrev both_blank : (stays : Bool) {patch : Patch} {address : ℕ}
+          → patch address ≡ none
+          → cond stays patch no_patch address ≡ none
+      both_blank true is = is
+      both_blank false _ = refl
+
+      -- A loose store that reaches memory early.
+      early : (older : List Store) (patch : Patch) (newer : List Store) (stays : Bool)
+          → over.front id ++ now.memory.buffers id
+            ≡ older ++ record { patch = patch; is_unordered = true } ∷ newer
+          → IsWithin patch (λ address. not (any (λ (it : Store). is_some (it.patch address)) older))
+          → Shadowed over now id other_step (record (dress over now) {
+            memory = record {
+              ram = patched patch now.memory.ram;
+              buffers = assigned (dress over now).memory.buffers id (
+                  older
+                  ++ record { patch = cond stays patch no_patch; is_unordered = true } ∷ newer);
+            };
+          })
+      early older patch newer keeps_it is within =
+          let it : Store = record { patch = patch; is_unordered = true } in
+          let left : Store =
+            record { patch = cond keeps_it patch no_patch; is_unordered = true } in
+          elim (splits (over.front id) (now.memory.buffers id) older it newer is) [
+            | inl (rest, front_is, newer_is) ↦
+                let empty : AllEmpty (older ++ it ∷ rest) =
+                  subst AllEmpty front_is (over.is_empty id) in
+                let blank : (address : ℕ) → patch address ≡ none =
+                  empty_middle older it rest empty in
+                let left_blank : (address : ℕ) → left.patch address ≡ none =
+                  λ address. both_blank keeps_it (blank address) in
+                let front = older ++ left ∷ rest in
+                let value : older ++ left ∷ newer ≡ front ++ now.memory.buffers id =
+                  ap (λ (x : List Store). older ++ left ∷ x) newer_is
+                  ∙ sym (append_assoc older (left ∷ rest) (now.memory.buffers id)) in
+                record {
+                  dressing = dressed_with front
+                    (empty_replaced older it left rest left_blank empty);
+                  next = now;
+                  is_dressed = λ i. record (dress over now) {
+                    memory = record {
+                      ram = patched_empty patch blank now.memory.ram i;
+                      buffers = λ at.
+                          (put front (now.memory.buffers id) (older ++ left ∷ newer) refl value at
+                          ∙ ap (λ (x : List Store). assigned over.front id front at ++ x)
+                            (kept_buffer at)) i;
+                    };
+                  };
+                  same_base = refl;
+                  shorter = size_put front
+                    (subst⁻¹ (λ (x : ℕ). size front ≤ x) (ap size front_is)
+                      (subst (λ (x : ℕ). x ≤ size (older ++ it ∷ rest))
+                        (sym (size_replaced older it left rest)) (omega only)));
+                  kept = stutters refl (λ _. refl) (λ _ never. absurd (false≢true never));
+                }
+            | inr (rest, older_is, own_is) ↦
+                let own = rest ++ left ∷ newer in
+                let value : older ++ left ∷ newer ≡ over.front id ++ own =
+                  ap (λ (x : List Store). x ++ left ∷ newer) older_is
+                  ∙ append_assoc (over.front id) rest (left ∷ newer) in
+                let within_own : IsWithin patch
+                      (λ address. not (any (λ (x : Store). is_some (x.patch address)) rest)) =
+                  λ address written.
+                    ap not (sym (
+                      ap (λ (x : List Store). any (λ (s : Store). is_some (s.patch address)) x)
+                        older_is
+                      ∙ any_past (λ (s : Store). is_some (s.patch address)) (over.front id) rest
+                        (λ s blank. ap is_some (blank address)) (over.is_empty id)))
+                    ∙ within address written in
+                let next = record now {
+                      memory = record {
+                        ram = patched patch now.memory.ram;
+                        buffers = assigned now.memory.buffers id own;
+                      };
+                    } in
+                record {
+                  dressing = dressed_with (over.front id) (over.is_empty id);
+                  next = next;
+                  is_dressed = λ i. record (dress over now) {
+                    memory = record {
+                      ram = patched patch now.memory.ram;
+                      buffers = λ at.
+                          put (over.front id) own (older ++ left ∷ newer) refl value at i;
+                    };
+                  };
+                  same_base = refl;
+                  shorter = size_put (over.front id) (omega only);
+                  kept = steps (flushes_early rest patch newer keeps_it own_is within_own);
+                }
+          ]
+
+      -- ### Any step
+
+      pub shadowed : {label : Label} {real : Process wider}
+          → ProcessStep widened (dress over now) id label real
+          → Shadowed over now id label real
+      shadowed (by_user is_task move) = user over now id is_task move
+      shadowed (by_kernel {registers} {service} {phase} is_task step) =
+          kernel registers service phase
+            (sym (down_up _) ∙ ap down is_task) step
+      shadowed (flushes oldest rest is_buffer) =
+          flushed oldest rest (over.front id) refl is_buffer
+      shadowed (flushes_early older patch newer keeps_it is_buffer within) =
+          early older patch newer keeps_it is_buffer within
+
+    -- ## Runs
+
+    split_or : {A : Type 0} (test : Bool) → (test ≡ true → A) → (test ≡ false → A) → A
+    split_or true then_case _ = then_case refl
+    split_or false _ otherwise = otherwise refl
+
+    pub record Ran (over : Dressing) (now : Process processor) (labels : List Label)
+        (real : Process wider) : Type 0 where
+      pub dressing : Dressing
+      pub next : Process processor
+      pub own : List Label
+      pub is_dressed : real ≡ dress dressing next
+      pub steps : ProcessSteps host now own next
+      pub shorter : Shorter dressing over
+      pub same_base : dressing.base ≡ over.base
+      pub advances : (id : ThreadId)
+          → any (is_advance_of id) own ≡ any (is_advance_of id) labels
+      pub landed : (id : ThreadId) → any (is_landing_of id) labels ≡ true
+          → any (is_landing_of id) own ≡ true ⊎ size (dressing.front id) < size (over.front id)
+
+    pub ran : {labels : List Label} {start last : Process wider}
+        → ProcessSteps widened start labels last
+        → (over : Dressing) (now : Process processor) → start ≡ dress over now
+        → Ran over now labels last
+    ran stays over now is = record {
+      dressing = over;
+      next = now;
+      own = [];
+      is_dressed = is;
+      steps = stays;
+      shorter = λ _. omega only;
+      same_base = refl;
+      advances = λ _. refl;
+      landed = λ _ never. absurd (false≢true never);
+    }
+    ran {start = start} {last = last} (then_steps {next = middle} {label = label} {labels = labels}
+          id not_ended step rest) over now is =
+        let first = shadowed over now id
+              (subst (λ (it : Process wider). ProcessStep widened it id label middle) is step) in
+        let after = ran rest first.dressing first.next first.is_dressed in
+        let shorter : Shorter after.dressing over =
+          λ other. omega only (after.shorter other, first.shorter other) in
+        let same_base : after.dressing.base ≡ over.base = after.same_base ∙ first.same_base in
+        elim first.kept [
+          | steps taken ↦ record {
+              dressing = after.dressing;
+              next = after.next;
+              own = label ∷ after.own;
+              is_dressed = after.is_dressed;
+              steps = then_steps id
+                (sym (ap (λ (it : Process wider). it.ended) is) ∙ not_ended) taken after.steps;
+              shorter = shorter;
+              same_base = same_base;
+              advances = λ other.
+                  ap (λ (x : Bool). is_advance_of other label || x) (after.advances other);
+              landed = λ other found.
+                  split_or (is_landing_of other label)
+                    (λ here. inl (ap (λ (x : Bool). x || any (is_landing_of other) after.own) here))
+                    (λ not_here.
+                      let later : any (is_landing_of other) labels ≡ true =
+                        sym (ap (λ (x : Bool). x || any (is_landing_of other) labels) not_here)
+                        ∙ found in
+                      elim (after.landed other later) [
+                        | inl there ↦ inl (
+                            ap (λ (x : Bool). x || any (is_landing_of other) after.own) not_here
+                            ∙ there)
+                        | inr fewer ↦ inr (omega only (fewer, first.shorter other))
+                      ]);
+            }
+          | stutters same quiet shortens ↦ record {
+              dressing = after.dressing;
+              next = after.next;
+              own = after.own;
+              is_dressed = after.is_dressed;
+              steps = subst (λ (it : Process processor). ProcessSteps host it after.own after.next)
+                same after.steps;
+              shorter = shorter;
+              same_base = same_base;
+              advances = λ other.
+                  after.advances other
+                  ∙ sym (ap (λ (x : Bool). x || any (is_advance_of other) labels) (quiet other));
+              landed = λ other found.
+                  split_or (is_landing_of other label)
+                    (λ here. inr (omega only (after.shorter other, shortens other here)))
+                    (λ not_here.
+                      let later : any (is_landing_of other) labels ≡ true =
+                        sym (ap (λ (x : Bool). x || any (is_landing_of other) labels) not_here)
+                        ∙ found in
+                      elim (after.landed other later) [
+                        | inl there ↦ inl there
+                        | inr fewer ↦ inr (omega only (fewer, first.shorter other))
+                      ]);
+            }
+        ]
+
+    -- ## Fair runs
+
+    mod _ {may_hang : HangingCalls} (over : Dressing) (first : Process processor)
+        (run : FairRun widened may_hang) (starts : run.state 0 ≡ dress over first) where
+      record At (time : ℕ) : Type 0 where
+        dressing : Dressing
+        state : Process processor
+        is_dressed : run.state time ≡ dress dressing state
+        same_base : dressing.base ≡ over.base
+
+      abbrev stepped : (time : ℕ) → (now : At time)
+          → Ran now.dressing now.state (run.labels time) (run.state (suc time))
+      stepped time now = ran (run.steps time) now.dressing now.state now.is_dressed
+
+      abbrev at : (time : ℕ) → At time
+      at zero = record { dressing = over; state = first; is_dressed = starts; same_base = refl; }
+      at (suc time) =
+          let it = stepped time (at time) in
+          record {
+            dressing = it.dressing;
+            state = it.next;
+            is_dressed = it.is_dressed;
+            same_base = it.same_base ∙ (at time).same_base;
+          }
+
+      abbrev shadow_state : (time : ℕ) → Process processor
+      shadow_state time = (at time).state
+
+      abbrev shadow_labels : (time : ℕ) → List Label
+      shadow_labels time = (stepped time (at time)).own
+
+      abbrev fronts : (time : ℕ) → (id : ThreadId) → ℕ
+      fronts time id = size ((at time).dressing.front id)
+
+      ended_same : (time : ℕ) → (run.state time).ended ≡ (shadow_state time).ended
+      ended_same time = ap (λ (it : Process wider). it.ended) (at time).is_dressed
+
+      task_same : (time : ℕ) (id : ThreadId)
+          → may_stay may_hang ((run.state time).tasks id)
+            ≡ may_stay may_hang ((shadow_state time).tasks id)
+      task_same time id =
+          ap (λ (it : Process wider). may_stay may_hang (it.tasks id)) (at time).is_dressed
+          ∙ stays_up may_hang ((shadow_state time).tasks id)
+
+      fronts_later : (time more : ℕ) (id : ThreadId) → fronts (time + more) id ≤ fronts time id
+      fronts_later time zero id =
+          let none_more : time ≡ time + 0 = omega only in
+          subst (λ (it : ℕ). fronts it id ≤ fronts time id) none_more (omega only)
+      fronts_later time (suc more) id =
+          let one : fronts (suc (time + more)) id ≤ fronts (time + more) id =
+            (stepped (time + more) (at (time + more))).shorter id in
+          let moved : suc (time + more) ≡ time + suc more = omega only in
+          subst (λ (it : ℕ). fronts it id ≤ fronts time id) moved
+            (omega only (one, fronts_later time more id))
+
+      to_threads : (id : ThreadId) (now : ℕ)
+          → (later : ℕ) × now ≤ later
+            × (is_some (shadow_state later).ended
+                  || any (is_advance_of id) (shadow_labels later)
+                  || may_stay may_hang ((shadow_state later).tasks id)
+                ≡ true)
+      to_threads id now =
+          let (later, after, holds) = run.to_threads id now in
+          (later, after,
+            sym (
+              ap (λ (x : Option Status).
+                  is_some x || any (is_advance_of id) (run.labels later)
+                  || may_stay may_hang ((run.state later).tasks id))
+                (ended_same later)
+              ∙ ap (λ (x : Bool).
+                  is_some (shadow_state later).ended || x
+                  || may_stay may_hang ((run.state later).tasks id))
+                (sym ((stepped later (at later)).advances id))
+              ∙ ap (λ (x : Bool).
+                  is_some (shadow_state later).ended || any (is_advance_of id) (shadow_labels later)
+                  || x)
+                (task_same later id))
+            ∙ holds)
+
+      abbrev Drains : (id : ThreadId) (now : ℕ) → Type 0
+      Drains id now =
+          (later : ℕ) × now ≤ later
+          × (is_some (shadow_state later).ended
+                || any (is_landing_of id) (shadow_labels later)
+                || eqb (length ((shadow_state later).memory.buffers id)) 0
+              ≡ true)
+
+      empty_after : (ahead own : List Store) → eqb (length (ahead ++ own)) 0 ≡ true
+          → eqb (length own) 0 ≡ true
+      empty_after [] _ is = is
+      empty_after (_ ∷ _) _ is = absurd (false≢true (grind_qf only (is)))
+
+      -- Each store that lands from the front leaves fewer there, so sooner or later the shadow's own do.
+      drains_step : (bound : ℕ) (id : ThreadId)
+          → ((first : ℕ) → fronts first id < bound → Drains id first)
+          → (now : ℕ) → fronts now id ≤ bound → Drains id now
+      drains_step bound id recur now small =
+          let (later, after, holds) = run.to_stores id now in
+          split_or (is_some (shadow_state later).ended)
+            (λ over_now. (later, after,
+              ap (λ (x : Bool).
+                  x || any (is_landing_of id) (shadow_labels later)
+                  || eqb (length ((shadow_state later).memory.buffers id)) 0)
+                over_now))
+            λ running.
+              let real_running : is_some (run.state later).ended ≡ false =
+                ap (λ (x : Option Status). is_some x) (ended_same later) ∙ running in
+              split_or (any (is_landing_of id) (run.labels later))
+                (λ landed.
+                  elim ((stepped later (at later)).landed id landed) [
+                    | inl own ↦ (later, after,
+                        ap (λ (x : Bool).
+                            is_some (shadow_state later).ended || x
+                            || eqb (length ((shadow_state later).memory.buffers id)) 0)
+                          own
+                        ∙ or_middle (is_some (shadow_state later).ended) _)
+                    | inr fewer ↦
+                        let there : now + (later - now) ≡ later = omega only (after) in
+                        let no_more : fronts later id ≤ fronts now id =
+                          subst (λ (it : ℕ). fronts it id ≤ fronts now id) there
+                            (fronts_later now (later - now) id) in
+                        let below : fronts (suc later) id < bound =
+                          omega only (small, no_more, fewer) in
+                        let (last, past, holds_then) = recur (suc later) below in
+                        (last, omega only (past, after), holds_then)
+                  ])
+                λ none_landed.
+                  let empty : eqb (length ((run.state later).memory.buffers id)) 0 ≡ true =
+                    sym (ap (λ (x : Bool).
+                        x || any (is_landing_of id) (run.labels later)
+                        || eqb (length ((run.state later).memory.buffers id)) 0) real_running
+                      ∙ ap (λ (x : Bool). x || eqb (length ((run.state later).memory.buffers id)) 0)
+                        none_landed)
+                    ∙ holds in
+                  let own_empty : eqb (length ((shadow_state later).memory.buffers id)) 0 ≡ true =
+                    empty_after ((at later).dressing.front id) _
+                      (sym (ap (λ (it : Process wider). eqb (length (it.memory.buffers id)) 0)
+                          (at later).is_dressed)
+                        ∙ empty) in
+                  (later, after,
+                    ap (λ (x : Bool).
+                        is_some (shadow_state later).ended
+                        || any (is_landing_of id) (shadow_labels later) || x)
+                      own_empty
+                    ∙ or_last (is_some (shadow_state later).ended) _)
+        where
+          or_middle : (a b : Bool) → a || true || b ≡ true
+          or_middle true _ = refl
+          or_middle false _ = refl
+
+          or_last : (a b : Bool) → a || b || true ≡ true
+          or_last true _ = refl
+          or_last false true = refl
+          or_last false false = refl
+
+      drains : (bound : ℕ) (id : ThreadId) (now : ℕ) → fronts now id ≤ bound → Drains id now
+      drains zero id now small =
+          drains_step zero id (λ _ less. absurd (omega only (less))) now small
+      drains (suc limit) id now small =
+          drains_step (suc limit) id
+            (λ first less. drains limit id first (omega only (less))) now small
+
+      -- The shadow's run, and what each of its states shows of the real one.
+      pub shadow_run : FairRun host may_hang
+      shadow_run = record {
+        state = shadow_state;
+        labels = shadow_labels;
+        steps = λ time. (stepped time (at time)).steps;
+        to_threads = to_threads;
+        to_stores = λ id now. drains (fronts now id) id now (omega only);
+      }
+
+      pub starts_shadow : shadow_run.state 0 ≡ first
+      unfolding shadow_run
+      starts_shadow = refl
+
+      -- The two show the same: the status, what was sent and got, and what was refused. The real one has asked for
+      -- `base` more.
+      pub shown : (time : ℕ) → (dressing : Dressing)
+          × (run.state time ≡ dress dressing (shadow_run.state time))
+          × (dressing.base ≡ over.base)
+      unfolding shadow_run
+      shown time = ((at time).dressing, (at time).is_dressed, (at time).same_base)

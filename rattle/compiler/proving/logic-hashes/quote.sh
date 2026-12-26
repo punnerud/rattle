@@ -7,10 +7,11 @@
 
 if [ $# = 0 ]; then
   echo '#![dialect(Rust)]'
-  echo "// Linux's set, which every build is made with: //bazel:stated_logic."
+  echo "// Linux's set, which a build that names Linux's calls is made with: //bazel:stated_logic."
   name=HASHES
 else
-  echo "// macOS's set, which only a verdict of the macOS system needs: the libraries of logic/macos that its statement names."
+  echo "// macOS's set, for a build that names macOS's calls: the same, with logic/macos/system as RattleSystem, and before"
+  echo "// it the libraries of logic/macos that it is made of."
   name=$1
 fi
 printf 'pub const %s: &str = "' "$name"

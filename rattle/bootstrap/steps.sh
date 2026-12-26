@@ -95,8 +95,10 @@ generate_sources() {
     cat compiler/backend/abi/tables/listings/line.rt
     antt nf --whole --no-cache compiler/backend/abi/tables/assembly/src/Print.antt text | tr -d '"'
   } > build/compiler/backend/abi/tables/listings/src/lib.rt
-  { hash_logic | compiler/proving/logic-hashes/quote.sh
-    hash_macos_logic | compiler/proving/logic-hashes/quote.sh MACOS_HASHES
+  local logic
+  logic=$(hash_logic)
+  { echo "$logic" | compiler/proving/logic-hashes/quote.sh
+    echo "$logic" | hash_macos_logic | compiler/proving/logic-hashes/quote.sh MACOS_HASHES
   } > build/compiler/proving/logic-hashes/src/lib.rt
   hash_compiler | compiler/cli/source-hash/quote.sh > build/compiler/cli/source-hash/src/lib.rt
 }
@@ -158,10 +160,22 @@ hash_logic() {
     done
 }
 
-# Lists the libraries of the macOS set, which follow stated_logic's in a verdict of the macOS system.
+# Takes hash_logic's list, and lists the macOS system's: logic/macos/system is its RattleSystem, and the libraries that
+# it is made of come right before it.
 hash_macos_logic() {
-  files=$(find -L logic/macos/calls/src -name '*.antt' -printf '%P\n' | sort)
-  bash bazel/hash_library.sh RattleMacos logic/macos/calls/src $files
+  local name rest library folder files
+  while read -r name rest; do
+    if [ "$name" != RattleSystem ]; then
+      echo "$name $rest"
+      continue
+    fi
+    while read -r library folder; do
+      files=$(find -L "$folder/src" -name '*.antt' -printf '%P\n' | sort)
+      bash bazel/hash_library.sh "$library" "$folder/src" $files < /dev/null
+    done <<< "RattleMacos logic/macos/calls
+RattleMacosSignatures logic/macos/signatures
+RattleSystem logic/macos/system"
+  done
 }
 
 # The KiB of memory that a new process could take: Linux's MemAvailable, or on macOS the pages that are

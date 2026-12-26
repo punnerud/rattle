@@ -14,13 +14,15 @@ from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.System use AreOutside, all_calls, byte_is as holds_byte, call_at, found_there, is_byte, service_at, traps, word_is
 from Rattle.arm64_darwin.specs.Called use Called, calling
-from Rattle.arm64_darwin.specs.Chip use Silent, darwin_chip, place_of as silent_place
-from Rattle.arm64_darwin.specs.Lemmas.Silent use runs_low, silent_steps
+from Rattle.arm64_darwin.specs.Chip use IsPlain, Silent, adds_zero, asks_error, closes_map, darwin_chip, detaches_itself, opens_map, place_of as silent_place, tells_id,
+    tells_self, tells_task
+from Rattle.arm64_darwin.specs.Lemmas.Silent use runs_low, silent_gave, silent_steps, steps_quietly
 from Rattle.arm64_darwin.specs.MachO use Name
-from Rattle.arm64_darwin.specs.System use Call, break_word, symbol_of
+from Rattle.arm64_darwin.specs.System use Call, FindsError, break_word, symbol_of
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts
 from Rattle.arm64_order.specs.Lemmas.Calls use
-    call_of_others, is_for_call, is_for_pages, to_clear, to_give, to_spoil, to_take
+    call_of_others, is_for_call, is_for_pages, is_silent, returned_silently, silent_base, silent_word, to_clear, to_close, to_give, to_map, to_map_start, to_map_zeros, to_spoil, to_take,
+    to_create, to_tell
 from Rattle.arm64_theorems.specs.Lemmas.InProcess use AnswersFit, CallsReach, HasPageCalls, IsSecond
 from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
 from Rattle.arm64_theory.specs.Chip use HasWord
@@ -38,9 +40,15 @@ from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, get_or, none, none-ne-some, some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
-mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none) where
+-- What is at an address where the image has no code: the word of a function that shows nothing, if one is there.
+abbrev pub quiet_word : Option ℕ → ℕ
+quiet_word none = 0
+quiet_word (some gave) = silent_word (gave % 256)
+
+mod _ (image : Image) (is_unmap is_map is_other is_create is_close is_mapping : (address : ℕ) → Bool) (gave_at : (address : ℕ) → Option ℕ)
+    (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none) where
   abbrev has_code : (address : ℕ) → Bool
   has_code a =
       is_some (image.bytes a) && in_range image.code a && in_range image.code (a + 1) && in_range image.code (a + 2) && in_range image.code (a + 3)
@@ -58,20 +66,31 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
   abbrev first_word : (address : ℕ) → ℕ
   first_word a =
       cond (is_barrier a) 0xD50339BF (
-        cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (has_code a) (word_there a % 2 ^ 32) 0))))
+        cond (is_unmap a) to_spoil (cond (is_map a) to_take (cond (is_other a) call_of_others (cond (is_create a) to_create (cond (is_close a) to_close (cond (is_mapping a) to_map
+          (cond (has_code a) (word_there a % 2 ^ 32) (quiet_word (gave_at a)))))))))
 
   abbrev second_word : (first : ℕ) → ℕ
-  second_word first = cond (eqb first to_spoil) to_give (cond (eqb first to_take) to_clear 0)
+  second_word first = cond (eqb first to_spoil) to_give (cond (eqb first to_take) to_clear (cond (eqb first to_create) to_tell
+      (cond (eqb first to_map) to_map_zeros 0)))
+
+  -- The mapping call alone has a third step.
+  abbrev third_word : (first : ℕ) → ℕ
+  third_word first = cond (eqb first to_map) to_map_start 0
 
   abbrev pub chosen : (address : ℕ) → ℕ
-  chosen a = cond (ltb a (2 ^ 64)) (first_word a) (second_word (first_word (a - 2 ^ 64)))
+  chosen a = cond (ltb a (2 ^ 64)) (first_word a)
+      (cond (ltb a (2 ^ 65)) (second_word (first_word (a - 2 ^ 64))) (third_word (first_word (a - 2 ^ 65))))
 
   -- What there is at an address.
   data Place (a : ℕ) : Type 0 where
     unmaps_here : chosen a ≡ to_spoil → Place a
     maps_here : chosen a ≡ to_take → Place a
     others_here : chosen a ≡ call_of_others → Place a
+    creates_here : chosen a ≡ to_create → Place a
+    closes_here : chosen a ≡ to_close → Place a
+    mapping_here : chosen a ≡ to_map → Place a
     word_here : has_code a ≡ true → chosen a ≡ word_there a % 2 ^ 32 → Place a
+    quiet_here : has_code a ≡ false → (gave : ℕ) → gave_at a ≡ some gave → chosen a ≡ silent_word (gave % 256) → Place a
     nothing_here : (has_code a ≡ false) ⊎ (2 ^ 64 ≤ a) → chosen a ≡ 0 → Place a
     second_here : 2 ^ 64 ≤ a → IsSecond (chosen a) → Place a
 
@@ -88,24 +107,97 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
             (λ is. maps_here (rw (low, no_barrier, no_unmap, is) refl))
             (λ no_map. by_bool (is_other a)
               (λ is. others_here (rw (low, no_barrier, no_unmap, no_map, is) refl))
-              (λ no_other. by_bool (has_code a)
-                (λ has. word_here has (rw (low, no_barrier, no_unmap, no_map, no_other, has) refl))
-                (λ hasn't. nothing_here (inl hasn't) (rw (low, no_barrier, no_unmap, no_map, no_other, hasn't) refl)))))))
+              (λ no_other. by_bool (is_create a)
+                (λ is. creates_here (rw (low, no_barrier, no_unmap, no_map, no_other, is) refl))
+                (λ no_create. by_bool (is_close a)
+                  (λ is. closes_here (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, is) refl))
+                  (λ no_close. by_bool (is_mapping a)
+                    (λ is. mapping_here (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, is) refl))
+                    (λ no_mapping. by_bool (has_code a)
+                      (λ has. word_here has (rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, has) refl))
+                      (λ hasn't.
+                        let word : chosen a ≡ quiet_word (gave_at a) =
+                          rw (low, no_barrier, no_unmap, no_map, no_other, no_create, no_close, no_mapping, hasn't) refl in
+                        elim_gave hasn't word (gave_at a) refl)))))))))
       (λ not_low.
         let high : 2 ^ 64 ≤ a = grind_qf only not_low in
-        by_bool (eqb (first_word (a - 2 ^ 64)) to_spoil)
-          (λ is. second_here high (inr (rw (not_low, is) refl)))
-          (λ no_unmap. by_bool (eqb (first_word (a - 2 ^ 64)) to_take)
-            (λ is. second_here high (inl (rw (not_low, no_unmap, is) refl)))
-            (λ no_map. nothing_here (inr high) (rw (not_low, no_unmap, no_map) refl))))
+        by_bool (ltb a (2 ^ 65))
+          (λ middle. by_bool (eqb (first_word (a - 2 ^ 64)) to_spoil)
+            (λ is. second_here high (inr (inl (rw (not_low, middle, is) refl))))
+            (λ no_unmap. by_bool (eqb (first_word (a - 2 ^ 64)) to_take)
+              (λ is. second_here high (inl (rw (not_low, middle, no_unmap, is) refl)))
+              (λ no_map. by_bool (eqb (first_word (a - 2 ^ 64)) to_create)
+                (λ is. second_here high (inr (inr (inl (rw (not_low, middle, no_unmap, no_map, is) refl)))))
+                (λ no_create. by_bool (eqb (first_word (a - 2 ^ 64)) to_map)
+                  (λ is. second_here high (inr (inr (inr (inl (rw (not_low, middle, no_unmap, no_map, no_create, is) refl))))))
+                  (λ no_mapping. nothing_here (inr high) (rw (not_low, middle, no_unmap, no_map, no_create, no_mapping) refl))))))
+          (λ top. by_bool (eqb (first_word (a - 2 ^ 65)) to_map)
+            (λ is. second_here high (inr (inr (inr (inr (rw (not_low, top, is) refl))))))
+            (λ no_mapping. nothing_here (inr high) (rw (not_low, top, no_mapping) refl))))
+    where
+      elim_gave : has_code a ≡ false → chosen a ≡ quiet_word (gave_at a) → (found : Option ℕ) → gave_at a ≡ found → Place a
+      elim_gave hasn't word none same = nothing_here (inl hasn't) (word ∙ ap quiet_word same)
+      elim_gave hasn't word (some gave) same = quiet_here hasn't gave same (word ∙ ap quiet_word same)
+
+  -- **Where a call of `pthread_create` is said to be, the word is that call's**, if nothing that comes before it is there.
+  pub creates_at : (a : ℕ) → a < 2 ^ 64 → is_barrier a ≡ false → is_unmap a ≡ false → is_map a ≡ false → is_other a ≡ false
+      → is_create a ≡ true → chosen a ≡ to_create
+  creates_at a low one two three four is =
+      let below : ltb a (2 ^ 64) ≡ true = grind_qf only low in
+      rw (below, one, two, three, four, is) refl
+
+  -- **And where a call of `mprotect` is said to be, its word.**
+  pub closes_at : (a : ℕ) → a < 2 ^ 64 → is_barrier a ≡ false → is_unmap a ≡ false → is_map a ≡ false → is_other a ≡ false
+      → is_create a ≡ false → is_close a ≡ true → chosen a ≡ to_close
+  closes_at a low one two three four five is =
+      let below : ltb a (2 ^ 64) ≡ true = grind_qf only low in
+      rw (below, one, two, three, four, five, is) refl
+
+  -- **Where a function that shows nothing is said to be, and no code of the image is, the word is that function's.**
+  pub shows_nothing_at : (a gave : ℕ) → a < 2 ^ 64 → has_code a ≡ false → is_unmap a ≡ false → is_map a ≡ false
+      → is_other a ≡ false → is_create a ≡ false → is_close a ≡ false → is_mapping a ≡ false → gave_at a ≡ some gave → gave < 256
+      → chosen a ≡ silent_word gave
+  shows_nothing_at a gave low hasn't one two three none_created none_closed none_mapped found small =
+      let below : ltb a (2 ^ 64) ≡ true = grind_qf only low in
+      let no_barrier : is_barrier a ≡ false = ap (λ has. has && eqb (word_there a) 0xD50339BF) hasn't in
+      let same : gave % 256 ≡ gave = omega only small in
+      let word : chosen a ≡ quiet_word (gave_at a) =
+        rw (below, no_barrier, one, two, three, none_created, none_closed, none_mapped, hasn't) refl in
+      word ∙ ap quiet_word found ∙ ap silent_word same
 
   -- None of the stand-ins has the number of a word.
   isn't_call : {word a : ℕ} → is_for_call word ≡ true → chosen a ≡ word → is_for_call (chosen a) ≡ false → ⊥
   isn't_call call is isnt = false≢true (sym isnt ∙ ap is_for_call is ∙ call)
 
+  quiet_silent : (gave : ℕ) → is_silent (silent_word (gave % 256)) ≡ true
+  quiet_silent gave =
+      let small : gave % 256 < 256 = omega in
+      grind_qf only small
+
+  quiet_calls : (gave : ℕ) → is_for_call (silent_word (gave % 256)) ≡ true
+  quiet_calls gave =
+      ap (λ b. eqb (silent_word (gave % 256)) call_of_others || is_for_pages (silent_word (gave % 256)) || eqb (silent_word (gave % 256)) to_create
+            || eqb (silent_word (gave % 256)) to_tell || eqb (silent_word (gave % 256)) to_close || eqb (silent_word (gave % 256)) to_map
+            || eqb (silent_word (gave % 256)) to_map_zeros || eqb (silent_word (gave % 256)) to_map_start || b) (quiet_silent gave)
+      ∙ or_true (eqb (silent_word (gave % 256)) call_of_others || is_for_pages (silent_word (gave % 256)) || eqb (silent_word (gave % 256)) to_create
+          || eqb (silent_word (gave % 256)) to_tell || eqb (silent_word (gave % 256)) to_close || eqb (silent_word (gave % 256)) to_map
+          || eqb (silent_word (gave % 256)) to_map_zeros || eqb (silent_word (gave % 256)) to_map_start)
+    where
+      or_true : (b : Bool) → b || true ≡ true
+      or_true true = refl
+      or_true false = refl
+
   second_calls : (word : ℕ) → IsSecond word → is_for_call word ≡ true
   second_calls _ (inl is) = ap is_for_call is
-  second_calls _ (inr is) = ap is_for_call is
+  second_calls _ (inr (inl is)) = ap is_for_call is
+  second_calls _ (inr (inr (inl is))) = ap is_for_call is
+  second_calls _ (inr (inr (inr (inl is)))) = ap is_for_call is
+  second_calls _ (inr (inr (inr (inr is)))) = ap is_for_call is
+
+  quiet_unpaged : (gave : ℕ) → is_for_pages (silent_word (gave % 256)) ≡ false
+  quiet_unpaged gave =
+      let small : gave % 256 < 256 = omega in
+      grind_qf only small
 
   small : (n : ℕ) → is_for_pages (n % 2 ^ 32) ≡ false
   small _ = grind_qf
@@ -144,7 +236,11 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
     | unmaps_here is ↦ inr (ap is_for_call is)
     | maps_here is ↦ inr (ap is_for_call is)
     | others_here is ↦ inr (ap is_for_call is)
+    | creates_here is ↦ inr (ap is_for_call is)
+    | closes_here is ↦ inr (ap is_for_call is)
+    | mapping_here is ↦ inr (ap is_for_call is)
     | word_here _ is ↦ inl (is ∙ its_low a word has)
+    | quiet_here hasn't gave _ _ ↦ absurd (false≢true (sym hasn't ∙ (is_there a word has).0))
     | nothing_here (inl hasn't) _ ↦ absurd (false≢true (sym hasn't ∙ (is_there a word has).0))
     | nothing_here (inr high) _ ↦ absurd (low_word a word has high)
     | second_here _ is ↦ inr (second_calls (chosen a) is)
@@ -167,9 +263,13 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
   -- Where there is no code of the image, no word of the model is.
   without_code : (a : ℕ) (i : Instr) → has_code a ≡ false → is_for_call (chosen a) ≡ false → decode (chosen a) ≡ some i → ⊥
   without_code a i none_there isnt is = elim (place_of a) [
-    | unmaps_here it ↦ isn't_call refl it isnt
-    | maps_here it ↦ isn't_call refl it isnt
-    | others_here it ↦ isn't_call refl it isnt
+    | unmaps_here it ↦ isn't_call {a = a} refl it isnt
+    | maps_here it ↦ isn't_call {a = a} refl it isnt
+    | others_here it ↦ isn't_call {a = a} refl it isnt
+    | creates_here it ↦ isn't_call {a = a} refl it isnt
+    | closes_here it ↦ isn't_call {a = a} refl it isnt
+    | mapping_here it ↦ isn't_call {a = a} refl it isnt
+    | quiet_here _ gave _ it ↦ isn't_call {word = silent_word (gave % 256)} {a = a} (quiet_calls gave) it isnt
     | word_here has _ ↦ false≢true (sym none_there ∙ has)
     | nothing_here _ zero_there ↦ no_instr 0 i traps.0 (ap decode (sym zero_there) ∙ is)
     | second_here _ it ↦ isn't_call {word = chosen a} {a = a} (second_calls (chosen a) it) refl isnt
@@ -179,43 +279,73 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
       → decode (chosen address) ≡ some i → ⊥
   none_outside a i no_byte = without_code a i (rw no_byte refl)
 
-  -- ### The two steps of a call
+  -- ### The later steps of a call
 
-  second_of : (a : ℕ) → chosen (a + 2 ^ 64) ≡ second_word (first_word a)
-  second_of a =
+  second_of : (a : ℕ) → a < 2 ^ 64 → chosen (a + 2 ^ 64) ≡ second_word (first_word a)
+  second_of a low =
       let high : ltb (a + 2 ^ 64) (2 ^ 64) ≡ false = grind_qf in
+      let under : ltb (a + 2 ^ 64) (2 ^ 65) ≡ true = grind_qf only low in
       let back : a + 2 ^ 64 - 2 ^ 64 ≡ a = omega in
-      ap (λ low. cond low (first_word (a + 2 ^ 64)) (second_word (first_word (a + 2 ^ 64 - 2 ^ 64)))) high
-      ∙ ap (λ a. second_word (first_word a)) back
+      rw (high, under) refl ∙ ap (λ a. second_word (first_word a)) back
+
+  third_of : (a : ℕ) → a < 2 ^ 64 → chosen (a + 2 ^ 64 + 2 ^ 64) ≡ third_word (first_word a)
+  third_of a low =
+      let high : ltb (a + 2 ^ 64 + 2 ^ 64) (2 ^ 64) ≡ false = grind_qf in
+      let over : ltb (a + 2 ^ 64 + 2 ^ 64) (2 ^ 65) ≡ false = grind_qf in
+      let back : a + 2 ^ 64 + 2 ^ 64 - 2 ^ 65 ≡ a = omega in
+      rw (high, over) refl ∙ ap (λ a. third_word (first_word a)) back
+
+  -- The words that a call begins with, where a later step goes on from them.
+  abbrev begins_call : (word : ℕ) → Bool
+  begins_call word = eqb word to_spoil || eqb word to_take || eqb word to_create || eqb word to_map
+
+  later_second : (first : ℕ) → begins_call (second_word first) ≡ false
+  later_second first = by_bool (eqb first to_spoil)
+      (λ is. rw is refl)
+      (λ one. by_bool (eqb first to_take)
+        (λ is. rw (one, is) refl)
+        (λ two. by_bool (eqb first to_create)
+          (λ is. rw (one, two, is) refl)
+          (λ three. by_bool (eqb first to_map)
+            (λ is. rw (one, two, three, is) refl)
+            (λ four. rw (one, two, three, four) refl))))
+
+  later_third : (first : ℕ) → begins_call (third_word first) ≡ false
+  later_third first = by_bool (eqb first to_map) (λ is. rw is refl) (λ isnt. rw isnt refl)
 
   -- A first step lies low.
-  is_first : (a word : ℕ) → (word ≡ to_spoil) ⊎ (word ≡ to_take) → chosen a ≡ word → first_word a ≡ word
+  is_first : (a word : ℕ) → begins_call word ≡ true → chosen a ≡ word → (a < 2 ^ 64) × (first_word a ≡ word)
   is_first a word kind is = by_bool (ltb a (2 ^ 64))
-      (λ low. sym (ap (λ low. cond low (first_word a) (second_word (first_word (a - 2 ^ 64)))) low) ∙ is)
-      (λ high. absurd (never (first_word (a - 2 ^ 64)) kind
-        (sym (ap (λ low. cond low (first_word a) (second_word (first_word (a - 2 ^ 64)))) high) ∙ is)))
-    where
-      never : (first : ℕ) → (word ≡ to_spoil) ⊎ (word ≡ to_take) → second_word first ≡ word → ⊥
-      never first (inl one) it = by_bool (eqb first to_spoil)
-          (λ is. absurd (omega only (sym (rw is at it), one)))
-          (λ no. by_bool (eqb first to_take) (λ is. absurd (omega only (rw (no, is) at it, one))) (λ no_too. absurd (omega only (rw (no, no_too) at it, one))))
-      never first (inr one) it = by_bool (eqb first to_spoil)
-          (λ is. absurd (omega only (rw is at it, one)))
-          (λ no. by_bool (eqb first to_take) (λ is. absurd (omega only (rw (no, is) at it, one))) (λ no_too. absurd (omega only (rw (no, no_too) at it, one))))
+      (λ low. (grind_qf only low, sym (rw low refl) ∙ is))
+      (λ high. by_bool (ltb a (2 ^ 65))
+        (λ middle.
+          let same : second_word (first_word (a - 2 ^ 64)) ≡ word = sym (rw (high, middle) refl) ∙ is in
+          absurd (false≢true (sym (later_second (first_word (a - 2 ^ 64))) ∙ ap begins_call same ∙ kind)))
+        (λ top.
+          let same : third_word (first_word (a - 2 ^ 65)) ≡ word = sym (rw (high, top) refl) ∙ is in
+          absurd (false≢true (sym (later_third (first_word (a - 2 ^ 65))) ∙ ap begins_call same ∙ kind))))
 
   pub taking : (a : ℕ) → chosen a ≡ to_take → chosen (a + 2 ^ 64) ≡ to_clear
-  taking a is = second_of a ∙ ap second_word (is_first a to_take (inr refl) is)
+  taking a is =
+      let (low, first) = is_first a to_take refl is in
+      second_of a low ∙ ap second_word first
 
   pub spoiling : (a : ℕ) → chosen a ≡ to_spoil → chosen (a + 2 ^ 64) ≡ to_give
-  spoiling a is = second_of a ∙ ap second_word (is_first a to_spoil (inl refl) is)
+  spoiling a is =
+      let (low, first) = is_first a to_spoil refl is in
+      second_of a low ∙ ap second_word first
 
   pub no_others : (a : ℕ) → is_for_pages (chosen a) ≡ true → (chosen a ≡ to_spoil) ⊎ ((chosen a ≡ to_take) ⊎ IsSecond (chosen a))
   no_others a paged = elim (place_of a) [
     | unmaps_here is ↦ inl is
     | maps_here is ↦ inr (inl is)
-    | others_here is ↦ absurd (not_paged refl is paged)
-    | word_here _ is ↦ absurd (not_paged (small (word_there a)) is paged)
-    | nothing_here _ is ↦ absurd (not_paged refl is paged)
+    | others_here is ↦ absurd (not_paged {a = a} refl is paged)
+    | creates_here is ↦ absurd (not_paged {a = a} refl is paged)
+    | closes_here is ↦ absurd (not_paged {a = a} refl is paged)
+    | mapping_here is ↦ absurd (not_paged {a = a} refl is paged)
+    | quiet_here _ gave _ is ↦ absurd (not_paged {a = a} (quiet_unpaged gave) is paged)
+    | word_here _ is ↦ absurd (not_paged {a = a} (small (word_there a)) is paged)
+    | nothing_here _ is ↦ absurd (not_paged {a = a} refl is paged)
     | second_here _ is ↦ inr (inr is)
   ]
 
@@ -224,21 +354,51 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
     | unmaps_here is ↦ absurd (isn't to_spoil is refl second)
     | maps_here is ↦ absurd (isn't to_take is refl second)
     | others_here is ↦ absurd (isn't call_of_others is refl second)
+    | creates_here is ↦ absurd (isn't to_create is refl second)
+    | closes_here is ↦ absurd (isn't to_close is refl second)
+    | mapping_here is ↦ absurd (isn't to_map is refl second)
+    | quiet_here _ gave _ is ↦ absurd (isn't_quiet gave is second)
     | word_here _ is ↦ absurd (isn't_word (word_there a) is second)
     | nothing_here _ is ↦ absurd (isn't 0 is refl second)
     | second_here high _ ↦ high
   ]
     where
-      isn't : (word : ℕ) → chosen a ≡ word → eqb word to_clear || eqb word to_give ≡ false → IsSecond (chosen a) → ⊥
+      isn't : (word : ℕ) → chosen a ≡ word
+          → eqb word to_clear || eqb word to_give || eqb word to_tell || eqb word to_map_zeros || eqb word to_map_start ≡ false
+          → IsSecond (chosen a) → ⊥
       isn't word is isnt (inl clears) = absurd (grind_qf only (sym is ∙ clears, isnt))
-      isn't word is isnt (inr gives) = absurd (grind_qf only (sym is ∙ gives, isnt))
+      isn't word is isnt (inr (inl gives)) = absurd (grind_qf only (sym is ∙ gives, isnt))
+      isn't word is isnt (inr (inr (inl tells))) = absurd (grind_qf only (sym is ∙ tells, isnt))
+      isn't word is isnt (inr (inr (inr (inl zeroes)))) = absurd (grind_qf only (sym is ∙ zeroes, isnt))
+      isn't word is isnt (inr (inr (inr (inr starts)))) = absurd (grind_qf only (sym is ∙ starts, isnt))
+
+      isn't_quiet : (gave : ℕ) → chosen a ≡ silent_word (gave % 256) → IsSecond (chosen a) → ⊥
+      isn't_quiet gave is (inl clears) = omega only (sym is ∙ clears)
+      isn't_quiet gave is (inr (inl gives)) = omega only (sym is ∙ gives)
+      isn't_quiet gave is (inr (inr (inl tells))) = omega only (sym is ∙ tells)
+      isn't_quiet gave is (inr (inr (inr (inl zeroes)))) = omega only (sym is ∙ zeroes)
+      isn't_quiet gave is (inr (inr (inr (inr starts)))) = omega only (sym is ∙ starts)
 
       isn't_word : (n : ℕ) → chosen a ≡ n % 2 ^ 32 → IsSecond (chosen a) → ⊥
       isn't_word n is (inl clears) = omega only (sym is ∙ clears)
-      isn't_word n is (inr gives) = omega only (sym is ∙ gives)
+      isn't_word n is (inr (inl gives)) = omega only (sym is ∙ gives)
+      isn't_word n is (inr (inr (inl tells))) = omega only (sym is ∙ tells)
+      isn't_word n is (inr (inr (inr (inl zeroes)))) = omega only (sym is ∙ zeroes)
+      isn't_word n is (inr (inr (inr (inr starts)))) = omega only (sym is ∙ starts)
 
   pub not_in_image : (a : ℕ) → IsSecond (chosen a) → image.bytes a ≡ none
   not_in_image a second = is_low a (is_high a second)
+
+  creating : (a : ℕ) → chosen a ≡ to_create → chosen (a + 2 ^ 64) ≡ to_tell
+  creating a is =
+      let (low, first) = is_first a to_create refl is in
+      second_of a low ∙ ap second_word first
+
+  mapping_calls : (a : ℕ) → chosen a ≡ to_map
+      → (chosen (a + 2 ^ 64) ≡ to_map_zeros) × (chosen (a + 2 ^ 64 + 2 ^ 64) ≡ to_map_start)
+  mapping_calls a is =
+      let (low, first) = is_first a to_map refl is in
+      (second_of a low ∙ ap second_word first, third_of a low ∙ ap third_word first)
 
   -- Together they are what `Safe.antt` asks, for a processor that runs nothing of its own there.
   -- The premise is the whole image, `host.image ≡ image`. It was equal bytes only, which says less, so the lemma says less now: the image
@@ -246,8 +406,15 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
   pub has_page_calls : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi)) → host.image ≡ image
       → ((s : Registers) → IsSecond (chosen s.pc) → host.kernel.service_at s ≡ none)
       → ((rights : Rights) (cpu : Processor.Cpu Registers) → more.MayRun host.image rights cpu → cpu.registers.pc < 2 ^ 64)
+      -- What `HasPageCalls.silent` says, at the places of the functions that show nothing.
+      → ((s : Registers) → has_code s.pc ≡ false → (gave : ℕ) → gave_at s.pc ≡ some gave → chosen s.pc ≡ silent_word (gave % 256)
+          → (host.image.bytes s.pc ≡ none) × (host.kernel.service_at s ≡ none)
+            × ((rights : Rights) (bytes : ℕ → ℕ) → more.MayRun host.image rights (record { registers = s; bytes = bytes })
+              → IsPlain rights
+                × more.Step host.image rights (record { registers = s; bytes = bytes })
+                    (record { registers = returned_silently (chosen s.pc - silent_base) s; bytes = bytes })))
       → HasPageCalls more abi host chosen
-  has_page_calls more abi host same asks_nothing runs_low = record {
+  has_page_calls more abi host same asks_nothing runs_low shows_nothing = record {
     taking = taking;
     spoiling = spoiling;
     no_others = no_others;
@@ -255,13 +422,52 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
     not_in_image = λ a second. ap (λ (image : Image). image.bytes a) same ∙ not_in_image a second;
     asks_nothing = asks_nothing;
     isn't_run = λ rights cpu runs second. omega only (runs_low rights cpu runs, is_high cpu.registers.pc second);
+    creating = λ a is. creating a is;
+    mapping_calls = λ a is. mapping_calls a is;
+    silent = λ s is. silently more abi host shows_nothing s is (place_of s.pc);
   }
+    where
+      silently : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi))
+          → ((s : Registers) → has_code s.pc ≡ false → (gave : ℕ) → gave_at s.pc ≡ some gave → chosen s.pc ≡ silent_word (gave % 256)
+              → (host.image.bytes s.pc ≡ none) × (host.kernel.service_at s ≡ none)
+                × ((rights : Rights) (bytes : ℕ → ℕ) → more.MayRun host.image rights (record { registers = s; bytes = bytes })
+                  → IsPlain rights
+                    × more.Step host.image rights (record { registers = s; bytes = bytes })
+                        (record { registers = returned_silently (chosen s.pc - silent_base) s; bytes = bytes })))
+          → (s : Registers) → is_silent (chosen s.pc) ≡ true → Place s.pc
+          → (host.image.bytes s.pc ≡ none) × (host.kernel.service_at s ≡ none)
+            × ((rights : Rights) (bytes : ℕ → ℕ) → more.MayRun host.image rights (record { registers = s; bytes = bytes })
+              → IsPlain rights
+                × more.Step host.image rights (record { registers = s; bytes = bytes })
+                    (record { registers = returned_silently (chosen s.pc - silent_base) s; bytes = bytes }))
+      silently _ _ _ shows_nothing s is (quiet_here hasn't gave same word) = shows_nothing s hasn't gave same word
+      silently _ _ _ _ s is (unmaps_here it) = absurd (false≢true (sym (ap is_silent it) ∙ is))
+      silently _ _ _ _ s is (maps_here it) = absurd (false≢true (sym (ap is_silent it) ∙ is))
+      silently _ _ _ _ s is (others_here it) = absurd (false≢true (sym (ap is_silent it) ∙ is))
+      silently _ _ _ _ s is (creates_here it) = absurd (false≢true (sym (ap is_silent it) ∙ is))
+      silently _ _ _ _ s is (closes_here it) = absurd (false≢true (sym (ap is_silent it) ∙ is))
+      silently _ _ _ _ s is (mapping_here it) = absurd (false≢true (sym (ap is_silent it) ∙ is))
+      silently _ _ _ _ s is (nothing_here _ it) = absurd (false≢true (sym (ap is_silent it) ∙ is))
+      silently _ _ _ _ s is (word_here _ it) =
+          let small : chosen s.pc < 2 ^ 32 = omega only it in
+          let isnt : is_silent (chosen s.pc) ≡ false = grind_qf only small in
+          absurd (false≢true (sym isnt ∙ is))
+      silently _ _ _ _ s is (second_here _ it) = absurd (not_silent it)
+        where
+          not_silent : IsSecond (chosen s.pc) → ⊥
+          not_silent (inl w) = false≢true (sym (ap is_silent w) ∙ is)
+          not_silent (inr (inl w)) = false≢true (sym (ap is_silent w) ∙ is)
+          not_silent (inr (inr (inl w))) = false≢true (sym (ap is_silent w) ∙ is)
+          not_silent (inr (inr (inr (inl w)))) = false≢true (sym (ap is_silent w) ∙ is)
+          not_silent (inr (inr (inr (inr w)))) = false≢true (sym (ap is_silent w) ∙ is)
 
   -- ### Where no place stands for a call
 
   -- Every word is then a word of 32 bits, so none is a stand-in. A thread that jumps into libSystem goes no further in the turns.
   -- Then the two premises of `Safe.antt` about the calls hold, of any process: no thread ever comes to a call that is followed.
-  mod _ (no_unmap : (a : ℕ) → is_unmap a ≡ false) (no_map : (a : ℕ) → is_map a ≡ false) (no_other : (a : ℕ) → is_other a ≡ false) where
+  mod _ (no_unmap : (a : ℕ) → is_unmap a ≡ false) (no_map : (a : ℕ) → is_map a ≡ false) (no_other : (a : ℕ) → is_other a ≡ false)
+      (no_create : (a : ℕ) → is_create a ≡ false) (no_close : (a : ℕ) → is_close a ≡ false) (no_mapping : (a : ℕ) → is_mapping a ≡ false)
+      (no_quiet : (a : ℕ) → gave_at a ≡ none) where
     first_is_small : (a : ℕ) → first_word a < 2 ^ 32
     first_is_small a = by_bool (is_barrier a)
         (λ is.
@@ -269,10 +475,12 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
           omega only word)
         (λ no_barrier. by_bool (has_code a)
           (λ has.
-            let word : first_word a ≡ word_there a % 2 ^ 32 = rw (no_barrier, no_unmap a, no_map a, no_other a, has) refl in
+            let word : first_word a ≡ word_there a % 2 ^ 32 =
+              rw (no_barrier, no_unmap a, no_map a, no_other a, no_create a, no_close a, no_mapping a, has) refl in
             omega only word)
           (λ hasn't.
-            let word : first_word a ≡ 0 = rw (no_barrier, no_unmap a, no_map a, no_other a, hasn't) refl in
+            let word : first_word a ≡ 0 =
+              rw (no_barrier, no_unmap a, no_map a, no_other a, no_create a, no_close a, no_mapping a, hasn't, no_quiet a) refl in
             omega only word))
 
     pub is_small : (a : ℕ) → chosen a < 2 ^ 32
@@ -280,29 +488,46 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
         (λ low.
           let word : chosen a ≡ first_word a = rw low refl in
           omega only (word, first_is_small a))
-        (λ not_low.
-          let first : ℕ = first_word (a - 2 ^ 64) in
-          let few : first < 2 ^ 32 = first_is_small (a - 2 ^ 64) in
-          let no_spoil : eqb first to_spoil ≡ false = grind_qf only few in
-          let no_take : eqb first to_take ≡ false = grind_qf only few in
-          let word : chosen a ≡ 0 = rw (not_low, no_spoil, no_take) refl in
-          omega only word)
+        (λ not_low. by_bool (ltb a (2 ^ 65))
+          (λ middle.
+            let first : ℕ = first_word (a - 2 ^ 64) in
+            let few : first < 2 ^ 32 = first_is_small (a - 2 ^ 64) in
+            let no_spoil : eqb first to_spoil ≡ false = grind_qf only few in
+            let no_take : eqb first to_take ≡ false = grind_qf only few in
+            let no_start : eqb first to_create ≡ false = grind_qf only few in
+            let no_map_call : eqb first to_map ≡ false = grind_qf only few in
+            let word : chosen a ≡ 0 = rw (not_low, middle, no_spoil, no_take, no_start, no_map_call) refl in
+            omega only word)
+          (λ top.
+            let first : ℕ = first_word (a - 2 ^ 65) in
+            let few : first < 2 ^ 32 = first_is_small (a - 2 ^ 65) in
+            let no_map_call : eqb first to_map ≡ false = grind_qf only few in
+            let word : chosen a ≡ 0 = rw (not_low, top, no_map_call) refl in
+            omega only word))
 
     pub reaches_system : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi))
-        (Asks : Service → Registers → Type 0) (origin : Process (processor_of (wider more) abi))
-        → CallsReach more abi host chosen Asks origin
-    reaches_system more abi host Asks origin now goes landed t s is = (
+        (Asks AsksMapping : Service → Registers → Type 0) (origin : Process (processor_of (wider more) abi))
+        → CallsReach more abi host chosen Asks AsksMapping origin
+    reaches_system more abi host Asks AsksMapping origin now goes landed t s is = (
+        λ word. absurd (omega only (word, is_small s.pc)),
+        λ word. absurd (omega only (word, is_small s.pc)),
+        λ word. absurd (omega only (word, is_small s.pc)),
         λ word. absurd (omega only (word, is_small s.pc)),
         λ word. absurd (omega only (word, is_small s.pc)),
         λ word. absurd (omega only (word, is_small s.pc)))
 
     pub answers_fit : (more : More) (abi : Running.Abi (wider more)) (host : Host (processor_of (wider more) abi))
-        (Asks : Service → Registers → Type 0) (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ)
-        → AnswersFit more abi host chosen Asks start parts ram
-    answers_fit more abi host Asks start parts ram turns allowed t n can low = (
-        λ word. absurd (omega only (word, is_small _)),
-        λ word. absurd (omega only (word, is_small _)),
-        λ word. absurd (omega only (word, is_small _)))
+        (Asks AsksMapping : Service → Registers → Type 0) (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ)
+        → AnswersFit more abi host chosen Asks AsksMapping start parts ram
+    answers_fit more abi host Asks AsksMapping start parts ram = (
+        λ turns allowed t n can low. (
+          λ word. absurd (omega only (word, is_small _)),
+          λ word. absurd (omega only (word, is_small _)),
+          λ word. absurd (omega only (word, is_small _)),
+          λ word. absurd (omega only (word, is_small _)),
+          λ word. absurd (omega only (word, is_small _)),
+          λ word. absurd (omega only (word, is_small _))),
+        λ turns allowed t n can from to word. absurd (omega only (word, is_small _)))
 
   mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called)
       (abi : Running.Abi (darwin_chip (calling address_of may_call called))) (outside : AreOutside address_of image) where
@@ -371,7 +596,8 @@ pub record HasMacWords (more : More) (abi : Running.Abi (wider more)) (host : Ho
       → host.kernel.service_at s ≡ none
   pub calls : HasPageCalls more abi host word_at
 
-mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none)
+mod _ (image : Image) (is_unmap is_map is_other is_create is_close is_mapping : (address : ℕ) → Bool) (gave_at : (address : ℕ) → Option ℕ)
+    (is_low : (a : ℕ) → 2 ^ 64 ≤ a → image.bytes a ≡ none)
     (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : List Called) (outside : AreOutside address_of image)
     -- Where libSystem is.
     (are_low : (call : Call) → address_of (symbol_of call) < 2 ^ 64)
@@ -379,15 +605,75 @@ mod _ (image : Image) (is_unmap is_map is_other : (address : ℕ) → Bool) (is_
     (computing_low : (address : ℕ) → is_some ((calling address_of may_call called).computes address) ≡ true → address < 2 ^ 64)
     (abi : Running.Abi (wider (silent_steps (calling address_of may_call called))))
     (host : Host (processor_of (wider (silent_steps (calling address_of may_call called))) abi)) (same : host.image ≡ image)
-    (serves : (s : Registers) → host.kernel.service_at s ≡ service_at address_of may_call called image abi s) where
-  pub words_on_macos : HasMacWords (silent_steps (calling address_of may_call called)) abi host (chosen image is_unmap is_map is_other is_low)
+    (serves : (s : Registers) → host.kernel.service_at s ≡ service_at address_of may_call called image abi s)
+    -- **Where `gave_at` has a number**, one of the functions that show nothing is there, and macOS has them apart from the program, from
+    -- each other and from the functions that the kernel serves.
+    (is_quiet_place : (a gave : ℕ) → gave_at a ≡ some gave
+        → FindsError (calling address_of may_call called) image
+          × ((call : Call) → ¬ (address_of (symbol_of call) ≡ a))
+          × ((which : Silent) × ((a ≡ silent_place (calling address_of may_call called) which) × (silent_gave which ≡ some gave)))) where
+  pub words_on_macos : HasMacWords (silent_steps (calling address_of may_call called)) abi host (chosen image is_unmap is_map is_other is_create is_close is_mapping gave_at is_low)
   words_on_macos = record {
-    is_image = λ address word has. is_image image is_unmap is_map is_other is_low address word
+    is_image = λ address word has. is_image image is_unmap is_map is_other is_create is_close is_mapping gave_at is_low address word
         (subst (λ image. HasWord image address word) same has);
-    none_outside = λ address i none_there isnt is. none_outside image is_unmap is_map is_other is_low address i
+    none_outside = λ address i none_there isnt is. none_outside image is_unmap is_map is_other is_create is_close is_mapping gave_at is_low address i
         (sym (ap (λ (image : Image). image.bytes address) same) ∙ none_there) isnt is;
-    asks = λ s i isnt is. serves s ∙ asks image is_unmap is_map is_other is_low address_of may_call called abi outside s i isnt is;
-    calls = has_page_calls image is_unmap is_map is_other is_low (silent_steps (calling address_of may_call called)) abi host same
-        (λ s second. serves s ∙ asks_nothing image is_unmap is_map is_other is_low address_of may_call called abi outside are_low s second)
-        (λ rights cpu runs. runs_low (calling address_of may_call called) silent_low computing_low host.image rights cpu runs);
+    asks = λ s i isnt is. serves s ∙ asks image is_unmap is_map is_other is_create is_close is_mapping gave_at is_low address_of may_call called abi outside s i isnt is;
+    calls = has_page_calls image is_unmap is_map is_other is_create is_close is_mapping gave_at is_low (silent_steps (calling address_of may_call called)) abi host same
+        (λ s second. serves s ∙ asks_nothing image is_unmap is_map is_other is_create is_close is_mapping gave_at is_low address_of may_call called abi outside are_low s second)
+        (λ rights cpu runs. runs_low (calling address_of may_call called) silent_low computing_low host.image rights cpu runs)
+        (λ s _ gave is word. quietly s gave is word (is_quiet_place s.pc gave is));
   }
+    where
+      quietly : (s : Registers) (gave : ℕ) → gave_at s.pc ≡ some gave
+          → chosen image is_unmap is_map is_other is_create is_close is_mapping gave_at is_low s.pc ≡ silent_word (gave % 256)
+          → FindsError (calling address_of may_call called) image
+            × ((call : Call) → ¬ (address_of (symbol_of call) ≡ s.pc))
+            × ((which : Silent) × ((s.pc ≡ silent_place (calling address_of may_call called) which) × (silent_gave which ≡ some gave)))
+          → (host.image.bytes s.pc ≡ none) × (host.kernel.service_at s ≡ none)
+            × ((rights : Rights) (bytes : ℕ → ℕ) → (silent_steps (calling address_of may_call called)).MayRun host.image rights
+                  (record { registers = s; bytes = bytes })
+              → IsPlain rights
+                × (silent_steps (calling address_of may_call called)).Step host.image rights (record { registers = s; bytes = bytes })
+                    (record {
+                      registers = returned_silently (chosen image is_unmap is_map is_other is_create is_close is_mapping gave_at is_low s.pc - silent_base) s;
+                      bytes = bytes;
+                    }))
+      quietly s gave _ word (finds, apart, (which, (at, its))) =
+          let nothing_there : image.bytes s.pc ≡ none = ap image.bytes at ∙ finds.outside which in
+          let no_function : service_at address_of may_call called image abi s ≡ none = unserved (call_at address_of may_call called image abi s.pc) refl in
+          (ap (λ (image : Image). image.bytes s.pc) same ∙ nothing_there, serves s ∙ no_function,
+            λ rights bytes runs.
+              let small : gave < 256 = few which its in
+              let is_gave : chosen image is_unmap is_map is_other is_create is_close is_mapping gave_at is_low s.pc - silent_base ≡ gave =
+                omega only (word, small) in
+              subst⁻¹ (λ n. IsPlain rights
+                  × (silent_steps (calling address_of may_call called)).Step host.image rights (record { registers = s; bytes = bytes })
+                      (record { registers = returned_silently n s; bytes = bytes })) is_gave
+                (steps_quietly (subst⁻¹ (λ (image : Image). FindsError (calling address_of may_call called) image) same finds)
+                  which gave its s at rights bytes runs))
+        where
+          nothing_there : image.bytes s.pc ≡ none
+          nothing_there = ap image.bytes at ∙ finds.outside which
+
+          few : (which : Silent) → silent_gave which ≡ some gave → gave < 256
+          few asks_error it = omega only (ap (λ (o : Option ℕ). get_or o 0) it)
+          few tells_self it = omega only (ap (λ (o : Option ℕ). get_or o 0) it)
+          few detaches_itself it = omega only (ap (λ (o : Option ℕ). get_or o 0) it)
+          few tells_task it = omega only (ap (λ (o : Option ℕ). get_or o 0) it)
+          few adds_zero it = absurd (none-ne-some gave it)
+          few tells_id it = absurd (none-ne-some gave it)
+          few opens_map it = absurd (none-ne-some gave it)
+          few closes_map it = absurd (none-ne-some gave it)
+
+          no_word : (word : ℕ) → word_is image s.pc word ≡ false
+          no_word word =
+              let back : s.pc + 0 ≡ s.pc = omega in
+              let nothing : image.bytes (s.pc + 0) ≡ none = ap image.bytes back ∙ nothing_there in
+              rw nothing refl
+
+          unserved : (found : Option Call) → call_at address_of may_call called image abi s.pc ≡ found
+              → service_at address_of may_call called image abi s ≡ none
+          unserved none is = rw (is, no_word 0, no_word break_word) refl
+          unserved (some call) is =
+              absurd (apart call (sym (found_there address_of may_call called image abi s.pc all_calls call is)))

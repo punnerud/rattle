@@ -1,0 +1,1155 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The turns of the code with the gates, without the gates.** A turn of a thread that waits at its gate does nothing that the code
+-- without gates sees. Left out, what is left are turns of the code without gates, in which each thread but the first has its turns after
+-- a turn of a call that started it (`Starts`), and every thread finds what it found (`without_gates`). So the code with the gates has no
+-- race if the code without them has none between two threads that are started, in such turns (`no_races_gated`).
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, op_of, to_create
+from Rattle.arm64_order.specs.Lemmas.Granting use
+    apart, capped, gate_of, gates, granting, its_gate, opened_gate, opens, same_opens, started, where_is
+from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, does
+from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces, Races
+from Rattle.arm64_order.specs.Lemmas.Starting use
+    Lag, after_wait, at_gate, awaiting, behind, is_gate, is_gate_means, is_gate_self, lag, lag_first, lag_low, lag_same, lag_waits,
+    opening, runs, still_runs
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, laws, quiet
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Allowed, Code, History, SameBelow, State, and_next, at_first, begins, gave_before, gave_below, gave_here, gives_here, giving, memory_after,
+    or_else, run, slot_here, slot_there, step, then
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from std.Bool use ◌&&◌, Bool, cond, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev is_at_gate : Lag → Type 0
+is_at_gate it = elim it [ | at_gate _ ↦ Unit | runs _ ↦ ⊥ ]
+
+abbrev skipped_of : Lag → ℕ
+skipped_of it = elim it [ | at_gate _ ↦ 0 | runs k ↦ k ]
+
+abbrev is_none : Option ℕ → Type 0
+is_none o = elim o [ | none ↦ Unit | some _ ↦ ⊥ ]
+
+some≢none : (g : ℕ) → some g ≡ none → ⊥
+some≢none _ wrong = subst⁻¹ is_none wrong tt
+
+-- Before any turn, no thread has had one and memory is as it was.
+mod _ (the_code : Code) (first : (address : ℕ) → ℕ) where
+  unfolding run begins
+
+  starts_at : (t : ℕ) → (run the_code first []).slot t ≡ 0
+  starts_at _ = refl
+
+  memory_at_first : (a : ℕ) → (run the_code first []).memory a ≡ first a
+  memory_at_first _ = refl
+
+mod _ (the_code : Code) (first : (address : ℕ) → ℕ) (t : ℕ) where
+  unfolding run
+
+  run_more : (turns : List ℕ) → run the_code first (t ∷ turns) ≡ step the_code first t (run the_code first turns)
+  run_more _ = refl
+
+mod _ (the_code : Code) (first : (address : ℕ) → ℕ) (t : ℕ) (state : State) where
+  unfolding giving
+
+  gives : (a : ℕ) → giving the_code first t state a
+      ≡ cond (the_code.reads t (state.slot t) (state.gave t) a) (state.memory a) 0
+  gives _ = refl
+
+mod _ where
+  unfolding behind
+
+  behind_is : (k : ℕ) (h : History) (i a : ℕ) → behind k h i a ≡ h (k + i) a
+  behind_is _ _ _ _ = refl
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (bound : ℕ)
+    (ram : (address : ℕ) → ℕ) where
+  abbrev pub plain : Code
+  plain = code (arm64 word_at) start parts
+
+  abbrev pub gated : Code
+  gated = started word_at start parts bound
+
+  abbrev pub its_gates : (thread : ℕ) → Option ℕ
+  its_gates = gates word_at start parts bound
+
+  abbrev pub its_opens : (thread slot : ℕ) → History → Option ℕ
+  its_opens = opens word_at start parts bound
+
+  -- A call that starts thread `t` has had its turn.
+  abbrev pub IsStarted : (turns : List ℕ) → (t : ℕ) → Type 0
+  IsStarted turns t =
+      (u : ℕ) × (j : ℕ) × (g : ℕ) × (j < (run plain ram turns).slot u)
+      × (its_opens u j ((run plain ram turns).gave u) ≡ some g) × (its_gates t ≡ some g)
+
+  -- Each turn of a thread but the first comes after a turn of a call that started it.
+  pub data Starts : (turns : List ℕ) → Type 0 where
+    nobody : Starts []
+    one_more : {turns : List ℕ} {thread : ℕ} → Starts turns → (thread ≡ 0) ⊎ IsStarted turns thread → Starts (thread ∷ turns)
+
+  -- ### The two codes where a thread is
+
+  mod _ where
+    unfolding opening
+
+    abbrev with_opens : Code
+    with_opens = opening its_opens plain (same_opens word_at start parts bound)
+
+    -- A turn that opens no gate is the plain code's.
+    not_opening : (t j : ℕ) (h : History) → its_opens t j h ≡ none
+        → ((a : ℕ) → with_opens.reads t j h a ≡ plain.reads t j h a)
+          × ((a : ℕ) → with_opens.covers t j h a ≡ plain.covers t j h a)
+          × ((a : ℕ) → with_opens.writes t j h a ≡ plain.writes t j h a)
+          × (with_opens.is_atomic t j h ≡ plain.is_atomic t j h)
+    not_opening t j h is =
+        (λ a. ap (λ o. elim o [ | none ↦ plain.reads t j h a | some _ ↦ false ]) is,
+         λ a. ap (λ o. elim o [ | none ↦ plain.covers t j h a | some g ↦ is_gate g a ]) is,
+         λ a. ap (λ o. elim o [ | none ↦ plain.writes t j h a | some g ↦ cond (is_gate g a) (some 1) none ]) is,
+         ap (λ o. elim o [ | none ↦ plain.is_atomic t j h | some _ ↦ true ]) is)
+
+    is_opening : (t j g : ℕ) (h : History) → its_opens t j h ≡ some g
+        → ((a : ℕ) → with_opens.reads t j h a ≡ false)
+          × ((a : ℕ) → with_opens.covers t j h a ≡ is_gate g a)
+          × ((a : ℕ) → with_opens.writes t j h a ≡ cond (is_gate g a) (some 1) none)
+          × (with_opens.is_atomic t j h ≡ true)
+    is_opening t j g h is =
+        (λ a. ap (λ o. elim o [ | none ↦ plain.reads t j h a | some _ ↦ false ]) is,
+         λ a. ap (λ o. elim o [ | none ↦ plain.covers t j h a | some g ↦ is_gate g a ]) is,
+         λ a. ap (λ o. elim o [ | none ↦ plain.writes t j h a | some g ↦ cond (is_gate g a) (some 1) none ]) is,
+         ap (λ o. elim o [ | none ↦ plain.is_atomic t j h | some _ ↦ true ]) is)
+
+    past_can : (t j : ℕ) (h : History) → with_opens.can t j h ≡ plain.can t j h
+    past_can _ _ _ = refl
+
+  mod _ (t j : ℕ) (h : History) (k : ℕ) (is : lag its_gates t j h ≡ runs k) where
+    unfolding awaiting
+
+    run_reads : (a : ℕ) → gated.reads t j h a ≡ with_opens.reads t (j - k) (behind k h) a
+    run_reads a = ap (λ l. elim l [ | at_gate g ↦ is_gate g a | runs k ↦ with_opens.reads t (j - k) (behind k h) a ]) is
+
+    run_covers : (a : ℕ) → gated.covers t j h a ≡ with_opens.covers t (j - k) (behind k h) a
+    run_covers a = ap (λ l. elim l [ | at_gate g ↦ is_gate g a | runs k ↦ with_opens.covers t (j - k) (behind k h) a ]) is
+
+    run_writes : (a : ℕ) → gated.writes t j h a ≡ with_opens.writes t (j - k) (behind k h) a
+    run_writes a = ap (λ l. elim l [ | at_gate _ ↦ none | runs k ↦ with_opens.writes t (j - k) (behind k h) a ]) is
+
+    run_atomic : gated.is_atomic t j h ≡ with_opens.is_atomic t (j - k) (behind k h)
+    run_atomic = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.is_atomic t (j - k) (behind k h) ]) is
+
+    run_fenced : gated.is_fenced t j h ≡ with_opens.is_fenced t (j - k) (behind k h)
+    run_fenced = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.is_fenced t (j - k) (behind k h) ]) is
+
+    run_can : gated.can t j h ≡ with_opens.can t (j - k) (behind k h)
+    run_can = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.can t (j - k) (behind k h) ]) is
+
+  mod _ (t j : ℕ) (h : History) (g : ℕ) (is : lag its_gates t j h ≡ at_gate g) where
+    unfolding awaiting
+
+    wait_reads : (a : ℕ) → gated.reads t j h a ≡ is_gate g a
+    wait_reads a = ap (λ l. elim l [ | at_gate g ↦ is_gate g a | runs k ↦ with_opens.reads t (j - k) (behind k h) a ]) is
+
+    wait_covers : (a : ℕ) → gated.covers t j h a ≡ is_gate g a
+    wait_covers a = ap (λ l. elim l [ | at_gate g ↦ is_gate g a | runs k ↦ with_opens.covers t (j - k) (behind k h) a ]) is
+
+    wait_writes : (a : ℕ) → gated.writes t j h a ≡ none
+    wait_writes a = ap (λ l. elim l [ | at_gate _ ↦ none | runs k ↦ with_opens.writes t (j - k) (behind k h) a ]) is
+
+    wait_fenced : gated.is_fenced t j h ≡ true
+    wait_fenced = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.is_fenced t (j - k) (behind k h) ]) is
+
+    wait_atomic : gated.is_atomic t j h ≡ true
+    wait_atomic = ap (λ l. elim l [ | at_gate _ ↦ true | runs k ↦ with_opens.is_atomic t (j - k) (behind k h) ]) is
+
+  -- ### What a turn of a call that opens a gate doesn't do
+
+  mod _ where
+    -- It is at a call's word, so the step touches nothing.
+    opening_is_quiet : (t j g : ℕ) (h : History) → its_opens t j h ≡ some g
+        → ((a : ℕ) → plain.reads t j h a ≡ false) × ((a : ℕ) → plain.writes t j h a ≡ none)
+    opening_is_quiet t j g h opens_it =
+        go (eqb j (parts.first t (parts.number t j))) refl
+      where
+        state : Registers
+        state = where_is word_at start parts bound t j h
+
+        go : (b : Bool) → eqb j (parts.first t (parts.number t j)) ≡ b
+            → ((a : ℕ) → plain.reads t j h a ≡ false) × ((a : ℕ) → plain.writes t j h a ≡ none)
+        go false is =
+            let nothing : its_opens t j h ≡ none = ap (λ b. cond b (granting word_at start parts bound state) none) is in
+            absurd (some≢none g (sym opens_it ∙ nothing))
+        go true is = grants (eqb (word_at state.pc) to_create) refl
+          where
+            grants : (b : Bool) → eqb (word_at state.pc) to_create ≡ b
+                → ((a : ℕ) → plain.reads t j h a ≡ false) × ((a : ℕ) → plain.writes t j h a ≡ none)
+            grants false is =
+                let nothing : its_opens t j h ≡ none =
+                  ap (λ b. cond b (granting word_at start parts bound state) none) first
+                  ∙ ap (λ b. cond b (cond (eqb (answer state 0 % 2 ^ 32) 0 && ltb (answer state 71) bound)
+                      (some (gate_of word_at start parts bound (answer state 71))) none) none) is
+                in
+                absurd (some≢none g (sym opens_it ∙ nothing))
+              where
+                first : eqb j (parts.first t (parts.number t j)) ≡ true
+                first = go_first (eqb j (parts.first t (parts.number t j))) refl
+                  where
+                    go_first : (b : Bool) → eqb j (parts.first t (parts.number t j)) ≡ b → eqb j (parts.first t (parts.number t j)) ≡ true
+                    go_first true it = it
+                    go_first false it =
+                        let nothing : its_opens t j h ≡ none = ap (λ b. cond b (granting word_at start parts bound state) none) it in
+                        absurd (some≢none g (sym opens_it ∙ nothing))
+            grants true is =
+                let word : word_at state.pc ≡ to_create = grind only is in
+                let nothing : (arm64 word_at).does state ≡ quiet = ap (λ w. does (op_of w) state) word in
+                (λ a. rw nothing refl, λ a. rw nothing refl)
+
+  -- No access of the plain code's is at a gate.
+  plain_apart : (t g : ℕ) → its_gates t ≡ some g → (u j : ℕ) (h : History)
+      → ((a n : ℕ) → a ≡ g → plain.writes u j h a ≡ some n → ⊥) × ((a : ℕ) → a ≡ g → plain.covers u j h a ≡ true → ⊥)
+  plain_apart t g has u j h =
+      let none_there : plain.covers u j h g ≡ false = apart word_at start parts bound t g has u j h in
+      let no_cover : (a : ℕ) → a ≡ g → plain.covers u j h a ≡ true → ⊥ = λ a at covers.
+            false≢true (sym none_there ∙ subst (λ a. plain.covers u j h a ≡ true) at covers) in
+      (λ a n at writes. no_cover a at (plain.writes_covered u j a n h writes), no_cover)
+
+  low : (u j a : ℕ) (h : History) → plain.covers u j h a ≡ true → a < parts.limit
+  low u j a h it = (laws (arm64 word_at) start parts).covers_low u j a h it
+
+  high : (t g : ℕ) → its_gates t ≡ some g → parts.limit ≤ g
+  high t g has =
+      let is : g ≡ gate_of word_at start parts bound _ = its_gate word_at start parts bound t g has in
+      omega only (is)
+
+  -- A gate that a call opens is past all that the code touches.
+  opened_high : (t j g : ℕ) (h : History) → its_opens t j h ≡ some g → parts.limit ≤ g
+  opened_high t j g h opens_it =
+      let it = opened_gate word_at start parts bound t j g h opens_it in
+      let is : g ≡ gate_of word_at start parts bound it.0 = it.2 in
+      omega only (is)
+
+  -- ### The two runs
+
+  -- Turns that were kept stay, and what a call opened stays opened.
+  stays : (turns : List ℕ) (v t : ℕ) → IsStarted turns t → IsStarted (v ∷ turns) t
+  stays turns v t (u, j, g, done, opens_it, has) =
+      let below : j < (run plain ram (v ∷ turns)).slot u = go (ℕ_discrete u v) in
+      let same : its_opens u j ((run plain ram (v ∷ turns)).gave u) ≡ its_opens u j ((run plain ram turns).gave u) =
+        same_opens word_at start parts bound u j _ _
+          (λ i a under. ap (λ x. x.gave u i a) (run_more plain ram v turns)
+            ∙ gave_below plain ram v (run plain ram turns) u ((run plain ram turns).slot u) omega i a
+              (omega only (under, done))) in
+      (u, j, g, below, same ∙ opens_it, has)
+    where
+      go : Dec (u ≡ v) → j < (run plain ram (v ∷ turns)).slot u
+      go (yes is) =
+          let more : (run plain ram (v ∷ turns)).slot v ≡ suc ((run plain ram turns).slot v) =
+            ap (λ x. x.slot v) (run_more plain ram v turns) ∙ slot_here plain ram v (run plain ram turns) in
+          let was : (run plain ram turns).slot u ≡ (run plain ram turns).slot v = ap (run plain ram turns).slot is in
+          let now : (run plain ram (v ∷ turns)).slot u ≡ (run plain ram (v ∷ turns)).slot v =
+            ap (run plain ram (v ∷ turns)).slot is in
+          omega only (more, was, now, done)
+      go (no differs) =
+          let same : (run plain ram (v ∷ turns)).slot u ≡ (run plain ram turns).slot u =
+            ap (λ x. x.slot u) (run_more plain ram v turns) ∙ slot_there plain ram v (run plain ram turns) u differs in
+          omega only (same, done)
+
+  -- Where the two runs are.
+  pub record Alike (turns kept : List ℕ) : Type 0 where
+    -- A thread past its gate is as many turns further on as it waited, and found the same from there on.
+    pub slots : (t k : ℕ) → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ runs k
+        → (run gated ram turns).slot t ≡ k + (run plain ram kept).slot t
+    pub gave : (t k : ℕ) → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ runs k
+        → (i a : ℕ) → i < (run plain ram kept).slot t
+        → (run plain ram kept).gave t i a ≡ (run gated ram turns).gave t (k + i) a
+    -- One at its gate has had no turn.
+    pub waits : (t g : ℕ) → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ at_gate g
+        → (run plain ram kept).slot t ≡ 0
+    pub bytes : (a : ℕ) → a < parts.limit → (run gated ram turns).memory a ≡ (run plain ram kept).memory a
+    -- A gate that was found open, or that isn't 0, was opened by a call.
+    pub seen : (t g k : ℕ) → its_gates t ≡ some g
+        → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ runs k → IsStarted kept t
+    pub stored : (t g : ℕ) → its_gates t ≡ some g → ¬ ((run gated ram turns).memory g ≡ 0) → IsStarted kept t
+
+  pub record WithoutGates (turns : List ℕ) : Type 0 where
+    pub kept : List ℕ
+    pub may : Allowed plain ram kept
+    pub in_order : Starts kept
+    pub alike : Alike turns kept
+
+  -- A thread without a gate is the first.
+  no_gate_is_first : (t : ℕ) → its_gates t ≡ none → t ≡ 0
+  no_gate_is_first t has = go (eqb t 0) refl
+    where
+      go : (b : Bool) → eqb t 0 ≡ b → t ≡ 0
+      go true is = grind only is
+      go false is =
+          let some_there : its_gates t ≡ some (gate_of word_at start parts bound (capped word_at start parts bound t)) =
+            ap (λ b. cond b none (some (gate_of word_at start parts bound (capped word_at start parts bound t)))) is in
+          absurd (some≢none _ (sym some_there ∙ has))
+
+  -- ### A thread that is past its gate, at its next access
+
+  mod _ (turns kept : List ℕ) (alike : Alike turns kept) (t k : ℕ)
+      (is : lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ runs k) where
+    abbrev mine : State
+    mine = run gated ram turns
+
+    abbrev theirs : State
+    theirs = run plain ram kept
+
+    abbrev j : ℕ
+    j = mine.slot t
+
+    abbrev n : ℕ
+    n = theirs.slot t
+
+    abbrev hist : History
+    hist = behind k (mine.gave t)
+
+    abbrev hist_of : History
+    hist_of = hist
+
+    further : j ≡ k + n
+    further = alike.slots t k is
+
+    here : j - k ≡ n
+    here = omega only (further)
+
+    same_before : SameBelow hist (theirs.gave t) n
+    same_before i a under = behind_is k (mine.gave t) i a ∙ sym (alike.gave t k is i a under)
+
+    opens_same : its_opens t n hist ≡ its_opens t n (theirs.gave t)
+    opens_same = same_opens word_at start parts bound t n _ _ same_before
+
+    reads_now : (a : ℕ) → gated.reads t j (mine.gave t) a ≡ with_opens.reads t n hist a
+    reads_now a = run_reads t j (mine.gave t) k is a ∙ ap (λ m. with_opens.reads t m hist a) here
+
+    covers_now : (a : ℕ) → gated.covers t j (mine.gave t) a ≡ with_opens.covers t n hist a
+    covers_now a = run_covers t j (mine.gave t) k is a ∙ ap (λ m. with_opens.covers t m hist a) here
+
+    atomic_now : gated.is_atomic t j (mine.gave t) ≡ with_opens.is_atomic t n hist
+    atomic_now = run_atomic t j (mine.gave t) k is ∙ ap (λ m. with_opens.is_atomic t m hist) here
+
+    can_now : gated.can t j (mine.gave t) ≡ plain.can t n (theirs.gave t)
+    can_now =
+        run_can t j (mine.gave t) k is ∙ ap (λ m. with_opens.can t m hist) here ∙ past_can t n hist
+        ∙ plain.same_can t n _ _ same_before
+
+    -- It has its barrier where the plain code has it: a turn that opens a gate asks none.
+    fenced_now : plain.is_fenced t n (theirs.gave t) ≡ true → gated.is_fenced t j (mine.gave t) ≡ true
+    unfolding run opening
+    fenced_now fenced = go (its_opens t n hist) refl
+      where
+        now : gated.is_fenced t j (mine.gave t) ≡ with_opens.is_fenced t n hist
+        now = run_fenced t j (mine.gave t) k is ∙ ap (λ m. with_opens.is_fenced t m hist) here
+
+        go : (o : Option ℕ) → its_opens t n hist ≡ o → gated.is_fenced t j (mine.gave t) ≡ true
+        go none shut =
+            now ∙ ap (λ o. elim o [ | none ↦ plain.is_fenced t n hist | some _ ↦ true ]) shut
+            ∙ plain.same_fenced t n _ _ same_before ∙ fenced
+        go (some _) opened = now ∙ ap (λ o. elim o [ | none ↦ plain.is_fenced t n hist | some _ ↦ true ]) opened
+
+    -- A turn of a thread that is past its gate loads what the plain code's turn does.
+    gives_same : (a : ℕ) → giving gated ram t mine a ≡ giving plain ram t theirs a
+    gives_same a = go (its_opens t n (theirs.gave t)) refl
+      where
+        go : (o : Option ℕ) → its_opens t n (theirs.gave t) ≡ o → giving gated ram t mine a ≡ giving plain ram t theirs a
+        go o opens_it = by_opening o (opens_same ∙ opens_it) opens_it
+          where
+            by_opening : (o : Option ℕ) → its_opens t n hist ≡ o → its_opens t n (theirs.gave t) ≡ o
+                → giving gated ram t mine a ≡ giving plain ram t theirs a
+            by_opening none at_hist at_theirs =
+                gives gated ram t mine a ∙ bytes (plain.reads t n (theirs.gave t) a) refl ∙ sym (gives plain ram t theirs a)
+              where
+                read : gated.reads t j (mine.gave t) a ≡ plain.reads t n (theirs.gave t) a
+                read = reads_now a ∙ (not_opening t n hist at_hist).0 a ∙ plain.same_reads t n a _ _ same_before
+
+                bytes : (b : Bool) → plain.reads t n (theirs.gave t) a ≡ b
+                    → cond (gated.reads t j (mine.gave t) a) (mine.memory a) 0
+                      ≡ cond (plain.reads t n (theirs.gave t) a) (theirs.memory a) 0
+                bytes false none_read = rw (read, none_read) refl
+                bytes true it =
+                    let under : a < parts.limit = low t n a (theirs.gave t) (plain.reads_covered t n a _ it) in
+                    rw (read, it, alike.bytes a under) refl
+            by_opening (some g) at_hist at_theirs =
+                let mine_none : gated.reads t j (mine.gave t) a ≡ false = reads_now a ∙ (is_opening t n g hist at_hist).0 a in
+                let theirs_none : plain.reads t n (theirs.gave t) a ≡ false =
+                  (opening_is_quiet t n g (theirs.gave t) at_theirs).0 a in
+                gives gated ram t mine a ∙ ap (λ b. cond b (mine.memory a) 0) mine_none
+                ∙ sym (gives plain ram t theirs a ∙ ap (λ b. cond b (theirs.memory a) 0) theirs_none)
+
+    next_same : SameBelow (behind k (and_next gated ram t mine)) (and_next plain ram t theirs) (suc n)
+    next_same i a under = go (ℕ_discrete i n)
+      where
+        go : Dec (i ≡ n) → behind k (and_next gated ram t mine) i a ≡ and_next plain ram t theirs i a
+        go (yes last) =
+            let place : k + i ≡ j = omega only (further, last) in
+            let one : and_next gated ram t mine (k + i) a ≡ giving gated ram t mine a =
+              ap (λ m. and_next gated ram t mine m a) place
+              ∙ sym (ap (λ h. h j a) (gave_here gated ram t mine)) ∙ gives_here gated ram t mine a in
+            let two : and_next plain ram t theirs i a ≡ giving plain ram t theirs a =
+              ap (λ m. and_next plain ram t theirs m a) last
+              ∙ sym (ap (λ h. h n a) (gave_here plain ram t theirs)) ∙ gives_here plain ram t theirs a in
+            behind_is k (and_next gated ram t mine) i a ∙ one ∙ gives_same a ∙ sym two
+        go (no other) =
+            let below : i < n = omega only (under, other) in
+            let one : and_next gated ram t mine (k + i) a ≡ mine.gave t (k + i) a =
+              sym (ap (λ h. h (k + i) a) (gave_here gated ram t mine))
+              ∙ gave_below gated ram t mine t j omega (k + i) a (omega only (further, below)) in
+            let two : and_next plain ram t theirs i a ≡ theirs.gave t i a =
+              sym (ap (λ h. h i a) (gave_here plain ram t theirs))
+              ∙ gave_below plain ram t theirs t n omega i a below in
+            behind_is k (and_next gated ram t mine) i a ∙ one ∙ sym (alike.gave t k is i a below) ∙ sym two
+
+    -- What the turn writes, where it opens no gate and where it does.
+    writes_plain : (a : ℕ) → its_opens t n (theirs.gave t) ≡ none
+        → gated.writes t j (and_next gated ram t mine) a ≡ plain.writes t n (and_next plain ram t theirs) a
+    writes_plain a opens_it =
+        let new : History = behind k (and_next gated ram t mine) in
+        let still : lag its_gates t j (and_next gated ram t mine) ≡ runs k =
+          lag_same its_gates t j _ _ (λ i b under. sym (ap (λ h. h i b) (gave_here gated ram t mine)) ∙ gave_below gated ram t mine t j omega i b under) ∙ is in
+        let at_new : its_opens t n new ≡ none =
+          same_opens word_at start parts bound t n new (and_next plain ram t theirs) (λ i b under. next_same i b (omega only (under)))
+          ∙ same_opens word_at start parts bound t n (and_next plain ram t theirs) (theirs.gave t)
+              (λ i b under. sym (ap (λ h. h i b) (gave_here plain ram t theirs)) ∙ gave_below plain ram t theirs t n omega i b under)
+          ∙ opens_it in
+        run_writes t j (and_next gated ram t mine) k still a ∙ ap (λ m. with_opens.writes t m new a) here
+        ∙ (not_opening t n new at_new).2 a ∙ plain.same_writes t n a _ _ next_same
+
+    writes_gate : (a g : ℕ) → its_opens t n (theirs.gave t) ≡ some g
+        → gated.writes t j (and_next gated ram t mine) a ≡ cond (is_gate g a) (some 1) none
+    writes_gate a g opens_it =
+        let new : History = behind k (and_next gated ram t mine) in
+        let still : lag its_gates t j (and_next gated ram t mine) ≡ runs k =
+          lag_same its_gates t j _ _ (λ i b under. sym (ap (λ h. h i b) (gave_here gated ram t mine)) ∙ gave_below gated ram t mine t j omega i b under) ∙ is in
+        let at_new : its_opens t n new ≡ some g =
+          same_opens word_at start parts bound t n new (and_next plain ram t theirs) (λ i b under. next_same i b (omega only (under)))
+          ∙ same_opens word_at start parts bound t n (and_next plain ram t theirs) (theirs.gave t)
+              (λ i b under. sym (ap (λ h. h i b) (gave_here plain ram t theirs)) ∙ gave_below plain ram t theirs t n omega i b under)
+          ∙ opens_it in
+        run_writes t j (and_next gated ram t mine) k still a ∙ ap (λ m. with_opens.writes t m new a) here
+        ∙ (is_opening t n g new at_new).2 a
+
+  mod _ (shut : (t g : ℕ) → its_gates t ≡ some g → ram g ≡ 0) where
+    -- Before any turn.
+    nothing_yet : WithoutGates []
+    nothing_yet = record {
+      kept = [];
+      may = at_first;
+      in_order = nobody;
+      alike = record {
+        slots = λ t k is.
+            let zero_slot : (run gated ram []).slot t ≡ 0 = (starts_at gated ram t) in
+            let low : k ≤ (run gated ram []).slot t = lag_low its_gates t _ _ k is in
+            let theirs_zero : (run plain ram []).slot t ≡ 0 = starts_at plain ram t in
+            omega only (zero_slot, low, theirs_zero);
+        gave = λ t k _ i a under.
+            let theirs_zero : (run plain ram []).slot t ≡ 0 = starts_at plain ram t in
+            absurd (omega only (under, theirs_zero));
+        waits = λ t _ _. starts_at plain ram t;
+        bytes = λ a _. memory_at_first gated ram a ∙ sym (memory_at_first plain ram a);
+        seen = λ t g k has is.
+            let zero_slot : (run gated ram []).slot t ≡ 0 = starts_at gated ram t in
+            let at_it : lag its_gates t ((run gated ram []).slot t) ((run gated ram []).gave t) ≡ at_gate g =
+              ap (λ m. lag its_gates t m ((run gated ram []).gave t)) zero_slot ∙ lag_first its_gates t _ g has in
+            absurd (subst is_at_gate (sym at_it ∙ is) tt);
+        stored = λ t g has there. absurd (there (memory_at_first gated ram g ∙ shut t g has));
+      };
+    }
+
+    -- A turn of a thread at its gate: it loads the gate, and no more. Nothing is kept of it.
+    waiting_turn : (turns : List ℕ) → (before : WithoutGates turns) → (t g : ℕ)
+        → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ at_gate g
+        → WithoutGates (t ∷ turns)
+    waiting_turn turns before t g is = record {
+      kept = before.kept;
+      may = before.may;
+      in_order = before.in_order;
+      alike = record {
+        slots = slots;
+        gave = gave;
+        waits = waits;
+        bytes = λ a under. memory_same a ∙ before.alike.bytes a under;
+        seen = seen;
+        stored = λ u h has there. before.alike.stored u h has (λ zero_there. there (memory_same h ∙ zero_there));
+      };
+    }
+      where
+        s : State
+        s = run gated ram turns
+
+        s' : State
+        s' = run gated ram (t ∷ turns)
+
+        j : ℕ
+        j = s.slot t
+
+        new : History
+        new = and_next gated ram t s
+
+        theirs : State
+        theirs = run plain ram before.kept
+
+        has_gate : its_gates t ≡ some g
+        has_gate = lag_waits its_gates t j (s.gave t) g is
+
+        unfold_step : s' ≡ step gated ram t s
+        unfold_step = run_more gated ram t turns
+
+        slot_t : s'.slot t ≡ suc j
+        slot_t = ap (λ x. x.slot t) unfold_step ∙ slot_here gated ram t s
+
+        gave_t : s'.gave t ≡ new
+        gave_t = ap (λ x. x.gave t) unfold_step ∙ gave_here gated ram t s
+
+        slot_u : (u : ℕ) → ¬ (u ≡ t) → s'.slot u ≡ s.slot u
+        slot_u u other = ap (λ x. x.slot u) unfold_step ∙ slot_there gated ram t s u other
+
+        gave_u : (u i a : ℕ) → ¬ (u ≡ t) → s'.gave u i a ≡ s.gave u i a
+        gave_u u i a other =
+            ap (λ x. x.gave u i a) unfold_step ∙ gave_before gated ram t s u i a (λ both. other both.0)
+
+        memory_same : (a : ℕ) → s'.memory a ≡ s.memory a
+        memory_same a =
+            let still : lag its_gates t j new ≡ at_gate g =
+              lag_same its_gates t j _ _ (λ i b under. sym (ap (λ h. h i b) (gave_here gated ram t s))
+                ∙ gave_below gated ram t s t j omega i b under) ∙ is in
+            let none_written : gated.writes t j ((step gated ram t s).gave t) a ≡ none =
+              ap (λ h. gated.writes t j h a) (gave_here gated ram t s) ∙ wait_writes t j new g still a in
+            ap (λ x. x.memory a) unfold_step ∙ memory_after gated ram t s a
+            ∙ ap (λ o. or_else o (s.memory a)) none_written
+
+        lag_u : (u : ℕ) → ¬ (u ≡ t) → lag its_gates u (s'.slot u) (s'.gave u) ≡ lag its_gates u (s.slot u) (s.gave u)
+        lag_u u other =
+            ap (λ m. lag its_gates u m (s'.gave u)) (slot_u u other)
+            ∙ lag_same its_gates u (s.slot u) _ _ (λ i b _. gave_u u i b other)
+
+        -- What the thread at its gate finds there.
+        found : new j g ≡ s.memory g
+        found =
+            let one : new j g ≡ giving gated ram t s g =
+              sym (ap (λ h. h j g) (gave_here gated ram t s)) ∙ gives_here gated ram t s g in
+            let reads_it : gated.reads t j (s.gave t) g ≡ true = wait_reads t j (s.gave t) g is g ∙ is_gate_self g in
+            one ∙ gives_it reads_it
+          where
+            gives_it : gated.reads t j (s.gave t) g ≡ true → giving gated ram t s g ≡ s.memory g
+            gives_it it = gives gated ram t s g ∙ ap (λ b. cond b (s.memory g) 0) it
+
+        lag_t : ((s.memory g ≡ 0) × (lag its_gates t (s'.slot t) (s'.gave t) ≡ at_gate g))
+            ⊎ ((¬ (s.memory g ≡ 0)) × (lag its_gates t (s'.slot t) (s'.gave t) ≡ runs (suc j)))
+        lag_t =
+            let same_new : lag its_gates t j new ≡ at_gate g =
+              lag_same its_gates t j _ _ (λ i b under. sym (ap (λ h. h i b) (gave_here gated ram t s))
+                ∙ gave_below gated ram t s t j omega i b under) ∙ is in
+            let moved : lag its_gates t (s'.slot t) (s'.gave t) ≡ lag its_gates t (suc j) new =
+              ap (λ m. lag its_gates t m (s'.gave t)) slot_t ∙ ap (λ h. lag its_gates t (suc j) h) gave_t in
+            elim (after_wait its_gates t j g new same_new) [
+              | inl it ↦ inl (sym found ∙ it.0, moved ∙ it.1)
+              | inr it ↦ inr ((λ zero_there. it.0 (found ∙ zero_there)), moved ∙ it.1)
+            ]
+
+        theirs_waits : theirs.slot t ≡ 0
+        theirs_waits = before.alike.waits t g is
+
+        -- What the turn showed about thread `t`, if it runs from now.
+        opened_now : (k : ℕ) → lag its_gates t (s'.slot t) (s'.gave t) ≡ runs k → (k ≡ suc j) × (¬ (s.memory g ≡ 0))
+        opened_now k runs_now = elim lag_t [
+          | inl it ↦ absurd (subst is_at_gate (sym it.1 ∙ runs_now) tt)
+          | inr it ↦ (ap skipped_of (sym runs_now ∙ it.1), it.0)
+        ]
+
+        slots : (u k : ℕ) → lag its_gates u (s'.slot u) (s'.gave u) ≡ runs k → s'.slot u ≡ k + theirs.slot u
+        slots u k runs_now = go (ℕ_discrete u t)
+          where
+            go : Dec (u ≡ t) → s'.slot u ≡ k + theirs.slot u
+            go (yes same) =
+                let at_t : lag its_gates t (s'.slot t) (s'.gave t) ≡ runs k =
+                  subst (λ v. lag its_gates v (s'.slot v) (s'.gave v) ≡ runs k) same runs_now in
+                let k_is : k ≡ suc j = (opened_now k at_t).0 in
+                let mine : s'.slot u ≡ suc j = ap s'.slot same ∙ slot_t in
+                let none_theirs : theirs.slot u ≡ 0 = ap theirs.slot same ∙ theirs_waits in
+                omega only (k_is, mine, none_theirs)
+            go (no other) =
+                let was : s.slot u ≡ k + theirs.slot u = before.alike.slots u k (sym (lag_u u other) ∙ runs_now) in
+                slot_u u other ∙ was
+
+        gave : (u k : ℕ) → lag its_gates u (s'.slot u) (s'.gave u) ≡ runs k → (i a : ℕ) → i < theirs.slot u
+            → theirs.gave u i a ≡ s'.gave u (k + i) a
+        gave u k runs_now i a under = go (ℕ_discrete u t)
+          where
+            go : Dec (u ≡ t) → theirs.gave u i a ≡ s'.gave u (k + i) a
+            go (yes same) =
+                let none_theirs : theirs.slot u ≡ 0 = ap theirs.slot same ∙ theirs_waits in
+                absurd (omega only (under, none_theirs))
+            go (no other) =
+                before.alike.gave u k (sym (lag_u u other) ∙ runs_now) i a under ∙ sym (gave_u u (k + i) a other)
+
+        waits : (u h : ℕ) → lag its_gates u (s'.slot u) (s'.gave u) ≡ at_gate h → theirs.slot u ≡ 0
+        waits u h waiting = go (ℕ_discrete u t)
+          where
+            go : Dec (u ≡ t) → theirs.slot u ≡ 0
+            go (yes same) = ap theirs.slot same ∙ theirs_waits
+            go (no other) = before.alike.waits u h (sym (lag_u u other) ∙ waiting)
+
+        seen : (u h k : ℕ) → its_gates u ≡ some h → lag its_gates u (s'.slot u) (s'.gave u) ≡ runs k → IsStarted before.kept u
+        seen u h k has runs_now = go (ℕ_discrete u t)
+          where
+            go : Dec (u ≡ t) → IsStarted before.kept u
+            go (yes same) =
+                let at_t : lag its_gates t (s'.slot t) (s'.gave t) ≡ runs k =
+                  subst (λ v. lag its_gates v (s'.slot v) (s'.gave v) ≡ runs k) same runs_now in
+                let opened_it : ¬ (s.memory g ≡ 0) = (opened_now k at_t).1 in
+                let started_it : IsStarted before.kept t = before.alike.stored t g has_gate opened_it in
+                subst⁻¹ (IsStarted before.kept) same started_it
+            go (no other) = before.alike.seen u h k has (sym (lag_u u other) ∙ runs_now)
+
+    -- A turn of a thread that runs: the plain code has the same turn.
+    running_turn : (turns : List ℕ) → (before : WithoutGates turns) → (t k : ℕ)
+        → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ runs k
+        → gated.can t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ true
+        → WithoutGates (t ∷ turns)
+    running_turn turns before t k is can = record {
+      kept = t ∷ before.kept;
+      may = then before.may (sym (can_now turns before.kept before.alike t k is) ∙ can);
+      in_order = one_more before.in_order started_t;
+      alike = record {
+        slots = slots;
+        gave = gave;
+        waits = waits;
+        bytes = bytes;
+        seen = seen;
+        stored = stored;
+      };
+    }
+      where
+        s : State
+        s = run gated ram turns
+
+        s' : State
+        s' = run gated ram (t ∷ turns)
+
+        j : ℕ
+        j = s.slot t
+
+        new : History
+        new = and_next gated ram t s
+
+        p : State
+        p = run plain ram before.kept
+
+        p' : State
+        p' = run plain ram (t ∷ before.kept)
+
+        n : ℕ
+        n = p.slot t
+
+        plain_new : History
+        plain_new = and_next plain ram t p
+
+        unfold_step : s' ≡ step gated ram t s
+        unfold_step = run_more gated ram t turns
+
+        unfold_plain : p' ≡ step plain ram t p
+        unfold_plain = run_more plain ram t before.kept
+
+        slot_t : s'.slot t ≡ suc j
+        slot_t = ap (λ x. x.slot t) unfold_step ∙ slot_here gated ram t s
+
+        gave_t : s'.gave t ≡ new
+        gave_t = ap (λ x. x.gave t) unfold_step ∙ gave_here gated ram t s
+
+        plain_slot_t : p'.slot t ≡ suc n
+        plain_slot_t = ap (λ x. x.slot t) unfold_plain ∙ slot_here plain ram t p
+
+        plain_gave_t : p'.gave t ≡ plain_new
+        plain_gave_t = ap (λ x. x.gave t) unfold_plain ∙ gave_here plain ram t p
+
+        slot_u : (u : ℕ) → ¬ (u ≡ t) → s'.slot u ≡ s.slot u
+        slot_u u other = ap (λ x. x.slot u) unfold_step ∙ slot_there gated ram t s u other
+
+        plain_slot_u : (u : ℕ) → ¬ (u ≡ t) → p'.slot u ≡ p.slot u
+        plain_slot_u u other = ap (λ x. x.slot u) unfold_plain ∙ slot_there plain ram t p u other
+
+        gave_u : (u i a : ℕ) → ¬ (u ≡ t) → s'.gave u i a ≡ s.gave u i a
+        gave_u u i a other =
+            ap (λ x. x.gave u i a) unfold_step ∙ gave_before gated ram t s u i a (λ both. other both.0)
+
+        plain_gave_u : (u i a : ℕ) → ¬ (u ≡ t) → p'.gave u i a ≡ p.gave u i a
+        plain_gave_u u i a other =
+            ap (λ x. x.gave u i a) unfold_plain ∙ gave_before plain ram t p u i a (λ both. other both.0)
+
+        lag_t : lag its_gates t (s'.slot t) (s'.gave t) ≡ runs k
+        lag_t =
+            let same_new : lag its_gates t j new ≡ runs k =
+              lag_same its_gates t j _ _ (λ i b under. sym (ap (λ h. h i b) (gave_here gated ram t s))
+                ∙ gave_below gated ram t s t j omega i b under) ∙ is in
+            ap (λ m. lag its_gates t m (s'.gave t)) slot_t ∙ ap (λ h. lag its_gates t (suc j) h) gave_t
+            ∙ still_runs its_gates t j k new same_new
+
+        lag_u : (u : ℕ) → ¬ (u ≡ t) → lag its_gates u (s'.slot u) (s'.gave u) ≡ lag its_gates u (s.slot u) (s.gave u)
+        lag_u u other =
+            ap (λ m. lag its_gates u m (s'.gave u)) (slot_u u other)
+            ∙ lag_same its_gates u (s.slot u) _ _ (λ i b _. gave_u u i b other)
+
+        started_t : (t ≡ 0) ⊎ IsStarted before.kept t
+        started_t = go (its_gates t) refl
+          where
+            go : (it : Option ℕ) → its_gates t ≡ it → (t ≡ 0) ⊎ IsStarted before.kept t
+            go none has = inl (no_gate_is_first t has)
+            go (some g) has = inr (before.alike.seen t g k has is)
+
+        k_of : (u k' : ℕ) → (u ≡ t) → lag its_gates u (s'.slot u) (s'.gave u) ≡ runs k' → k' ≡ k
+        k_of u k' same runs_now =
+            let at_t : lag its_gates t (s'.slot t) (s'.gave t) ≡ runs k' =
+              subst (λ v. lag its_gates v (s'.slot v) (s'.gave v) ≡ runs k') same runs_now in
+            ap skipped_of (sym at_t ∙ lag_t)
+
+        slots : (u k' : ℕ) → lag its_gates u (s'.slot u) (s'.gave u) ≡ runs k' → s'.slot u ≡ k' + p'.slot u
+        slots u k' runs_now = go (ℕ_discrete u t)
+          where
+            go : Dec (u ≡ t) → s'.slot u ≡ k' + p'.slot u
+            go (yes same) =
+                let k_is : k' ≡ k = k_of u k' same runs_now in
+                let mine : s'.slot u ≡ suc j = ap s'.slot same ∙ slot_t in
+                let theirs : p'.slot u ≡ suc n = ap p'.slot same ∙ plain_slot_t in
+                let was : j ≡ k + n = before.alike.slots t k is in
+                omega only (k_is, mine, theirs, was)
+            go (no other) =
+                let was : s.slot u ≡ k' + p.slot u = before.alike.slots u k' (sym (lag_u u other) ∙ runs_now) in
+                slot_u u other ∙ was ∙ ap (λ m. k' + m) (sym (plain_slot_u u other))
+
+        gave : (u k' : ℕ) → lag its_gates u (s'.slot u) (s'.gave u) ≡ runs k' → (i a : ℕ) → i < p'.slot u
+            → p'.gave u i a ≡ s'.gave u (k' + i) a
+        gave u k' runs_now i a under = go (ℕ_discrete u t)
+          where
+            go : Dec (u ≡ t) → p'.gave u i a ≡ s'.gave u (k' + i) a
+            go (yes same) =
+                let k_is : k' ≡ k = k_of u k' same runs_now in
+                let below : i < suc n = omega only (under, ap p'.slot same, plain_slot_t) in
+                let one : behind k new i a ≡ plain_new i a =
+                  next_same turns before.kept before.alike t k is i a below in
+                let two : behind k new i a ≡ new (k + i) a = behind_is k new i a in
+                let three : s'.gave u (k' + i) a ≡ new (k + i) a =
+                  ap (λ v. s'.gave v (k' + i) a) same ∙ ap (λ h. h (k' + i) a) gave_t ∙ ap (λ m. new (m + i) a) k_is in
+                ap (λ v. p'.gave v i a) same ∙ ap (λ h. h i a) plain_gave_t ∙ sym one ∙ two ∙ sym three
+            go (no other) =
+                let below : i < p.slot u = omega only (under, plain_slot_u u other) in
+                plain_gave_u u i a other ∙ before.alike.gave u k' (sym (lag_u u other) ∙ runs_now) i a below
+                ∙ sym (gave_u u (k' + i) a other)
+
+        waits : (u h : ℕ) → lag its_gates u (s'.slot u) (s'.gave u) ≡ at_gate h → p'.slot u ≡ 0
+        waits u h waiting = go (ℕ_discrete u t)
+          where
+            go : Dec (u ≡ t) → p'.slot u ≡ 0
+            go (yes same) =
+                let at_t : lag its_gates t (s'.slot t) (s'.gave t) ≡ at_gate h =
+                  subst (λ v. lag its_gates v (s'.slot v) (s'.gave v) ≡ at_gate h) same waiting in
+                absurd (subst is_at_gate (sym at_t ∙ lag_t) tt)
+            go (no other) = plain_slot_u u other ∙ before.alike.waits u h (sym (lag_u u other) ∙ waiting)
+
+        seen : (u h k' : ℕ) → its_gates u ≡ some h → lag its_gates u (s'.slot u) (s'.gave u) ≡ runs k'
+            → IsStarted (t ∷ before.kept) u
+        seen u h k' has runs_now = stays before.kept t u (go (ℕ_discrete u t))
+          where
+            go : Dec (u ≡ t) → IsStarted before.kept u
+            go (yes same) =
+                let has_t : its_gates t ≡ some h = subst (λ v. its_gates v ≡ some h) same has in
+                subst⁻¹ (IsStarted before.kept) same (before.alike.seen t h k has_t is)
+            go (no other) = before.alike.seen u h k' has (sym (lag_u u other) ∙ runs_now)
+
+        -- What the step writes, where it opens a gate and where it doesn't.
+        written : (a : ℕ) → s'.memory a ≡ or_else (gated.writes t j new a) (s.memory a)
+        written a =
+            ap (λ x. x.memory a) unfold_step ∙ memory_after gated ram t s a
+            ∙ ap (λ h. or_else (gated.writes t j h a) (s.memory a)) (gave_here gated ram t s)
+
+        plain_written : (a : ℕ) → p'.memory a ≡ or_else (plain.writes t n plain_new a) (p.memory a)
+        plain_written a =
+            ap (λ x. x.memory a) unfold_plain ∙ memory_after plain ram t p a
+            ∙ ap (λ h. or_else (plain.writes t n h a) (p.memory a)) (gave_here plain ram t p)
+
+        bytes : (a : ℕ) → a < parts.limit → s'.memory a ≡ p'.memory a
+        bytes a under = go (its_opens t n (p.gave t)) refl
+          where
+            go : (o : Option ℕ) → its_opens t n (p.gave t) ≡ o → s'.memory a ≡ p'.memory a
+            go none opens_it =
+                let same : gated.writes t j new a ≡ plain.writes t n plain_new a =
+                  writes_plain turns before.kept before.alike t k is a opens_it in
+                written a ∙ ap (λ o. or_else o (s.memory a)) same
+                ∙ ap (λ m. or_else (plain.writes t n plain_new a) m) (before.alike.bytes a under)
+                ∙ sym (plain_written a)
+            go (some g) opens_it =
+                let at_new : its_opens t n plain_new ≡ some g =
+                  same_opens word_at start parts bound t n plain_new (p.gave t)
+                    (λ i b low. sym (ap (λ h. h i b) (gave_here plain ram t p)) ∙ gave_below plain ram t p t n omega i b low)
+                  ∙ opens_it in
+                let none_gate : is_gate g a ≡ false = not_gate g (opened_high t n g (p.gave t) opens_it) in
+                let mine_none : gated.writes t j new a ≡ none =
+                  writes_gate turns before.kept before.alike t k is a g opens_it
+                  ∙ ap (λ b. cond b (some 1) none) none_gate in
+                let theirs_none : plain.writes t n plain_new a ≡ none =
+                  (opening_is_quiet t n g plain_new at_new).1 a in
+                written a ∙ ap (λ o. or_else o (s.memory a)) mine_none ∙ before.alike.bytes a under
+                ∙ sym (plain_written a ∙ ap (λ o. or_else o (p.memory a)) theirs_none)
+              where
+                not_gate : (g : ℕ) → parts.limit ≤ g → is_gate g a ≡ false
+                not_gate g over = by (is_gate g a) refl
+                  where
+                    by : (b : Bool) → is_gate g a ≡ b → is_gate g a ≡ false
+                    by false it = it
+                    by true it = absurd (omega only (is_gate_means g a it, over, under))
+
+        stored : (u h : ℕ) → its_gates u ≡ some h → ¬ (s'.memory h ≡ 0) → IsStarted (t ∷ before.kept) u
+        stored u h has there = go (its_opens t n (p.gave t)) refl
+          where
+            go : (o : Option ℕ) → its_opens t n (p.gave t) ≡ o → IsStarted (t ∷ before.kept) u
+            go none opens_it =
+                let same : gated.writes t j new h ≡ plain.writes t n plain_new h =
+                  writes_plain turns before.kept before.alike t k is h opens_it in
+                let none_there : plain.writes t n plain_new h ≡ none = not_there (plain.writes t n plain_new h) refl in
+                let kept_byte : s'.memory h ≡ s.memory h =
+                  written h ∙ ap (λ o. or_else o (s.memory h)) (same ∙ none_there) in
+                stays before.kept t u (before.alike.stored u h has (λ zero_there. there (kept_byte ∙ zero_there)))
+              where
+                not_there : (o : Option ℕ) → plain.writes t n plain_new h ≡ o → plain.writes t n plain_new h ≡ none
+                not_there none it = it
+                not_there (some v) it = absurd ((plain_apart u h has t n plain_new).0 h v refl it)
+            go (some g) opens_it = by (is_gate g h) refl
+              where
+                mine_writes : gated.writes t j new h ≡ cond (is_gate g h) (some 1) none
+                mine_writes = writes_gate turns before.kept before.alike t k is h g opens_it
+
+                by : (b : Bool) → is_gate g h ≡ b → IsStarted (t ∷ before.kept) u
+                by false it =
+                    let kept_byte : s'.memory h ≡ s.memory h =
+                      written h ∙ ap (λ o. or_else o (s.memory h)) (mine_writes ∙ ap (λ b. cond b (some 1) none) it) in
+                    stays before.kept t u (before.alike.stored u h has (λ zero_there. there (kept_byte ∙ zero_there)))
+                by true it =
+                    let gate_is : g ≡ h = is_gate_means g h it in
+                    let done : n < p'.slot t = omega only (plain_slot_t) in
+                    let still : its_opens t n (p'.gave t) ≡ some g =
+                      same_opens word_at start parts bound t n (p'.gave t) (p.gave t)
+                        (λ i b low. ap (λ h. h i b) plain_gave_t ∙ sym (ap (λ h. h i b) (gave_here plain ram t p))
+                          ∙ gave_below plain ram t p t n omega i b low)
+                      ∙ opens_it in
+                    (t, n, g, done, still, has ∙ ap some (sym gate_is))
+
+    pub without_gates : (turns : List ℕ) → Allowed gated ram turns → WithoutGates turns
+    without_gates _ at_first = nothing_yet
+    without_gates _ (then {turns = turns} {thread = t} allowed can) =
+        let before : WithoutGates turns = without_gates turns allowed in
+        go before (lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t)) refl
+      where
+        go : WithoutGates turns → (it : Lag)
+            → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ it → WithoutGates (t ∷ turns)
+        go before (at_gate g) is = waiting_turn turns before t g is
+        go before (runs k) is = running_turn turns before t k is can
+
+    -- **The barriers without the gates, in threads that are started, are the barriers with them.**
+    pub keeps_barriers_gated : ((turns : List ℕ) → Allowed plain ram turns → Starts turns → (t : ℕ) → (t ≡ 0) ⊎ IsStarted turns t
+          → plain.can t ((run plain ram turns).slot t) ((run plain ram turns).gave t) ≡ true
+          → plain.is_fenced t ((run plain ram turns).slot t) ((run plain ram turns).gave t) ≡ true)
+        → KeepsBarriers gated ram
+    keeps_barriers_gated plain_fenced turns allowed t can =
+        go (lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t)) refl
+      where
+        w : WithoutGates turns
+        w = without_gates turns allowed
+
+        go : (it : Lag) → lag its_gates t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ it
+            → gated.is_fenced t ((run gated ram turns).slot t) ((run gated ram turns).gave t) ≡ true
+        go (at_gate g) is = wait_fenced t ((run gated ram turns).slot t) ((run gated ram turns).gave t) g is
+        go (runs k) is = fenced_now turns w.kept w.alike t k is (plain_fenced w.kept w.may w.in_order t started plain_can)
+          where
+            plain_can : plain.can t ((run plain ram w.kept).slot t) ((run plain ram w.kept).gave t) ≡ true
+            plain_can = sym (can_now turns w.kept w.alike t k is) ∙ can
+
+            started : (t ≡ 0) ⊎ IsStarted w.kept t
+            started = by (its_gates t) refl
+              where
+                by : (it : Option ℕ) → its_gates t ≡ it → (t ≡ 0) ⊎ IsStarted w.kept t
+                by none has = inl (no_gate_is_first t has)
+                by (some g) has = inr (w.alike.seen t g k has is)
+
+    -- **No race without the gates, between threads that are started, is none with them.**
+    pub no_races_gated : ((turns : List ℕ) → Allowed plain ram turns → Starts turns → (race : Races plain ram (run plain ram turns))
+          → (race.one ≡ 0) ⊎ IsStarted turns race.one → (race.other ≡ 0) ⊎ IsStarted turns race.other → ⊥)
+        → NoRaces gated ram
+    no_races_gated none_between turns allowed race =
+        let w : WithoutGates turns = without_gates turns allowed in
+        go w (lag its_gates race.one (s.slot race.one) (s.gave race.one)) refl
+           (lag its_gates race.other (s.slot race.other) (s.gave race.other)) refl
+      where
+        s : State
+        s = run gated ram turns
+
+        u : ℕ
+        u = race.one
+
+        v : ℕ
+        v = race.other
+
+        a : ℕ
+        a = race.address
+
+        writes_one : gated.writes u (s.slot u) (and_next gated ram u s) a ≡ some race.value
+        writes_one = race.writes
+
+        -- Both atomic on the same bytes is no race.
+        together : gated.is_atomic u (s.slot u) (s.gave u) ≡ true → gated.is_atomic v (s.slot v) (s.gave v) ≡ true
+            → ((b : ℕ) → gated.covers u (s.slot u) (s.gave u) b ≡ gated.covers v (s.slot v) (s.gave v) b) → ⊥
+        together one two same = elim race.loose [
+          | inl it ↦ false≢true (sym it ∙ one)
+          | inr rest ↦ elim rest [
+            | inl it ↦ false≢true (sym it ∙ two)
+            | inr it ↦ it.1 (same it.0)
+          ]
+        ]
+
+        go : WithoutGates turns
+            → (mine : Lag) → lag its_gates u (s.slot u) (s.gave u) ≡ mine
+            → (other : Lag) → lag its_gates v (s.slot v) (s.gave v) ≡ other → ⊥
+        go w (at_gate g) is _ _ =
+            let still : lag its_gates u (s.slot u) (and_next gated ram u s) ≡ at_gate g =
+              lag_same its_gates u (s.slot u) _ _ (λ i b under. sym (ap (λ h. h i b) (gave_here gated ram u s))
+                ∙ gave_below gated ram u s u (s.slot u) omega i b under) ∙ is in
+            let nothing : gated.writes u (s.slot u) (and_next gated ram u s) a ≡ none =
+              wait_writes u (s.slot u) (and_next gated ram u s) g still a in
+            some≢none race.value (sym writes_one ∙ nothing)
+        go w (runs k) is (at_gate g) waiting =
+            running_and_waiting (its_opens u (n) (p.gave u)) refl
+          where
+            p : State
+            p = run plain ram w.kept
+
+            n : ℕ
+            n = p.slot u
+
+            has_gate : its_gates v ≡ some g
+            has_gate = lag_waits its_gates v (s.slot v) (s.gave v) g waiting
+
+            -- The thread at its gate only loads it.
+            touched : a ≡ g
+            touched = elim race.touches [
+              | inl it ↦
+                  let read : is_gate g a ≡ true = sym (wait_reads v (s.slot v) (s.gave v) g waiting a) ∙ it in
+                  sym (is_gate_means g a read)
+              | inr it ↦
+                  let still : lag its_gates v (s.slot v) (and_next gated ram v s) ≡ at_gate g =
+                    lag_same its_gates v (s.slot v) _ _ (λ i b under. sym (ap (λ h. h i b) (gave_here gated ram v s))
+                      ∙ gave_below gated ram v s v (s.slot v) omega i b under) ∙ waiting in
+                  absurd (some≢none it.0 (sym it.1 ∙ wait_writes v (s.slot v) (and_next gated ram v s) g still a))
+            ]
+
+            running_and_waiting : (o : Option ℕ) → its_opens u n (p.gave u) ≡ o → ⊥
+            running_and_waiting none opens_it =
+                let same : gated.writes u (s.slot u) (and_next gated ram u s) a ≡ plain.writes u n (and_next plain ram u p) a =
+                  writes_plain turns w.kept w.alike u k is a opens_it in
+                (plain_apart v g has_gate u n (and_next plain ram u p)).0 a race.value touched (sym same ∙ writes_one)
+            running_and_waiting (some h) opens_it =
+                let gate_write : gated.writes u (s.slot u) (and_next gated ram u s) a ≡ cond (is_gate h a) (some 1) none =
+                  writes_gate turns w.kept w.alike u k is a h opens_it in
+                by (is_gate h a) refl gate_write
+              where
+                by : (b : Bool) → is_gate h a ≡ b
+                    → gated.writes u (s.slot u) (and_next gated ram u s) a ≡ cond (is_gate h a) (some 1) none → ⊥
+                by false it says =
+                    some≢none race.value (sym writes_one ∙ says ∙ ap (λ b. cond b (some 1) none) it)
+                by true it _ =
+                    let same_gate : h ≡ g = is_gate_means h a it ∙ touched in
+                    let hist : History = behind k (s.gave u) in
+                    let at_hist : its_opens u n hist ≡ some h =
+                      opens_same turns w.kept w.alike u k is ∙ opens_it in
+                    let mine_atomic : gated.is_atomic u (s.slot u) (s.gave u) ≡ true =
+                      atomic_now turns w.kept w.alike u k is ∙ (is_opening u n h hist at_hist).3 in
+                    let mine_covers : (b : ℕ) → gated.covers u (s.slot u) (s.gave u) b ≡ is_gate h b =
+                      λ b. covers_now turns w.kept w.alike u k is b ∙ (is_opening u n h hist at_hist).1 b in
+                    together mine_atomic (wait_atomic v (s.slot v) (s.gave v) g waiting)
+                      (λ b. mine_covers b ∙ ap (λ x. is_gate x b) same_gate ∙ sym (wait_covers v (s.slot v) (s.gave v) g waiting b))
+        go w (runs k) is (runs m) theirs =
+            both (its_opens u n (p.gave u)) refl (its_opens v n' (p.gave v)) refl
+          where
+            p : State
+            p = run plain ram w.kept
+
+            n : ℕ
+            n = p.slot u
+
+            n' : ℕ
+            n' = p.slot v
+
+            is_started : (x y : ℕ) → lag its_gates x (s.slot x) (s.gave x) ≡ runs y → (x ≡ 0) ⊎ IsStarted w.kept x
+            is_started x y running = by (its_gates x) refl
+              where
+                by : (it : Option ℕ) → its_gates x ≡ it → (x ≡ 0) ⊎ IsStarted w.kept x
+                by none has = inl (no_gate_is_first x has)
+                by (some g) has = inr (w.alike.seen x g y has running)
+
+            both : (o : Option ℕ) → its_opens u n (p.gave u) ≡ o → (o' : Option ℕ) → its_opens v n' (p.gave v) ≡ o' → ⊥
+            both (some h) one_opens o' two_opens =
+                let gate_write : gated.writes u (s.slot u) (and_next gated ram u s) a ≡ cond (is_gate h a) (some 1) none =
+                  writes_gate turns w.kept w.alike u k is a h one_opens in
+                by (is_gate h a) refl gate_write o' two_opens
+              where
+                by : (b : Bool) → is_gate h a ≡ b
+                    → gated.writes u (s.slot u) (and_next gated ram u s) a ≡ cond (is_gate h a) (some 1) none
+                    → (o' : Option ℕ) → its_opens v n' (p.gave v) ≡ o' → ⊥
+                by false it says _ _ =
+                    some≢none race.value (sym writes_one ∙ says ∙ ap (λ b. cond b (some 1) none) it)
+                by true it _ none two =
+                    let at_gate_h : h ≡ a = is_gate_means h a it in
+                    let over : parts.limit ≤ h = opened_high u n h (p.gave u) one_opens in
+                    elim race.touches [
+                      | inl read ↦
+                          let same : gated.reads v (s.slot v) (s.gave v) a ≡ plain.reads v n' (p.gave v) a =
+                            reads_now turns w.kept w.alike v m theirs a
+                            ∙ (not_opening v n' (hist_of turns w.kept w.alike v m theirs)
+                                 (opens_same turns w.kept w.alike v m theirs ∙ two)).0 a
+                            ∙ plain.same_reads v n' a _ _ (same_before turns w.kept w.alike v m theirs) in
+                          let under : a < parts.limit =
+                            low v n' a (p.gave v) (plain.reads_covered v n' a _ (sym same ∙ read)) in
+                          omega only (under, over, at_gate_h)
+                      | inr written ↦
+                          let same : gated.writes v (s.slot v) (and_next gated ram v s) a
+                              ≡ plain.writes v n' (and_next plain ram v p) a =
+                            writes_plain turns w.kept w.alike v m theirs a two in
+                          let under : a < parts.limit =
+                            low v n' a (and_next plain ram v p)
+                              (plain.writes_covered v n' a written.0 _ (sym same ∙ written.1)) in
+                          omega only (under, over, at_gate_h)
+                    ]
+                by true it _ (some h') two =
+                    let at_one : its_opens u n (hist_of turns w.kept w.alike u k is) ≡ some h =
+                      opens_same turns w.kept w.alike u k is ∙ one_opens in
+                    let at_two : its_opens v n' (hist_of turns w.kept w.alike v m theirs) ≡ some h' =
+                      opens_same turns w.kept w.alike v m theirs ∙ two in
+                    let one_opening = is_opening u n h (hist_of turns w.kept w.alike u k is) at_one in
+                    let two_opening = is_opening v n' h' (hist_of turns w.kept w.alike v m theirs) at_two in
+                    let same_gate : h' ≡ h = elim race.touches [
+                      | inl read ↦
+                          absurd (false≢true (sym (reads_now turns w.kept w.alike v m theirs a ∙ two_opening.0 a) ∙ read))
+                      | inr written ↦
+                          let says : gated.writes v (s.slot v) (and_next gated ram v s) a ≡ cond (is_gate h' a) (some 1) none =
+                            writes_gate turns w.kept w.alike v m theirs a h' two in
+                          gate_at (is_gate h' a) refl says written.0 written.1
+                    ] in
+                    together
+                      (atomic_now turns w.kept w.alike u k is ∙ one_opening.3)
+                      (atomic_now turns w.kept w.alike v m theirs ∙ two_opening.3)
+                      (λ b. covers_now turns w.kept w.alike u k is b ∙ one_opening.1 b
+                        ∙ ap (λ x. is_gate x b) (sym same_gate)
+                        ∙ sym (covers_now turns w.kept w.alike v m theirs b ∙ two_opening.1 b))
+                  where
+                    gate_at : (b : Bool) → is_gate h' a ≡ b
+                        → gated.writes v (s.slot v) (and_next gated ram v s) a ≡ cond (is_gate h' a) (some 1) none
+                        → (value : ℕ) → gated.writes v (s.slot v) (and_next gated ram v s) a ≡ some value → h' ≡ h
+                    gate_at false not says value written =
+                        absurd (some≢none value (sym written ∙ says ∙ ap (λ b. cond b (some 1) none) not))
+                    gate_at true yes_it _ _ _ = is_gate_means h' a yes_it ∙ sym (is_gate_means h a it)
+            both none one_opens (some h') two_opens =
+                let same : gated.writes u (s.slot u) (and_next gated ram u s) a
+                    ≡ plain.writes u n (and_next plain ram u p) a =
+                  writes_plain turns w.kept w.alike u k is a one_opens in
+                let under : a < parts.limit =
+                  low u n a (and_next plain ram u p)
+                    (plain.writes_covered u n a race.value _ (sym same ∙ writes_one)) in
+                let over : parts.limit ≤ h' = opened_high v n' h' (p.gave v) two_opens in
+                let at_two : its_opens v n' (hist_of turns w.kept w.alike v m theirs) ≡ some h' =
+                  opens_same turns w.kept w.alike v m theirs ∙ two_opens in
+                elim race.touches [
+                  | inl read ↦
+                      false≢true (sym (reads_now turns w.kept w.alike v m theirs a
+                        ∙ (is_opening v n' h' (hist_of turns w.kept w.alike v m theirs) at_two).0 a) ∙ read)
+                  | inr written ↦
+                      let says : gated.writes v (s.slot v) (and_next gated ram v s) a ≡ cond (is_gate h' a) (some 1) none =
+                        writes_gate turns w.kept w.alike v m theirs a h' two_opens in
+                      gate_at (is_gate h' a) refl says written.0 written.1
+                ]
+              where
+                gate_at : (b : Bool) → is_gate h' a ≡ b
+                    → gated.writes v (s.slot v) (and_next gated ram v s) a ≡ cond (is_gate h' a) (some 1) none
+                    → (value : ℕ) → gated.writes v (s.slot v) (and_next gated ram v s) a ≡ some value → ⊥
+                gate_at false not says value written =
+                    some≢none value (sym written ∙ says ∙ ap (λ b. cond b (some 1) none) not)
+                gate_at true yes_it _ _ _ =
+                    let under : a < parts.limit =
+                      low u n a (and_next plain ram u p) (plain.writes_covered u n a race.value _
+                        (sym (writes_plain turns w.kept w.alike u k is a one_opens) ∙ writes_one)) in
+                    omega only (under, opened_high v n' h' (p.gave v) two_opens, is_gate_means h' a yes_it)
+            both none one_opens none two_opens =
+                none_between w.kept w.may w.in_order plain_race
+                  (is_started u k is) (is_started v m theirs)
+              where
+                writes_same : gated.writes u (s.slot u) (and_next gated ram u s) a
+                    ≡ plain.writes u n (and_next plain ram u p) a
+                writes_same = writes_plain turns w.kept w.alike u k is a one_opens
+
+                one_hist : History
+                one_hist = hist_of turns w.kept w.alike u k is
+
+                two_hist : History
+                two_hist = hist_of turns w.kept w.alike v m theirs
+
+                one_plain : its_opens u n one_hist ≡ none
+                one_plain = opens_same turns w.kept w.alike u k is ∙ one_opens
+
+                two_plain : its_opens v n' two_hist ≡ none
+                two_plain = opens_same turns w.kept w.alike v m theirs ∙ two_opens
+
+                one_atomic : gated.is_atomic u (s.slot u) (s.gave u) ≡ plain.is_atomic u n (p.gave u)
+                one_atomic =
+                    atomic_now turns w.kept w.alike u k is ∙ (not_opening u n one_hist one_plain).3
+                    ∙ plain.same_kind u n _ _ (same_before turns w.kept w.alike u k is)
+
+                two_atomic : gated.is_atomic v (s.slot v) (s.gave v) ≡ plain.is_atomic v n' (p.gave v)
+                two_atomic =
+                    atomic_now turns w.kept w.alike v m theirs ∙ (not_opening v n' two_hist two_plain).3
+                    ∙ plain.same_kind v n' _ _ (same_before turns w.kept w.alike v m theirs)
+
+                one_covers : (b : ℕ) → gated.covers u (s.slot u) (s.gave u) b ≡ plain.covers u n (p.gave u) b
+                one_covers b =
+                    covers_now turns w.kept w.alike u k is b ∙ (not_opening u n one_hist one_plain).1 b
+                    ∙ plain.same_covers u n b _ _ (same_before turns w.kept w.alike u k is)
+
+                two_covers : (b : ℕ) → gated.covers v (s.slot v) (s.gave v) b ≡ plain.covers v n' (p.gave v) b
+                two_covers b =
+                    covers_now turns w.kept w.alike v m theirs b ∙ (not_opening v n' two_hist two_plain).1 b
+                    ∙ plain.same_covers v n' b _ _ (same_before turns w.kept w.alike v m theirs)
+
+                touches : NextTouches plain ram v p a
+                touches = elim race.touches [
+                  | inl read ↦
+                      inl (sym (reads_now turns w.kept w.alike v m theirs a ∙ (not_opening v n' two_hist two_plain).0 a
+                        ∙ plain.same_reads v n' a _ _ (same_before turns w.kept w.alike v m theirs)) ∙ read)
+                  | inr written ↦
+                      inr (written.0, sym (writes_plain turns w.kept w.alike v m theirs a two_opens) ∙ written.1)
+                ]
+
+                loose : Loose plain ram p u n v n'
+                loose = elim race.loose [
+                  | inl it ↦ inl (sym one_atomic ∙ it)
+                  | inr rest ↦ elim rest [
+                    | inl it ↦ inr (inl (sym two_atomic ∙ it))
+                    | inr it ↦ inr (inr (it.0, λ same. it.1 (one_covers it.0 ∙ same ∙ sym (two_covers it.0))))
+                  ]
+                ]
+
+                plain_race : Races plain ram p
+                plain_race = record {
+                  one = u;
+                  other = v;
+                  differ = race.differ;
+                  address = a;
+                  value = race.value;
+                  writes = sym writes_same ∙ writes_one;
+                  touches = touches;
+                  loose = loose;
+                  one_can = sym (can_now turns w.kept w.alike u k is) ∙ race.one_can;
+                  other_can = sym (can_now turns w.kept w.alike v m theirs) ∙ race.other_can;
+                }

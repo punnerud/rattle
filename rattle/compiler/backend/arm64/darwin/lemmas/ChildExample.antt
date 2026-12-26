@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **A thread that the real spawn routine starts comes to its function, in the words of a run.** The words are those of `spawn_code` as the
+-- linker leaves them, with its table of libSystem's addresses 4096 bytes past its first word, read by `Chosen.chosen` as a run of the
+-- words reads them. The new thread calls `pthread_self` and `pthread_detach` first. Until those had a word, a run stopped there.
+--
+-- **One run with numbers, on the words:** one layout, one argument, and memory as it was at the start. It isn't about the runs that the
+-- chip allows, and doesn't say that a process makes this one. It begins at the new thread's first registers: that the parent comes so far
+-- as to start the thread is shown apart, in `ParentExample`.
+
+from Arm64.Decode use decode, decode_more
+use Arm64.Richer
+from Arm64.State use Registers
+from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Chip use Quiet, quiet_of
+from Rattle.arm64_darwin.specs.Lemmas.Chosen use chosen
+from Rattle.arm64_darwin.specs.Lemmas.Silent use gave_at
+from Rattle.arm64_darwin.specs.Lemmas.SpawnCode use linked_words
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.object.types use LocalsEnd, Marker, symbol-Symbol as Symbol
+from RattleFunction.Processor use Image
+from RattleLanguage.Bytes use range
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, []
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- Every symbol at the first byte but the table.
+abbrev placed : Symbol → ℕ
+placed (Marker LocalsEnd) = 4096
+placed _ = 0
+
+abbrev words : List ℕ
+words = linked_words placed 0
+
+abbrev length_in_bytes : ℕ
+length_in_bytes = 4 * 181
+
+abbrev image_byte : (address : ℕ) → ℕ
+image_byte address = cond (ltb address length_in_bytes) (get_or words (address / 4) 0 / 256 ^ (address % 4) % 256) 0
+
+abbrev pub its_image : Image
+its_image = record {
+  bytes = λ address. cond (ltb address length_in_bytes) (some (get_or words (address / 4) 0 / 256 ^ (address % 4) % 256)) none;
+  code = range 0 length_in_bytes;
+  entry = λ _. none;
+  static_address = λ _. 0;
+  thread_local_offset = λ _ _ _. none;
+  cache_words = range 0 0;
+  table_space = range 0 0;
+  instance = λ _. [];
+}
+
+-- Where libSystem is: anywhere past the image.
+abbrev pub its_quiet : Quiet
+its_quiet = record (quiet_of (λ _. 2 ^ 34) (λ _ _. true)) {
+  finds_error = 2 ^ 33 + 32;
+  knows_self = 2 ^ 33;
+  detaches = 2 ^ 33 + 16;
+  knows_task = 2 ^ 33 + 48;
+}
+
+abbrev pub nowhere : (address : ℕ) → Bool
+nowhere _ = false
+
+abbrev pub no_byte_high : (a : ℕ) → 2 ^ 64 ≤ a → its_image.bytes a ≡ none
+no_byte_high a high =
+    let past : ltb a length_in_bytes ≡ false = grind_qf only high in
+    rw past refl
+
+abbrev word_at : (address : ℕ) → ℕ
+word_at = chosen its_image nowhere nowhere nowhere nowhere nowhere nowhere (gave_at its_quiet) no_byte_high
+
+-- The eight bytes of `value`, at `place`.
+abbrev pub holding : (place value : ℕ) → (other : ℕ → ℕ) → ℕ → ℕ
+holding place value other a = cond (leb place a && ltb a (place + 8)) (value / 256 ^ (a - place) % 256) (other a)
+
+-- The image's bytes, which a stub reads its distance to the table from, and past them the table's two slots, the three words that were left for the new thread at 32768, and before the block that the first names, the
+-- address of the thread's function: 3145728.
+abbrev pub ram : ℕ → ℕ
+ram =
+    holding (4096 + 80) (2 ^ 33) (holding (4096 + 88) (2 ^ 33 + 16)
+      (holding 32768 36864 (holding (36864 - 8) 3145728 image_byte)))
+
+-- A new thread: at the routine's 85th word, with the argument in X0 and its own ID, 77, where the chip keeps it.
+abbrev begins : Registers
+begins = record {
+  x = λ n. cond (eqb n 0) 32768 (cond (eqb n 34) 77 0);
+  q = λ _. 0;
+  sp = 65536;
+  pc = 340;
+  n = false;
+  z = false;
+  c = false;
+  v = false;
+}
+
+-- The registers after so many words.
+abbrev walk : ℕ → Registers → Registers
+walk zero s = s
+walk (suc n) s = walk n ((arm64 word_at).next s ram)
+
+-- Whether the model has each of them: a thread stops at one that it hasn't.
+abbrev goes : ℕ → Registers → Bool
+goes zero _ = true
+goes (suc n) s = (arm64 word_at).knows s && goes n ((arm64 word_at).next s ram)
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes
+
+  -- It comes to `pthread_self`, and then to `pthread_detach` with its own ID.
+  pub asks_who_it_is : (walk 9 begins).pc ≡ 2 ^ 33
+  asks_who_it_is = refl
+
+  pub detaches_itself : ((walk 17 begins).pc ≡ 2 ^ 33 + 16) × ((walk 17 begins).x 0 ≡ 77)
+  detaches_itself = (refl, refl)
+
+  -- And it comes to its function, with no word on the way that stops it.
+  pub comes_to_its_function : (walk 45 begins).pc ≡ 3145728
+  comes_to_its_function = refl
+
+  pub nothing_stops_it : goes 45 begins ≡ true
+  nothing_stops_it = refl

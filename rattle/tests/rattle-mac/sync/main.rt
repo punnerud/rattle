@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #![dialect(Rust)]
 
-//! `write_vectored_with` with `RWF_DSYNC` and `RWF_SYNC`, where the sync works and where it fails.
+//! `sync_all` and `sync_data` where `F_FULLFSYNC` works and where it fails. Its error is returned: a file system or a
+//! drive that can't do it gets no weaker sync in its place.
 
-use std::fs::File;
-use std::io::{self, IoSlice};
-use std::os::fd::AsRawFd;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 
-const CURSOR: usize = usize::MAX;
-const APPEND: u32 = 0x10;
 // macOS's numbers.
 const EIO: i32 = 5;
 const EINVAL: i32 = 22;
@@ -17,34 +15,21 @@ const ENOTSUP: i32 = 45;
 
 unsafe extern "C" {
     #[partial]
-    fn set_errors(full: i32, plain: i32);
+    fn set_error(full: i32);
 }
 
-fn write(file: i32, flags: u32) -> bool {
-    io::write_vectored_with(file as u32, &[IoSlice::new(b"text")], CURSOR, flags).is_ok()
-}
-
-fn main() -> io::Result<()> {
-    let file = File::create("synced")?;
-    let (_reader, writer) = io::pipe()?;
-    // Only a file system without F_FULLFSYNC gets fsync instead. An error of the drive isn't hidden by it.
-    for full in [ENOTSUP, ENOTTY, EINVAL, EIO] {
-        for plain in [0, EIO] {
-            unsafe { set_errors(full, plain) };
-            println!("{full} {plain}: {} {}", file.sync_all().is_ok(), file.sync_data().is_ok());
-        }
+fn main() -> std::io::Result<()> {
+    let mut file = File::create("synced")?;
+    for full in [ENOTSUP, ENOTTY, EINVAL, EIO, 0] {
+        unsafe { set_error(full) };
+        let all = file.sync_all().map_err(|error| error.raw_os_error());
+        let data = file.sync_data().map_err(|error| error.raw_os_error());
+        println!("{full}: {all:?} {data:?}");
     }
-    unsafe { set_errors(0, EIO) };
-    println!("0 {EIO}: {}", file.sync_all().is_ok());
-    unsafe { set_errors(0, 0) };
-    let (file, pipe) = (file.as_raw_fd(), writer.as_raw_fd());
-    for flag in [2, 4] {
-        println!("synced {} {}", write(file, flag), write(file, flag | APPEND));
-        unsafe { set_errors(EIO, 0) };
-        println!("failing {} {}", write(file, flag), write(file, flag | APPEND));
-        // No sync was asked for, or, as on Linux, there is none.
-        println!("without {} pipe {}", write(file, 0), write(pipe, flag));
-        unsafe { set_errors(0, 0) };
-    }
+    file.write_all(b"text")?;
+    let mut appending = OpenOptions::new().append(true).open("synced")?;
+    appending.write_all(b" more")?;
+    println!("appended {}", appending.sync_data().is_ok());
+    println!("{:?}", std::fs::read_to_string("synced")?);
     Ok(())
 }

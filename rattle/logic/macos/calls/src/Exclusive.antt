@@ -1,0 +1,369 @@
+-- **No call is two rows'.** A function of libSystem's may have several rows in the table (`fcntl`, `ioctl`, `kevent`,
+-- `getsockopt`, `setsockopt`), each with its own meaning. What is assumed of macOS says of a call at that function that
+-- it does what its row says, so two rows of one function whose tests both allow one call would be two assumptions that
+-- can't both hold, and what rests on them would say nothing. Here: any two rows with one symbol have tests that exclude
+-- each other. It is computed over the whole table, so a row that is added is held to it.
+--
+-- The test of a row is over the call's arguments, and which register gives which argument depends on the row's kinds.
+-- So the argument by which two rows differ, and all before it, come one from each register, read alike in both.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleLinux.SystemCalls use starts_with
+from RattleLinux.Translation use Kind
+from RattleMacos.Calls use Row, Test, every_row
+from RattleMacos.SystemCalls use passes, same_name
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Option use some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The first place at which two lists differ, counted from the start of both.
+abbrev later : Option ℕ → Option ℕ
+later none = none
+later (some k) = some (suc k)
+
+-- The first place at which two lists differ, counted from the start of both.
+abbrev differ : List ℕ → List ℕ → Option ℕ
+differ [] _ = none
+differ (_ ∷ _) [] = none
+differ (x ∷ c) (y ∷ d) = cond (eqb x y) (later (differ c d)) (some 0)
+
+abbrev shifted : ℕ → Option ℕ → Option ℕ
+shifted _ none = none
+shifted i (some k) = some (i + k)
+
+abbrev either : Option ℕ → Option ℕ → Option ℕ
+either (some i) _ = some i
+either none other = other
+
+-- An argument by which no call passes both of two tests, if this finds one. The left one isn't `both`.
+abbrev against : Test → Test → Option ℕ
+against Test.anything Test.anything = none
+against Test.anything (Test.opens _) = none
+against Test.anything Test.plain_socket = none
+against Test.anything (Test.has_command _ _) = none
+against Test.anything (Test.has_only_bits _ _) = none
+against Test.anything (Test.at_least _ _) = none
+against Test.anything (Test.at_most _ _) = none
+against Test.anything (Test.both x y) = either (against Test.anything x) (against Test.anything y)
+against (Test.opens _) Test.anything = none
+against (Test.opens _) (Test.opens _) = none
+against (Test.opens _) Test.plain_socket = none
+against (Test.opens _) (Test.has_command _ _) = none
+against (Test.opens _) (Test.has_only_bits _ _) = none
+against (Test.opens _) (Test.at_least _ _) = none
+against (Test.opens _) (Test.at_most _ _) = none
+against (Test.opens i) (Test.both x y) = either (against (Test.opens i) x) (against (Test.opens i) y)
+against Test.plain_socket Test.anything = none
+against Test.plain_socket (Test.opens _) = none
+against Test.plain_socket Test.plain_socket = none
+against Test.plain_socket (Test.has_command _ _) = none
+against Test.plain_socket (Test.has_only_bits _ _) = none
+against Test.plain_socket (Test.at_least _ _) = none
+against Test.plain_socket (Test.at_most _ _) = none
+against Test.plain_socket (Test.both x y) = either (against Test.plain_socket x) (against Test.plain_socket y)
+against (Test.has_command _ _) Test.anything = none
+against (Test.has_command _ _) (Test.opens _) = none
+against (Test.has_command _ _) Test.plain_socket = none
+against (Test.has_command i c) (Test.has_command j d) = cond (eqb i j) (shifted i (differ c d)) none
+against (Test.has_command _ _) (Test.has_only_bits _ _) = none
+against (Test.has_command _ _) (Test.at_least _ _) = none
+against (Test.has_command _ _) (Test.at_most _ _) = none
+against (Test.has_command i c) (Test.both x y) = either (against (Test.has_command i c) x) (against (Test.has_command i c) y)
+against (Test.has_only_bits _ _) Test.anything = none
+against (Test.has_only_bits _ _) (Test.opens _) = none
+against (Test.has_only_bits _ _) Test.plain_socket = none
+against (Test.has_only_bits _ _) (Test.has_command _ _) = none
+against (Test.has_only_bits _ _) (Test.has_only_bits _ _) = none
+against (Test.has_only_bits _ _) (Test.at_least _ _) = none
+against (Test.has_only_bits _ _) (Test.at_most _ _) = none
+against (Test.has_only_bits i m) (Test.both x y) = either (against (Test.has_only_bits i m) x) (against (Test.has_only_bits i m) y)
+against (Test.at_least _ _) Test.anything = none
+against (Test.at_least _ _) (Test.opens _) = none
+against (Test.at_least _ _) Test.plain_socket = none
+against (Test.at_least _ _) (Test.has_command _ _) = none
+against (Test.at_least _ _) (Test.has_only_bits _ _) = none
+against (Test.at_least _ _) (Test.at_least _ _) = none
+against (Test.at_least j l) (Test.at_most i m) = cond (eqb j i && ltb m l) (some j) none
+against (Test.at_least i m) (Test.both x y) = either (against (Test.at_least i m) x) (against (Test.at_least i m) y)
+against (Test.at_most _ _) Test.anything = none
+against (Test.at_most _ _) (Test.opens _) = none
+against (Test.at_most _ _) Test.plain_socket = none
+against (Test.at_most _ _) (Test.has_command _ _) = none
+against (Test.at_most _ _) (Test.has_only_bits _ _) = none
+against (Test.at_most i m) (Test.at_least j l) = cond (eqb i j && ltb m l) (some i) none
+against (Test.at_most _ _) (Test.at_most _ _) = none
+against (Test.at_most i m) (Test.both x y) = either (against (Test.at_most i m) x) (against (Test.at_most i m) y)
+against (Test.both _ _) Test.anything = none
+against (Test.both _ _) (Test.opens _) = none
+against (Test.both _ _) Test.plain_socket = none
+against (Test.both _ _) (Test.has_command _ _) = none
+against (Test.both _ _) (Test.has_only_bits _ _) = none
+against (Test.both _ _) (Test.at_least _ _) = none
+against (Test.both _ _) (Test.at_most _ _) = none
+against (Test.both _ _) (Test.both _ _) = none
+
+abbrev pub exclude : Test → Test → Option ℕ
+exclude (Test.both x y) other = either (exclude x other) (exclude y other)
+exclude Test.anything other = against Test.anything other
+exclude (Test.opens i) other = against (Test.opens i) other
+exclude Test.plain_socket other = against Test.plain_socket other
+exclude (Test.has_command i c) other = against (Test.has_command i c) other
+exclude (Test.has_only_bits i m) other = against (Test.has_only_bits i m) other
+exclude (Test.at_least i m) other = against (Test.at_least i m) other
+exclude (Test.at_most i m) other = against (Test.at_most i m) other
+
+-- ## What the search finds is true
+
+by_step : {R : Type 0} (b : Bool) {c : Bool} → c ≡ b → (c ≡ true → R) → (c ≡ false → R) → R
+by_step true is holds_then _ = holds_then is
+by_step false is _ otherwise = otherwise is
+
+step_found : (same : Bool) (found : Option ℕ) (k : ℕ) → cond same (later found) (some 0) ≡ some k
+    → same ≡ true → (rest : ℕ) × ((found ≡ some rest) × (k ≡ suc rest))
+step_found false _ _ _ never = cc only never
+step_found true none _ is _ = cc only is
+step_found true (some rest) _ is _ = (rest, (refl, sym (some-injective _ _ is)))
+
+first_place : (same : Bool) (found : Option ℕ) (k : ℕ) → cond same (later found) (some 0) ≡ some k
+    → same ≡ false → k ≡ 0
+first_place true _ _ _ never = cc only never
+first_place false _ _ is _ = sym (some-injective _ _ is)
+
+none_at : (k : ℕ) → (words : List ℕ) → words ≡ [] → get_or words k 0 ≡ 0
+none_at zero [] _ = refl
+none_at (suc _) [] _ = refl
+none_at _ (_ ∷ _) never = cc only never
+
+drop_get : (i k : ℕ) (words : List ℕ) → get_or (drop i words) k 0 ≡ get_or words (i + k) 0
+drop_get zero k words = ap (λ (j : ℕ). get_or words j 0) omega
+drop_get (suc i) k [] = none_at k _ refl ∙ sym (none_at (suc i + k) [] refl)
+drop_get (suc i) k (x ∷ rest) =
+    let step : suc (i + k) ≡ suc i + k = omega in
+    drop_get i k rest ∙ ap (λ (j : ℕ). get_or (x ∷ rest) j 0) step
+
+lists_apart : (c d : List ℕ) (k : ℕ) → differ c d ≡ some k → (words others : List ℕ)
+    → get_or words k 0 ≡ get_or others k 0
+    → starts_with c words ≡ true → starts_with d others ≡ true → ⊥
+lists_apart [] _ _ never _ _ _ _ _ = cc only never
+lists_apart (_ ∷ _) [] _ never _ _ _ _ _ = cc only never
+lists_apart (_ ∷ _) (_ ∷ _) _ _ [] _ _ never _ = cc only never
+lists_apart (_ ∷ _) (_ ∷ _) _ _ (_ ∷ _) [] _ _ never = cc only never
+lists_apart (x ∷ c) (y ∷ d) k is (n ∷ words) (m ∷ others) same one other =
+    by_step (eqb x y) refl
+      (λ (test : eqb x y ≡ true).
+        let found = step_found (eqb x y) (differ c d) k is test in
+        lists_apart c d found.0 found.1.0 words others
+          (subst (λ (k : ℕ). get_or (n ∷ words) k 0 ≡ get_or (m ∷ others) k 0) found.1.1 same)
+          (grind_qf only (one)) (grind_qf only (other)))
+      (λ (test : eqb x y ≡ false).
+        let here = first_place (eqb x y) (differ c d) k is test in
+        let equal : n ≡ m =
+          subst (λ (k : ℕ). get_or (n ∷ words) k 0 ≡ get_or (m ∷ others) k 0) here same in
+        absurd (grind_qf only (one, other, test, equal)))
+
+commands_found : (same : Bool) (found : Option ℕ) (i n : ℕ) → cond same (shifted i found) none ≡ some n
+    → (same ≡ true) × ((k : ℕ) × ((found ≡ some k) × (n ≡ i + k)))
+commands_found false _ _ _ never = cc only never
+commands_found true none _ _ never = cc only never
+commands_found true (some k) _ _ is = (refl, (k, (refl, sym (some-injective _ _ is))))
+
+commands_apart : (i j : ℕ) (c d : List ℕ) (n : ℕ) → cond (eqb i j) (shifted i (differ c d)) none ≡ some n
+    → (first second : List ℕ) → get_or first n 0 ≡ get_or second n 0
+    → starts_with c (drop i first) ≡ true → starts_with d (drop j second) ≡ true → ⊥
+commands_apart i j c d n is first second same one other =
+    let found = commands_found (eqb i j) (differ c d) i n is in
+    let places : i ≡ j = grind_qf only (found.0) in
+    let k = found.1.0 in
+    let at : n ≡ i + k = found.1.1.1 in
+    let equal : get_or (drop i first) k 0 ≡ get_or (drop i second) k 0 =
+      drop_get i k first ∙ subst (λ (n : ℕ). get_or first n 0 ≡ get_or second n 0) at same
+      ∙ sym (drop_get i k second) in
+    lists_apart c d k found.1.1.0 (drop i first) (drop i second) equal one
+      (subst (λ (l : ℕ). starts_with d (drop l second) ≡ true) (sym places) other)
+
+holds : (test : Bool) (i n : ℕ) → cond test (some i) none ≡ some n → test ≡ true
+holds false _ _ never = cc only never
+holds true _ _ _ = refl
+
+bounds_apart : (i j m l v w : ℕ) → eqb i j && ltb m l ≡ true → (i ≡ j → v ≡ w) → leb v m ≡ true → leb l w ≡ true → ⊥
+bounds_apart i j m l v w test same low high =
+    let is_same : i ≡ j = grind_qf only (test) in
+    let equal = same is_same in
+    absurd (grind_qf only (test, equal, low, high))
+
+chosen : {R : Type 0} (one other : Option ℕ) (n : ℕ) → either one other ≡ some n
+    → (one ≡ some n → R) → (other ≡ some n → R) → R
+chosen (some _) _ _ is from_first _ = from_first is
+chosen none _ _ is _ otherwise = otherwise is
+
+place_of : (test : Bool) (i n : ℕ) → cond test (some i) none ≡ some n → n ≡ i
+place_of false _ _ never = cc only never
+place_of true _ _ is = sym (some-injective _ _ is)
+
+first_of : (p q : Bool) → p && q ≡ true → p ≡ true
+first_of _ _ is = grind_qf only (is)
+
+second_of : (p q : Bool) → p && q ≡ true → q ≡ true
+second_of _ _ is = grind_qf only (is)
+
+against_sound : (a b : Test) (n : ℕ) → against a b ≡ some n → (first second : List ℕ)
+    → get_or first n 0 ≡ get_or second n 0
+    → passes a first ≡ true → passes b second ≡ true → ⊥
+against_sound Test.anything Test.anything _ never _ _ _ _ _ = cc only never
+against_sound Test.anything (Test.opens _) _ never _ _ _ _ _ = cc only never
+against_sound Test.anything Test.plain_socket _ never _ _ _ _ _ = cc only never
+against_sound Test.anything (Test.has_command _ _) _ never _ _ _ _ _ = cc only never
+against_sound Test.anything (Test.has_only_bits _ _) _ never _ _ _ _ _ = cc only never
+against_sound Test.anything (Test.at_least _ _) _ never _ _ _ _ _ = cc only never
+against_sound Test.anything (Test.at_most _ _) _ never _ _ _ _ _ = cc only never
+against_sound Test.anything (Test.both x y) n is first second same one other =
+    chosen (against Test.anything x) (against Test.anything y) n is
+      (λ found. against_sound Test.anything x n found first second same one (first_of _ _ other))
+      (λ found. against_sound Test.anything y n found first second same one (second_of _ _ other))
+against_sound (Test.opens _) Test.anything _ never _ _ _ _ _ = cc only never
+against_sound (Test.opens _) (Test.opens _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.opens _) Test.plain_socket _ never _ _ _ _ _ = cc only never
+against_sound (Test.opens _) (Test.has_command _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.opens _) (Test.has_only_bits _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.opens _) (Test.at_least _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.opens _) (Test.at_most _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.opens i) (Test.both x y) n is first second same one other =
+    chosen (against (Test.opens i) x) (against (Test.opens i) y) n is
+      (λ found. against_sound (Test.opens i) x n found first second same one (first_of _ _ other))
+      (λ found. against_sound (Test.opens i) y n found first second same one (second_of _ _ other))
+against_sound Test.plain_socket Test.anything _ never _ _ _ _ _ = cc only never
+against_sound Test.plain_socket (Test.opens _) _ never _ _ _ _ _ = cc only never
+against_sound Test.plain_socket Test.plain_socket _ never _ _ _ _ _ = cc only never
+against_sound Test.plain_socket (Test.has_command _ _) _ never _ _ _ _ _ = cc only never
+against_sound Test.plain_socket (Test.has_only_bits _ _) _ never _ _ _ _ _ = cc only never
+against_sound Test.plain_socket (Test.at_least _ _) _ never _ _ _ _ _ = cc only never
+against_sound Test.plain_socket (Test.at_most _ _) _ never _ _ _ _ _ = cc only never
+against_sound Test.plain_socket (Test.both x y) n is first second same one other =
+    chosen (against Test.plain_socket x) (against Test.plain_socket y) n is
+      (λ found. against_sound Test.plain_socket x n found first second same one (first_of _ _ other))
+      (λ found. against_sound Test.plain_socket y n found first second same one (second_of _ _ other))
+against_sound (Test.has_command _ _) Test.anything _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_command _ _) (Test.opens _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_command _ _) Test.plain_socket _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_command i c) (Test.has_command j d) n is first second same one other =
+    commands_apart i j c d n is first second same one other
+against_sound (Test.has_command _ _) (Test.has_only_bits _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_command _ _) (Test.at_least _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_command _ _) (Test.at_most _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_command i c) (Test.both x y) n is first second same one other =
+    chosen (against (Test.has_command i c) x) (against (Test.has_command i c) y) n is
+      (λ found. against_sound (Test.has_command i c) x n found first second same one (first_of _ _ other))
+      (λ found. against_sound (Test.has_command i c) y n found first second same one (second_of _ _ other))
+against_sound (Test.has_only_bits _ _) Test.anything _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_only_bits _ _) (Test.opens _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_only_bits _ _) Test.plain_socket _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_only_bits _ _) (Test.has_command _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_only_bits _ _) (Test.has_only_bits _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_only_bits _ _) (Test.at_least _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_only_bits _ _) (Test.at_most _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.has_only_bits i m) (Test.both x y) n is first second same one other =
+    chosen (against (Test.has_only_bits i m) x) (against (Test.has_only_bits i m) y) n is
+      (λ found. against_sound (Test.has_only_bits i m) x n found first second same one (first_of _ _ other))
+      (λ found. against_sound (Test.has_only_bits i m) y n found first second same one (second_of _ _ other))
+against_sound (Test.at_least _ _) Test.anything _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_least _ _) (Test.opens _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_least _ _) Test.plain_socket _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_least _ _) (Test.has_command _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_least _ _) (Test.has_only_bits _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_least _ _) (Test.at_least _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_least j l) (Test.at_most i m) n is first second same one other =
+    bounds_apart j i m l (get_or second i 0) (get_or first j 0) (holds _ j n is)
+      (λ places.
+        ap (λ (k : ℕ). get_or second k 0) (sym places)
+        ∙ sym (subst (λ (k : ℕ). get_or first k 0 ≡ get_or second k 0) (place_of _ j n is) same))
+      other one
+against_sound (Test.at_least i m) (Test.both x y) n is first second same one other =
+    chosen (against (Test.at_least i m) x) (against (Test.at_least i m) y) n is
+      (λ found. against_sound (Test.at_least i m) x n found first second same one (first_of _ _ other))
+      (λ found. against_sound (Test.at_least i m) y n found first second same one (second_of _ _ other))
+against_sound (Test.at_most _ _) Test.anything _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_most _ _) (Test.opens _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_most _ _) Test.plain_socket _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_most _ _) (Test.has_command _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_most _ _) (Test.has_only_bits _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_most i m) (Test.at_least j l) n is first second same one other =
+    bounds_apart i j m l (get_or first i 0) (get_or second j 0) (holds _ i n is)
+      (λ places.
+        subst (λ (k : ℕ). get_or first k 0 ≡ get_or second k 0) (place_of _ i n is) same
+        ∙ ap (λ (k : ℕ). get_or second k 0) places) one other
+against_sound (Test.at_most _ _) (Test.at_most _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.at_most i m) (Test.both x y) n is first second same one other =
+    chosen (against (Test.at_most i m) x) (against (Test.at_most i m) y) n is
+      (λ found. against_sound (Test.at_most i m) x n found first second same one (first_of _ _ other))
+      (λ found. against_sound (Test.at_most i m) y n found first second same one (second_of _ _ other))
+against_sound (Test.both _ _) Test.anything _ never _ _ _ _ _ = cc only never
+against_sound (Test.both _ _) (Test.opens _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.both _ _) Test.plain_socket _ never _ _ _ _ _ = cc only never
+against_sound (Test.both _ _) (Test.has_command _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.both _ _) (Test.has_only_bits _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.both _ _) (Test.at_least _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.both _ _) (Test.at_most _ _) _ never _ _ _ _ _ = cc only never
+against_sound (Test.both _ _) (Test.both _ _) _ never _ _ _ _ _ = cc only never
+
+-- Two calls' arguments that agree at the place that `exclude` names can't pass one test each.
+pub exclude_sound : (a b : Test) (n : ℕ) → exclude a b ≡ some n → (first second : List ℕ)
+    → get_or first n 0 ≡ get_or second n 0
+    → passes a first ≡ true → passes b second ≡ true → ⊥
+exclude_sound (Test.both x y) b n is first second same one other =
+    chosen (exclude x b) (exclude y b) n is
+      (λ found. exclude_sound x b n found first second same (first_of _ _ one) other)
+      (λ found. exclude_sound y b n found first second same (second_of _ _ one) other)
+exclude_sound Test.anything b n is first second same one other = against_sound Test.anything b n is first second same one other
+exclude_sound (Test.opens i) b n is first second same one other = against_sound (Test.opens i) b n is first second same one other
+exclude_sound Test.plain_socket b n is first second same one other = against_sound Test.plain_socket b n is first second same one other
+exclude_sound (Test.has_command i c) b n is first second same one other = against_sound (Test.has_command i c) b n is first second same one other
+exclude_sound (Test.has_only_bits i m) b n is first second same one other = against_sound (Test.has_only_bits i m) b n is first second same one other
+exclude_sound (Test.at_least i m) b n is first second same one other = against_sound (Test.at_least i m) b n is first second same one other
+exclude_sound (Test.at_most i m) b n is first second same one other = against_sound (Test.at_most i m) b n is first second same one other
+
+-- ## The table
+
+-- A kind that gives exactly one argument, from its own register, and how it reads it. A buffer that is counted by the
+-- result and a path give no argument, so the places of what follows them aren't their registers'.
+pub data Read : Type 0 where
+  as_int as_word as_presence : Read
+
+abbrev pub read_as : Kind → Option Read
+read_as Kind.narrow = some Read.as_int
+read_as Kind.wide = some Read.as_word
+read_as (Kind.input _ false) = some Read.as_presence
+read_as _ = none
+
+abbrev pub alike : Option Read → Option Read → Bool
+alike (some Read.as_int) (some Read.as_int) = true
+alike (some Read.as_word) (some Read.as_word) = true
+alike (some Read.as_presence) (some Read.as_presence) = true
+alike _ _ = false
+
+-- Both rows give the arguments at places 0 to `n` in that way, one for each of their first `n + 1` kinds.
+abbrev pub alike_up_to : (n : ℕ) → List Kind → List Kind → Bool
+alike_up_to zero (a ∷ _) (b ∷ _) = alike (read_as a) (read_as b)
+alike_up_to (suc n) (a ∷ first) (b ∷ second) = alike (read_as a) (read_as b) && alike_up_to n first second
+alike_up_to _ _ _ = false
+
+-- The two rows are of different functions, or their tests are apart, by an argument that both take from one register.
+abbrev apart : Row → Row → Bool
+apart a b =
+    cond (same_name a.symbol b.symbol)
+      (elim (exclude a.test b.test) [ some i ↦ alike_up_to i a.kinds b.kinds | none ↦ false ])
+      true
+
+abbrev apart_from : Row → List Row → Bool
+apart_from _ [] = true
+apart_from a (b ∷ rest) = apart a b && apart_from a rest
+
+abbrev pub all_apart : List Row → Bool
+all_apart [] = true
+all_apart (a ∷ rest) = apart_from a rest && all_apart rest
+
+pub rows_are_apart : all_apart every_row ≡ true
+rows_are_apart = refl

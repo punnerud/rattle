@@ -41,7 +41,7 @@ ENCODERS = ["//compiler/backend/arm64/leaving:arm64_leaving", "//compiler/backen
 NEEDS = {
     "codegen/quick": ENCODERS,
     "codegen/optimizing/emit": ENCODERS,
-    "build": ["//compiler/backend/codegen/quick:flat"],
+    "build": ["//compiler/backend/codegen/chosen"],
     "../cli/rattle": ["//compiler/backend/x86/assembler"],
 }
 

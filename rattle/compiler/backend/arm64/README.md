@@ -18,8 +18,7 @@ options (`--quick-arm64`, `--m6-...` or `--compact`) have it, and it goes away w
   other for the start. A wrong name there is found by the link, or not at all if another function has that name.
 - what the adapters for calls to and from C do, and the runtime's C code: `shim.c` and `threads.c`,
 - Apple's linker and the stubs that it adds,
-- `codegen`'s two functions that add the runtime to a Mac program, `with_macos_runtime` and `with_hosted_macos_runtime`. The rest of
-  `codegen` is proved.
+- `with_hosted_macos_runtime` in `codegen`, which adds the runtime to a Mac program that calls C. The rest of `codegen` is proved.
 
 The original proves its baseline generator over a [small machine](../x86/assembler/specs/Machine.antt), for any
 processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
@@ -32,9 +31,9 @@ functions of `runtime` and of the tables also write what their specifications as
 `codegen`, which puts whole programs together, is accepted too: once the file is loaded and started, each function's code does what
 its MIR says, in an image of less than 2 GiB. That is the file of the linker for Linux, and it says nothing about the process.
 
-**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that O3 or `--compact` write
-what their MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). O3 without `--proved-quick`, and `--compact`, use the older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and
-no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
+**This isn't a proof of a finished program yet**: what the runtime's routines do isn't shown, nor that `--compact`, or O3 without
+`--proved-quick`, writes what its MIR says, nor how [Quick's functions become a program](#what-quick-leaves-out). Those two use the
+older encoder. With it the generator also takes other paths in a few places (`WRITES_A64`), and no proof here covers those. [What isn't shown](#what-isnt-shown) has the rest.
 
 ## Where it is from
 
@@ -411,7 +410,10 @@ compiler's:
   the filled word, by ARM64's rules for memory, if each exchange on a table keeps to upstream's protocol. That each does is
   proved for one thread at a time, whatever others do by the same rules. Joining the two needs a machine of several
   threads. [`Safe.antt`](theorems/lemmas/Safe.antt) uses the one in `refinement/threads`, with premises that no program is shown to meet
-  [so far](order/README.md#threads-that-take-turns), and it isn't joined with the tables' proof. Our compiler relies on the acquire that found the
+  [so far](order/README.md#threads-that-take-turns), and [`Sourced.antt`](darwin/lemmas/Sourced.antt) does so for threads that are started
+  as the run goes, on macOS, also with no program that meets every premise, and not yet as far as a compiled program's threads go. Thread end, join and the
+  prefixes of a run that goes on for ever are open too. **It takes of macOS that when `munmap` or `mprotect` returns, the old translations are gone on all
+  processors** ([`Calls`](order/lemmas/Calls.antt) says why the rest follows). Neither is joined with the tables' proof. Our compiler relies on the acquire that found the
   table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
   have to stay.
 - **Open point "loads after an access that orders" (M7.4).** The proof in `order/` takes as given that compiled code loads
@@ -455,7 +457,7 @@ compiler's:
   a build of the folded crates is a build of the crates as they were. Its `lemmas/Crates` and `lemmas/Theorem` say so of a process of x86's
   Linux, through `linux`, `beside` and `recurred`. For ARM64 it needs a theorem about the whole process of any program, from its start to its
   exit. `darwin/` has one for its own small programs only.
-- **`with_macos_runtime` and `with_hosted_macos_runtime` in `codegen`.** They add the runtime to a Mac program and have no contract.
+- **`with_hosted_macos_runtime` in `codegen`.** It adds the runtime to a Mac program that calls C and has no contract.
 - **The runtime that Mac programs have today.** The routines that `runtime` is proved to write are
   those for Linux. Its macOS code passes too, but promises little about what it does. Mac programs
   ship with that one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
@@ -468,7 +470,7 @@ compiler's:
 - **Branches between our code and other code in a Mac executable.** The linker's limits on size count only our own
   objects. The executable also has the runtime's C code and any native objects. The Mach-O linker checks how far
   each branch to them, or across them, has to reach, but nothing is proved about that.
-- The optimizing generator, and macOS's calls.
+- macOS's calls.
 
 ## What the shipped compiler has and this proof doesn't
 

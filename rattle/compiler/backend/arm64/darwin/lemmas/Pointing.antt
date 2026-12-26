@@ -1,0 +1,362 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The loop of the start that fills in the pointers in statics (`begin.fills_pointers`), run on the model of
+-- the processor. The list and what it does are the original's, in `runtime/theory/lemmas/Start.antt`, and
+-- the turns go as they do there.
+--
+-- The words, counted from the part's start:
+--   0, 1    x9 := the load address
+--   2, 3    x10 := the list's start
+--   4, 5    x11 := the list's end
+--   6, 7    at the end: go to 15
+--   8..13   one entry, and x10 to the next one
+--   14      go to 6
+
+from Arm64.Decode use
+    add, bits64, branch, branch_if, decode, decode_more, richer, subs, sum
+use Arm64.Execute
+from Arm64.Execute use holds, invert, signed, total, with_flags
+from Arm64.Richer use Transfer, ahead, moves, sum_constant
+use Arm64.RicherRuns
+from Arm64.State use Registers, reg, with_pc, with_reg
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.arm64_darwin.specs.Lemmas.Asking
+from Rattle.arm64_darwin.specs.Lemmas.Asking use Points, same_load_bytes
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use either_way
+from Rattle.arm64_darwin.specs.Lemmas.Strings use stored_are
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, word_at
+from Rattle.assembler.specs.Follows use AllPass, Runs
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load_cong, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.runtime_theory.specs.Starting use Entry
+from Rattle.runtime_theory.specs.Lemmas.Start use IsListed, filled_in
+from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use range
+from native.Bool use eqb, ltb
+from native.List use get_or
+from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The words of the loop, after the six that load the three addresses.
+abbrev pub turn_words : List ℕ
+turn_words = [
+  0xEB0B015F,  -- CMP X10, X11
+  0x54000100,  -- B.EQ past the loop
+  0xF940014C,  -- LDR X12, [X10]
+  0xF940094D,  -- LDR X13, [X10, #16]
+  0x8B09018C,  -- ADD X12, X12, X9
+  0x8B0901AD,  -- ADD X13, X13, X9
+  0xF900018D,  -- STR X13, [X12]
+  0x9100614A,  -- ADD X10, X10, #24
+  0x17FFFFF8,  -- B to the test
+]
+
+-- The list reads the same from memory that has the same bytes from the list's start to its end.
+pub listed_moves : {readable writable : (address : ℕ) → Bool} (old new : ℕ → ℕ) (base end : ℕ)
+    (entries : List Entry) (address : ℕ)
+    → ((at : ℕ) → address ≤ at → at < end → new at ≡ old at)
+    → IsListed readable writable old base end entries address
+    → IsListed readable writable new base end entries address
+listed_moves _ _ _ _ [] _ _ listed = listed
+listed_moves old new base end (entry ∷ others) address same (may, holds_words, bounds, listed) =
+    let first : load 8 address new ≡ load 8 address old =
+      load_cong 8 address address old new λ i few.
+        ap (◌% 256) (same (address + i) (omega only) (omega only (few, bounds))) in
+    let second : load 8 (address + 16) new ≡ load 8 (address + 16) old =
+      load_cong 8 (address + 16) (address + 16) old new λ i few.
+        ap (◌% 256) (same (address + 16 + i) (omega only) (omega only (few, bounds))) in
+    (may, (first ∙ holds_words.0, second ∙ holds_words.1), bounds,
+      listed_moves old new base end others (address + 24)
+        (λ at above below. same at (omega only (above)) below) listed)
+
+pub filled_are : (base : ℕ) (entries : List Entry) (bytes : ℕ → ℕ) → AreBytes bytes
+    → AreBytes (filled_in base entries bytes)
+filled_are _ [] _ are_bytes = are_bytes
+filled_are base (entry ∷ others) bytes are_bytes =
+    filled_are base others _ (stored_are 8 (base + entry.place) (base + entry.target) bytes are_bytes)
+
+stored_agrees : (count address word : ℕ) (first second : ℕ → ℕ) (at : ℕ)
+    → first at ≡ second at
+    → stored count address word first at ≡ stored count address word second at
+unfolding stored
+stored_agrees zero _ _ _ _ _ same = same
+stored_agrees (suc count) address word first second at same =
+    ap (λ (rest : ℕ). cond (eqb at address) (word % 256) rest)
+      (stored_agrees count (address + 1) (word / 256) first second at same)
+
+-- A byte that the store covers holds the same whatever was there.
+stored_over : (count address word : ℕ) (first second : ℕ → ℕ) (at : ℕ)
+    → (address ≤ at) × (at < address + count)
+    → stored count address word first at ≡ stored count address word second at
+unfolding stored
+stored_over zero address _ _ _ at inside = absurd (omega only (inside))
+stored_over (suc count) address word first second at inside =
+    by_test (eqb at address)
+      (λ yes.
+        ap (λ (is : Bool). cond is (word % 256) (stored count (address + 1) (word / 256) first at))
+          yes
+        ∙ sym (ap (λ (is : Bool).
+              cond is (word % 256) (stored count (address + 1) (word / 256) second at)) yes))
+      (λ no.
+        ap (λ (rest : ℕ). cond (eqb at address) (word % 256) rest)
+          (stored_over count (address + 1) (word / 256) first second at
+            (grind_qf only (inside, no))))
+
+-- The 24 bytes of the settings, as the start leaves them: the room for the tables, the tables' size and the page's.
+pub settings_bytes : (at tables page : ℕ) → ℕ → ℕ
+settings_bytes at tables page =
+    stored 8 (at + 16) page (stored 8 (at + 8) tables (stored 8 at (at + 128) (λ _. 0)))
+
+pub settings_held : (at tables page : ℕ) (base : ℕ → ℕ) (address : ℕ)
+    → (at ≤ address) × (address < at + 24)
+    → stored 8 (at + 16) page (stored 8 (at + 8) tables (stored 8 at (at + 128) base)) address
+      ≡ settings_bytes at tables page address
+unfolding settings_bytes
+settings_held at tables page base address inside =
+    by_test (ltb address (at + 8))
+      (λ yes.
+        stored_agrees 8 (at + 16) page _ _ address
+          (stored_agrees 8 (at + 8) tables _ _ address
+            (stored_over 8 at (at + 128) base (λ _. 0) address (grind_qf only (inside, yes)))))
+      (λ no.
+        by_test (ltb address (at + 16))
+          (λ yes.
+            stored_agrees 8 (at + 16) page _ _ address
+              (stored_over 8 (at + 8) tables _ _ address (grind_qf only (no, yes))))
+          (λ past. stored_over 8 (at + 16) page _ _ address (grind_qf only (inside, past))))
+
+-- What a byte holds after the list is filled in depends on no other byte.
+pub filled_agrees : (base : ℕ) (entries : List Entry) (first second : ℕ → ℕ) (at : ℕ)
+    → first at ≡ second at
+    → filled_in base entries first at ≡ filled_in base entries second at
+filled_agrees _ [] _ _ _ same = same
+filled_agrees base (entry ∷ others) first second at same =
+    filled_agrees base others _ _ at
+      (stored_agrees 8 (base + entry.place) (base + entry.target) first second at same)
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (at sp : ℕ) (is_aligned : at % 4 ≡ 0) (is_low : at + 4096 < 2 ^ 47)
+    (words : HasWords image (at + 24) turn_words) (base end : ℕ) (end_is_low : end < 2 ^ 47)
+    (x4 x14 x15 : ℕ) where
+  abbrev Does : Cpu Registers → Type 0
+  Does = Runs arm64_chip image (plain readable writable) Goal
+
+  abbrev Is : (k : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  Is k = Knows (at + 4 * k) sp
+
+  abbrev Kept : List (ℕ × ℕ)
+  Kept = [ (4, x4), (14, x14), (15, x15) ]
+
+  abbrev Held : (address : ℕ) → List (ℕ × ℕ)
+  Held address = (9, base) ∷ (10, address) ∷ (11, end) ∷ Kept
+
+  word : (k : ℕ)
+      → k < 9
+      → HasWord image (at + 4 * (6 + k)) (get_or turn_words k 0)
+  word k inside = word_at (omega only) (Entering.word_of words k (omega only inside))
+
+  -- The test: at the list's end it goes past the loop.
+  tests : (address : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers)
+      → address ≤ end
+      → Is 6 (Held address) ram now
+      → (address ≡ end → (after : Cpu Registers) → Is 15 (Held address) ram after → Does after)
+      → (address < end → (after : Cpu Registers) → Is 8 (Held address) ram after → Does after)
+      → Does now
+  unfolding decode
+  tests address ram now before knows at_end more =
+      let (nine, (ten, (eleven, kept))) = knows.has in
+      let flags =
+        with_flags (reg now.registers 10) (invert (reg now.registers 11)) 1 now.registers in
+      let still_has =
+        Entering.still 31
+          (total (reg now.registers 10) (invert (reg now.registers 11)) 1 % 2 ^ 64)
+          (Held address) now.registers.x refl knows.has in
+      Entering.step {readable = readable} {writable = writable} Goal at sp {i = sum subs 31 10 11}
+        knows.at (omega only is_aligned) (word 0 (omega only)) refl refl tt
+        (Entering.step {readable = readable} {writable = writable} Goal at sp
+          {pc = at + 28} {i = branch_if 0 8} (rw knows.at (omega only (is_low)))
+          (omega only is_aligned) (word 1 (omega only)) refl refl tt
+          (either_way (Library.is_zero_or (end - address))
+            (λ none_left.
+              let taken : holds 0 flags ≡ true =
+                grind_qf only (ten, eleven, none_left, before, end_is_low) in
+              at_end (omega only (none_left, before)) _ (record {
+                at = rw (taken, knows.at) (omega only is_low);
+                has_sp = knows.has_sp;
+                has = still_has;
+                has_ram = knows.has_ram;
+              }))
+            λ some_left.
+              let falls : holds 0 flags ≡ false =
+                grind_qf only (ten, eleven, some_left, before, end_is_low) in
+              more (omega only (some_left, before)) _ (record {
+                at = rw (falls, knows.at) (omega only is_low);
+                has_sp = knows.has_sp;
+                has = still_has;
+                has_ram = knows.has_ram;
+              })))
+
+  -- One entry, and back to the test.
+  fills_one : (entry : Entry) (address : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers)
+      → AllPass readable (range address 8)
+        × AllPass readable (range (address + 16) 8)
+        × AllPass writable (range (base + entry.place) 8)
+      → (load 8 address ram ≡ entry.place) × (load 8 (address + 16) ram ≡ entry.target)
+      → (address + 24 ≤ end) × (base + entry.target < 2 ^ 64)
+      → Is 8 (Held address) ram now
+      → ((after : Cpu Registers)
+          → Is 6 (Held (address + 24))
+              (stored 8 (base + entry.place) (base + entry.target) ram) after
+          → Does after)
+      → Does now
+  unfolding decode decode_more Arm64.Richer.decode_richer
+  fills_one entry address ram now may holds_words bounds knows rest =
+      let (nine, (ten, (eleven, (four, (fourteen, (fifteen, _)))))) = knows.has in
+      let place_low : base + entry.place < 2 ^ 47 = omega only may.2.is_low in
+      let place : ℕ = base + entry.place in
+      let target : ℕ = base + entry.target in
+      let first_read : (now.registers.x 10 % 2 ^ 64 + 0) % 2 ^ 64 ≡ address =
+        rw ten (omega only (bounds, end_is_low)) in
+      Entering.sets {readable = readable} {writable = writable} Goal at sp {value = entry.place}
+        {i = richer (moves Transfer.load 3 (ahead 10 0) 12)} {known = Held address} 32 36 12
+        (RicherRuns.load_bytes (2 ^ 3) ((now.registers.x 10 % 2 ^ 64 + 0) % 2 ^ 64) now.bytes)
+        knows (is_aligned, refl, omega only is_low, refl) (word 2 (omega only)) refl refl
+        (rw first_read may.0)
+        refl
+        (rw (first_read, knows.has_ram, same_load_bytes 8 address ram, holds_words.0)
+          (omega only place_low))
+        refl
+        λ one a.
+          let (got, (nine_a, (ten_a, _))) = a.has in
+          let second_read : (one.registers.x 10 % 2 ^ 64 + 16) % 2 ^ 64 ≡ address + 16 =
+            rw ten_a (omega only (bounds, end_is_low)) in
+          Entering.sets {readable = readable} {writable = writable} Goal at sp
+            {value = entry.target} {i = richer (moves Transfer.load 3 (ahead 10 16) 13)}
+            {known = (12, entry.place) ∷ Held address} 36 40 13
+            (RicherRuns.load_bytes (2 ^ 3) ((one.registers.x 10 % 2 ^ 64 + 16) % 2 ^ 64) one.bytes)
+            a (is_aligned, refl, omega only is_low, refl) (word 3 (omega only)) refl refl
+            (rw second_read may.1)
+            refl
+            (rw (second_read, a.has_ram, same_load_bytes 8 (address + 16) ram, holds_words.1)
+              (omega only bounds))
+            refl
+            λ two b.
+              let (got_b, (got_a, (nine_b, _))) = b.has in
+              Entering.sets {readable = readable} {writable = writable} Goal at sp {value = place}
+                {i = sum add 12 12 9}
+                {known = (13, entry.target) ∷ Held address} 40 44 12 _
+                (Entering.keeping {image = image} {readable = readable} {writable = writable} Goal
+                  at sp (λ all. (all.0, all.1.1)) b)
+                (is_aligned, refl, omega only is_low, refl) (word 4 (omega only)) refl refl tt refl
+                (rw (got_a, nine_b) (omega only place_low)) refl
+                λ three c.
+                  let (got_p, (got_t, (nine_c, _))) = c.has in
+                  Entering.sets {readable = readable} {writable = writable} Goal at sp
+                    {value = target} {i = sum add 13 13 9}
+                    {known = (12, place) ∷ Held address} 44 48 13 _
+                    (Entering.keeping {image = image} {readable = readable} {writable = writable}
+                      Goal at sp (λ all. (all.0, all.1.1)) c)
+                    (is_aligned, refl, omega only is_low, refl) (word 5 (omega only)) refl refl tt
+                    refl (rw (got_t, nine_c) (omega only bounds)) refl
+                    λ four_ d.
+                      let (got_target, (got_place, (nine_d, (ten_d, rest_d)))) = d.has in
+                      let goes_there : (four_.registers.x 12 % 2 ^ 64 + 0) % 2 ^ 64 ≡ place =
+                        rw got_place (omega only place_low) in
+                      Asking.stores_one {readable = readable} {writable = writable} Goal at sp
+                        is_aligned is_low {a = target} {start = place} {place = place}
+                        {offset = 0} {ram = ram} 12 13 12 d (omega only) (word 6 (omega only)) refl
+                        (refl, refl) (refl, refl) (omega only place_low) may.2
+                        λ five e.
+                          let ten_e : five.registers.x 10 % 2 ^ 64 ≡ address = e.has.1.1.1.0 in
+                          let stored_now = stored 8 place target ram in
+                          Entering.sets {readable = readable} {writable = writable} Goal at sp
+                            {value = address + 24}
+                            {i = richer (sum_constant true false false 24 10 10)}
+                            {known = (9, base) ∷ (11, end) ∷ Kept} 52 56 10 _
+                            (Entering.keeping {image = image} {readable = readable}
+                              {writable = writable} Goal at sp
+                              (λ all. (all.1.1.0, (all.1.1.1.1.0, all.1.1.1.1.1)))
+                              e)
+                            (is_aligned, refl, omega only is_low, refl) (word 7 (omega only)) refl
+                            refl tt refl (rw ten_e (omega only (bounds, end_is_low))) refl
+                            λ six f.
+                              let (ten_f, (nine_f, (eleven_f, kept_f))) = f.has in
+                              Entering.step {readable = readable} {writable = writable} Goal at sp
+                                {i = branch 67108856} f.at (omega only is_aligned)
+                                (word 8 (omega only)) refl refl tt
+                                (rest _ (record {
+                                  at = rw f.at (omega only is_low);
+                                  has_sp = f.has_sp;
+                                  has = (nine_f, (ten_f, (eleven_f, kept_f)));
+                                  has_ram = f.has_ram;
+                                }))
+
+  -- From the test.
+  turns : (first : ℕ → ℕ) (entries : List Entry) (address : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers)
+      → IsListed readable writable first base end entries address
+      → Is 6 (Held address) ram now
+      → ((word : ℕ) → word + 8 ≤ end → load 8 word ram ≡ load 8 word first)
+      → ((after : Cpu Registers) → Is 15 Kept (filled_in base entries ram) after → Does after)
+      → Does now
+  turns _ [] address ram now at_end knows _ rest =
+      tests address ram now (omega only at_end) knows
+        (λ _ after b.
+          rest after (record {
+            at = b.at;
+            has_sp = b.has_sp;
+            has = b.has.1.1.1;
+            has_ram = b.has_ram;
+          }))
+        λ short _ _. absurd (omega only (short, at_end))
+  turns first (entry ∷ others) address ram now (may, holds_words, bounds, listed) knows unchanged
+        rest =
+      tests address ram now (omega only bounds) knows
+        (λ is_end _ _. absurd (omega only (is_end, bounds)))
+        λ _ after b.
+          fills_one entry address ram after may
+            (unchanged address (omega only bounds) ∙ holds_words.0,
+              unchanged (address + 16) (omega only bounds) ∙ holds_words.1)
+            (omega only bounds, omega only bounds) b
+            λ next c.
+              turns first others (address + 24) _ next listed c
+                (λ word below.
+                  load_unchanged 8 word
+                    (stored_writes 8 (base + entry.place) (base + entry.target) ram)
+                    (omega only (below, bounds))
+                  ∙ unchanged word below)
+                rest
+
+  -- The whole part: the three addresses, then the turns.
+  pub fills_pointers : {now : Cpu Registers} (ram : ℕ → ℕ) (entries : List Entry) (address : ℕ)
+      → Points image at 9 base
+      → Points image (at + 8) 10 address
+      → Points image (at + 16) 11 end
+      → IsListed readable writable ram base end entries address
+      → Is 0 Kept ram now
+      → ((after : Cpu Registers) → Is 15 Kept (filled_in base entries ram) after → Does after)
+      → Does now
+  fills_pointers ram entries address one two three listed knows rest =
+      Asking.points {readable = readable} {writable = writable} Goal at sp is_aligned is_low
+        {place = base} 0 9 knows (omega only) refl
+        (subst (λ (place : ℕ). Points image place 9 base) (omega only) one)
+        λ _ a.
+          Asking.points {readable = readable} {writable = writable} Goal at sp is_aligned is_low
+            {place = address} 2 10 a (omega only) refl two
+            λ _ b.
+              Asking.points {readable = readable} {writable = writable} Goal at sp is_aligned
+                is_low {place = end} 4 11 b (omega only) refl three
+                λ now c.
+                  turns ram entries address ram now listed (record {
+                      at = c.at;
+                      has_sp = c.has_sp;
+                      has = (c.has.1.1.0, (c.has.1.0, (c.has.0, c.has.1.1.1)));
+                      has_ram = c.has_ram;
+                    })
+                    (λ _ _. refl) rest

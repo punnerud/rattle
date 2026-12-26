@@ -3,6 +3,11 @@
 -- The start's refusals: `runtime/specs/Begin.antt`'s `gives_up`. The message goes on the stack, one `write` of it to
 -- file 2 is asked for, and whatever `write` answers, the next word is the trap. `Refuses` says just that and no more:
 -- it has no constructor for arriving, none for any other call, and after the call only the trap.
+--
+-- What that says of the exit: a start that refuses ends in the trap, not in `exit`, so it has no status. `write` is
+-- asked for once and may never come back; if it does, the next word branches to the runtime's `brk`, and there the
+-- kernel ends the process as `IsDarwin.overflows` says it does at that word. Nothing says the message was written, in
+-- part or at all, nor what the process that started this one is told.
 
 use Arm64.Execute
 use Arm64.RicherRuns
@@ -19,11 +24,12 @@ from Arm64.Decode use Instr, branch, decode, decode_more, movk, movz, richer
 from Arm64.Execute use execute
 from Arm64.State use Registers
 from Arm64.Execute use signed
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Lemmas.Carried use runs_code
 from Rattle.arm64_darwin.specs.Lemmas.Early use
-    Early, Keeps, Within, asks, cpu_in, gives_up, runs_one, view
+    Judged, Keeps, Refusal, Within, bytes_of, cpu_in, gives_up, message, runs_one, says, spread, view,
+    write_row
 from Rattle.arm64_darwin.specs.Lemmas.Kickoff use running
 from Rattle.arm64_darwin.specs.Lemmas.Library use without
 from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear, near_calls
@@ -45,25 +51,15 @@ from RattleFunction.Processor use Cpu, Image, Rights, plain
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use is_some
-from RattleThreads.Kernel use Transfer, ends_process, finds_transfer, kernel_writes
+from RattleThreads.Kernel use Transfer, bytes_in, ends_process, finds_transfer, kernel_writes
 from RattleThreads.Machine use Host, Process, entered
 from native.Bool use eqb
+from native.List use length, take
 from std.Bool use Bool, false, false≢true, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
-
--- What the call of `write` asks of the kernel: the file in X0, and X2 bytes from X1.
-abbrev pub write_row : (x : ℕ → ℕ) → Transfer
-write_row x = record {
-  name = "write";
-  arguments = [ int (x 0), x 2 ];
-  sent = [ Write.reads (x 1) (x 2) ];
-  unshown = 0;
-  filled = [];
-  lent = none;
-}
 
 abbrev pub count : List ℕ → ℕ
 count [] = 0
@@ -113,6 +109,77 @@ written_holds place (first ∷ rest) ram small =
           (written_outside (place + 8) rest inner (place + i) (inl (omega only (below)))) in
     (same ∙ omega only (load-stored 8 place first ram, small.0),
       written_holds (place + 8) rest inner small.1)
+
+-- ## The text, byte by byte
+
+mod _ (bytes : ℕ → ℕ) (small : (address : ℕ) → bytes address < 256) where
+  loaded_bytes : (count place : ℕ) → bytes_in bytes place count ≡ spread count (load count place bytes)
+  unfolding load
+  loaded_bytes zero _ = refl
+  loaded_bytes (suc count) place =
+      let low : ℕ = bytes place % 256 in
+      let rest : ℕ = load count (place + 1) bytes in
+      let head : bytes place ≡ (low + 256 * rest) % 256 = omega only (small place) in
+      let tail : rest ≡ (low + 256 * rest) / 256 = omega only (small place) in
+      let next : load count (suc place) bytes ≡ rest =
+        ap (λ (at : ℕ). load count at bytes) (omega only) in
+      let more : bytes_in bytes (suc place) count ≡ spread count ((low + 256 * rest) / 256) =
+        loaded_bytes count (suc place) ∙ ap (spread count) (next ∙ tail) in
+      ap (λ (first : ℕ). first ∷ bytes_in bytes (suc place) count) head
+      ∙ ap (λ (others : List ℕ). (low + 256 * rest) % 256 ∷ others) more
+
+  joined : (first place more : ℕ)
+      → bytes_in bytes place (first + more)
+        ≡ bytes_in bytes place first ++ bytes_in bytes (place + first) more
+  joined zero place more =
+      let nothing : zero + more ≡ more = omega only in
+      let unmoved : place ≡ place + zero = omega only in
+      ap (λ (n : ℕ). bytes_in bytes place n) nothing
+      ∙ ap (λ (at : ℕ). bytes_in bytes at more) unmoved
+  joined (suc first) place more =
+      let shifted : suc place + first ≡ place + suc first = omega only in
+      let counted : suc first + more ≡ suc (first + more) = omega only in
+      ap (λ (n : ℕ). bytes_in bytes place n) counted
+      ∙ ap (λ (others : List ℕ). bytes place ∷ others)
+          (joined first (suc place) more
+            ∙ ap (λ (at : ℕ). bytes_in bytes (suc place) first ++ bytes_in bytes at more) shifted)
+
+  taken : (first place more : ℕ)
+      → bytes_in bytes place first ≡ take first (bytes_in bytes place (first + more))
+  taken zero _ _ = refl
+  taken (suc first) place more =
+      ap (λ (others : List ℕ). bytes place ∷ others) (taken first (suc place) more)
+      ∙ (let same : suc (first + more) ≡ suc first + more = omega only in
+          ap (λ (n : ℕ). take (suc first) (bytes_in bytes place n)) same)
+
+  holds_bytes : (words : List ℕ) (place : ℕ) → Holds_text place words bytes
+      → bytes_in bytes place (8 * count words) ≡ bytes_of words
+  holds_bytes [] _ _ = refl
+  holds_bytes (first ∷ rest) place (is_first, others) =
+      let one : bytes_in bytes place 8 ≡ spread 8 first =
+        loaded_bytes 8 place ∙ ap (spread 8) is_first in
+      let split : 8 * count (first ∷ rest) ≡ 8 + 8 * count rest = omega only in
+      ap (λ (n : ℕ). bytes_in bytes place n) split
+      ∙ joined 8 place (8 * count rest)
+      ∙ ap (λ (front : List ℕ). front ++ bytes_in bytes (place + 8) (8 * count rest)) one
+      ∙ ap (λ (back : List ℕ). spread 8 first ++ back) (holds_bytes rest (place + 8) others)
+
+  holds_message : (words : List ℕ) (place length : ℕ) → length ≤ 8 * count words
+      → Holds_text place words bytes
+      → bytes_in bytes place length ≡ message words length
+  holds_message words place length short there =
+      let whole : length + (8 * count words - length) ≡ 8 * count words = omega only (short) in
+      taken length place (8 * count words - length)
+      ∙ ap (λ (n : ℕ). take length (bytes_in bytes place n)) whole
+      ∙ ap (λ (all : List ℕ). take length all) (holds_bytes words place there)
+
+-- Each of the three is as long as the start says, and no longer than its words.
+abbrev pub message_length : {words : List ℕ} {size : ℕ}
+    → Refusal words size
+    → (length (message words size) ≡ size) × (size ≤ 8 * count words)
+message_length Refusal.no_signal = (refl, omega only)
+message_length Refusal.no_number = (refl, omega only)
+message_length Refusal.no_stack = (refl, omega only)
 
 -- ## What a refusal does
 
@@ -201,22 +268,28 @@ mod _ (quiet : Quiet) (moves_sp : (address from to : ℕ) → Bool)
       (Arrived : (mapped : ℕ → Bool) → Cpu Registers → Type 0)
       {readable writable : (address : ℕ) → Bool}
       {text : List ℕ} {bytes : ℕ}
+      (which : Refusal text bytes)
       {now : Process (processor_of (starting_chip moves_sp quiet) abi)} {registers : Registers}
       → ImageIsRead host.image readable
       → ((mapped : ℕ → Bool) → Within host mapped (plain readable writable))
       → ((last : Registers) → HasWord host.image last.pc break_word
           → host.kernel.service_at last ≡ some (ends_process overflowed))
       → Refuses text bytes now registers
-      → Early host Arrived now registers
+      → Judged host Arrived false now registers
   unfolding decode decode_more decode_richer
-  refused Arrived image_is_read can traps (goes rights within may next) =
+  refused Arrived which image_is_read can traps (goes rights within may next) =
       runs_one rights within may
-        λ after stepped following keeps.
-          refused Arrived image_is_read can traps (next after stepped following keeps)
-  refused Arrived {readable = readable} {writable = writable} {now = now} {registers} image_is_read
-        can traps (writes {back = back} {trap} jump has_trap is_asked _ _ _ comes_back) =
-      asks (finds_transfer λ _. some (write_row λ n. registers.x n % 2 ^ 64)) is_asked tt
-        (λ _ never. absurd (false≢true never))
+        λ after stepped following keeps waited.
+          refused Arrived which image_is_read can traps (next after stepped following keeps)
+  refused Arrived {readable = readable} {writable = writable} {text = text} {bytes = length_of_it}
+        which {now = now} {registers} image_is_read can traps
+        (writes {back = back} {trap} jump has_trap is_asked file size there comes_back) =
+      let long = message_length which in
+      says which (λ n. registers.x n % 2 ^ 64) is_asked file (size ∙ sym long.0)
+        (λ small.
+          ap (λ (n : ℕ). bytes_in (view host now) (registers.x 1 % 2 ^ 64) n) size
+          ∙ holds_message (view host now) small text (registers.x 1 % 2 ^ 64) length_of_it long.1
+              there)
         λ result later way after resumed bytes.
           let at : after.pc ≡ back = comes_back result after resumed in
           let cpu : Cpu Registers = cpu_in host later after in

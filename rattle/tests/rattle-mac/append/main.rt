@@ -1,36 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 #![dialect(Rust)]
 
-//! `write_vectored_with` with `RWF_APPEND`, on files that weren't opened to append. macOS has no such flag, so std
-//! makes it of other calls. Two writers at once must not write over each other.
+//! Files opened to append. Two writers at once must not write over each other, whether they share one open file,
+//! have one each, or are two processes.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
 use std::os::darwin::process::Command;
-use std::os::fd::AsRawFd;
 use std::thread;
 
 const LINES: usize = 5000;
-const APPEND: u32 = 0x10;
-const CURSOR: usize = usize::MAX;
 
-fn append(file: &File, text: &[u8], offset: usize) -> bool {
-    let (left, right) = text.split_at(1);
-    let parts = [IoSlice::new(left), IoSlice::new(right)];
-    matches!(io::write_vectored_with(file.as_raw_fd() as u32, &parts, offset, APPEND), Ok(count) if count == text.len())
+fn append(mut file: &File, text: &[u8]) -> bool {
+    file.write_all(text).is_ok()
 }
 
-fn many(file: &File, line: &[u8], offset: usize) -> bool {
+fn append_parts(mut file: &File, text: &[u8]) -> bool {
+    let (left, right) = text.split_at(1);
+    matches!(file.write_vectored(&[IoSlice::new(left), IoSlice::new(right)]), Ok(count) if count == text.len())
+}
+
+fn many(file: &File, line: &[u8]) -> bool {
     let mut good = true;
     for _ in 0..LINES {
-        good &= append(file, line, offset);
+        good &= append(file, line);
     }
     good
 }
 
-fn writable(path: &str) -> io::Result<File> {
-    OpenOptions::new().write(true).open(path)
+fn appending(path: &str) -> io::Result<File> {
+    OpenOptions::new().read(true).append(true).open(path)
 }
 
 /// How many whole lines of each writer the file has, and how many bytes.
@@ -42,45 +42,46 @@ fn count(path: &str) -> io::Result<(usize, usize, usize)> {
 
 fn main() -> io::Result<()> {
     let arguments: Vec<String> = env::args().collect();
-    if arguments.len() == 3 {
-        let offset = if arguments[2] == "cursor" { CURSOR } else { 0 };
+    if arguments.len() == 2 {
         let line: &[u8] = if arguments[1] == "a" { b"aaaaaaa\n" } else { b"bbbbbbb\n" };
-        std::process::exit(if many(&writable("lines")?, line, offset) { 0 } else { 1 });
+        if !many(&appending("lines")?, line) {
+            panic!("an append failed");
+        }
+        return Ok(());
     }
     let program = env::current_exe()?;
     let program = program.to_str().unwrap();
-    for (name, offset) in [("cursor", CURSOR), ("offset", 0)] {
+    for name in ["shared", "separate"] {
         File::create("lines")?;
-        let file = writable("lines")?;
+        let first = appending("lines")?;
+        let second = if name == "shared" { first.try_clone()? } else { appending("lines")? };
         let (mut one, mut two) = (false, false);
         thread::scope(|scope| {
-            scope.spawn(|| one = many(&file, b"aaaaaaa\n", offset));
-            scope.spawn(|| two = many(&file, b"bbbbbbb\n", offset));
+            scope.spawn(|| one = many(&first, b"aaaaaaa\n"));
+            scope.spawn(|| two = many(&second, b"bbbbbbb\n"));
         });
         println!("threads {name} {one} {two} {:?}", count("lines")?);
-
-        File::create("lines")?;
-        let mut first = Command::new(program).args(&["a", name]).spawn()?;
-        let mut second = Command::new(program).args(&["b", name]).spawn()?;
-        let done = (first.wait()?.code(), second.wait()?.code());
-        println!("processes {name} {done:?} {:?}", count("lines")?);
     }
 
-    // At the cursor it moves to the end of what was written. At an offset it stays.
+    File::create("lines")?;
+    let mut first = Command::new(program).args(&["a"]).spawn()?;
+    let mut second = Command::new(program).args(&["b"]).spawn()?;
+    let done = (first.wait()?.code(), second.wait()?.code());
+    println!("processes {done:?} {:?}", count("lines")?);
+
+    // Every write goes to the end, wherever the position was, and leaves the position there.
     fs::write("small", b"0123")?;
-    let mut file = OpenOptions::new().read(true).write(true).open("small")?;
+    let mut file = appending("small")?;
     file.seek(SeekFrom::Start(1))?;
-    println!("offset {} {}", append(&file, b"45", 0), file.stream_position()?);
-    println!("cursor {} {}", append(&file, b"67", CURSOR), file.stream_position()?);
-    let appending = OpenOptions::new().append(true).open("small")?;
-    println!("opened to append {} {}", append(&appending, b"89", 0), append(&appending, b"ab", CURSOR));
-    file.write_all(b"X")?;
+    println!("one buffer {} {}", append(&file, b"45"), file.stream_position()?);
+    file.seek(SeekFrom::Start(0))?;
+    println!("two buffers {} {}", append_parts(&file, b"67"), file.stream_position()?);
     println!("{:?}", fs::read_to_string("small")?);
     // A file that was opened to read stays that.
-    println!("opened to read {}", append(&File::open("small")?, b"no", 0));
-    // One that has no name any more can't be appended to in one step, so it isn't at all.
+    println!("opened to read {}", append(&File::open("small")?, b"no"));
+    // One that has no name any more is still appended to.
     fs::remove_file("small")?;
-    println!("removed {}", append(&file, b"no", 0));
+    println!("removed {}", append(&file, b"89"));
     let mut text = String::new();
     file.seek(SeekFrom::Start(0))?;
     file.read_to_string(&mut text)?;

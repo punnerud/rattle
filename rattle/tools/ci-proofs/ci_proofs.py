@@ -25,7 +25,7 @@ import one_step, own_checks, pin
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.realpath(HERE + "/../../..")
 ARM64 = REPO + "/rattle/compiler/backend/arm64"
-PARTS = ("arm64", "recheck", "hardware")
+PARTS = ("arm64", "recheck", "hardware", "darwin")
 FROM_NOTHING, TOGETHER = os.environ.get("FROM_NOTHING") == "yes", os.environ.get("PUT_TOGETHER") == "yes"
 with open(one_step.__file__, "rb") as f: STEP = hashlib.file_digest(f, "sha256").hexdigest()
 # Only when they are named: the x86-64 theorems of the compiler's other crates, and what two scripts prove on ARM64.
@@ -39,7 +39,7 @@ X86 = "heap assembler object runtime hosted adapters x64_backend codegen macho_i
 UNPROVED = {}
 X86_TOPS = ("compiler/cli/rattle", "compiler/backend/link", "compiler/resolve")
 AXIOMS = {"rattle": ["antt"]}  # what BUILD.bazel lets a crate assume. The step isn't given it, so it must do without.
-GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 12, "o3-wrong": 10, "quick-theorems": 4, "quick-wrong": 10}
+GROUPS = {"arm64-theorems": 4, "arm64-wrong": 4, "x86-theorems": 4, "x86-all": 12, "x86-tests": 8, "x86-shared": 12, "o3-wrong": 10, "quick-theorems": 4, "quick-wrong": 10, "darwin-wrong": 6}
 # Seconds on a busy Mac with one thread, from our logs. They only decide which steps go together.
 SECONDS = {"x64_backend": 600, "layout": 520, "runtime": 410, "recipes": 290, "assembler": 260, "link": 260, "object": 200,
            "arm64_theory": 140, "table_listings": 135, "tables": 100, "resolve": 1260, "rattle": 510, "cli": 225, "macho": 192, "codegen": 210}
@@ -52,6 +52,8 @@ SINGLE = {"odd_code": "code of one byte that can be loaded", "word_with_stub": "
 SEVERAL = {"wrong_limits": ("a constant", ("WRONG_LIMITS", "WRONG_ENCODER", "WRONG_WRITER")), "wrong_programs": ("a program", ("WRONG_PROGRAMS", "WRONG_CODE")),
            "wrong_routines": ("the runtime", ("WRONG_ROUTINES",)), "wrong_steps": ("macOS's machine code", ("WRONG_STEPS",)),
            "wrong_races": ("several threads", ("WRONG_RACES",)), "wrong_macos": ("macOS", ("WRONG_MACOS",)), "order": ("order/", ("WRONG_ORDER",))}
+# Part `darwin`: the wrong variants of arm64_darwin, which their own script tries. A job gives it some of their names.
+DARWIN = ARM64 + "/darwin/tests/wrong.py"
 # How a row of the baseline's script ends that is wrong and still accepted, and the seconds for a variant by the crate of its last step.
 NO_ORDER = "says nothing of order"
 LAST_STEP = {"arm64_theory": 150, "codegen": 170, "arm64_theorems": 20, "runtime": 180, "adapters": 105}
@@ -467,8 +469,36 @@ def guess(prove, crate):
     return SECONDS.get(crate) or 10 + size_of(folder_of(prove.CRATES[crate][0])) / 5000 * (2 if is_big(prove, crate) else 1)
 
 
+@functools.cache
+def darwin_rows():
+    """The tables of darwin/tests/wrong.py: its own lines make them, from the first up to its first proof."""
+    with open(DARWIN) as f: text = f.read()
+    its = {}
+    exec(compile(text[text.index("\nS, D, M = "):text.index("\nproof = prove.Proof")], DARWIN, "exec"), its)
+    return its
+
+
+def darwin_names(): return [*darwin_rows()["controls"], *darwin_rows()["wrong"], "alarms"]
+
+
+def darwin_step(name):
+    """A row that brings a reason is held as a control: the judge can't tell what its refusal shows."""
+    its = darwin_rows()
+    if name == "alarms": return "darwin alarms silent"
+    if name in its["controls"]: return f"darwin control accepted: {name}"
+    return f"darwin row held as a control: {name}" if len(its["wrong"][name]) > 4 else f"darwin wrong one refused: {name}"
+
+
+def darwin_weight(name):
+    """Seconds on an M1: 22 for a row, and 26 where the writer of the file changes."""
+    if name == "alarms": return 30
+    its = darwin_rows()
+    return 26 if (its["controls"].get(name) or its["wrong"][name])[0].startswith("image/") else 22
+
+
 def group(prove, job):
     kind, number = re.fullmatch(r"(.*)-(\d+)", job).groups()
+    if kind == "darwin-wrong": return split(darwin_names(), GROUPS[kind], darwin_weight)[int(number) - 1]
     if kind in ("x86-all", "x86-tests", "x86-shared"): return split(list(prove.THEOREMS), GROUPS[kind], lambda c: guess(prove, c))[int(number) - 1]
     if kind == "arm64-wrong": return split(changes(prove), GROUPS[kind], lambda c: weight_of(prove, c))[int(number) - 1]
     return split(list(prove.THEOREMS), GROUPS[kind], lambda c: SECONDS.get(c, 60))[int(number) - 1]
@@ -492,6 +522,7 @@ def jobs(parts):
            "x86-tests": ["x86-ground", *(f"x86-tests-{i + 1}" for i in range(GROUPS["x86-tests"]))],
            "o3": ["o3-ground", "o3-theorems", *(f"o3-wrong-{i + 1}" for i in range(GROUPS["o3-wrong"])), "o3-recheck"],
            "quick": ["quick-ground", *(f"{k}-{i + 1}" for k in ("quick-theorems", "quick-wrong") for i in range(GROUPS[k])), "quick-recheck"],
+           "darwin": ["arm64-ground", *(f"darwin-wrong-{i + 1}" for i in range(GROUPS["darwin-wrong"]))],
            "recheck": ["recheck"], "hardware": ["hardware"], "library": ["library"]}
     return list(dict.fromkeys(j for p in parts for j in own[p]))
 
@@ -501,6 +532,7 @@ def steps_of(job):
     if job in own_checks.JOBS: return own_checks.steps(job)
     if job == "library": return library_steps()
     if job.split("-")[0] in SCRIPTS: return script_steps(job)
+    if job.startswith("darwin-wrong-"): return [darwin_step(n) for n in group(None, job)]
     prove = load()
     if job.startswith("x86"): for_x86(prove, kind_of(job))
     side = job.split("-")[0]
@@ -737,8 +769,9 @@ def measured(result, note=lambda crate, step, code: None, kept=None):
 
 
 def may_keep(job):
-    """Jobs whose steps a later run may take. The wrong variants always run, and `recheck` always reads all terms."""
-    return re.search(r"-(ground|theorems|all|shared)(-|$)|^x86-tests-", job) is not None
+    """Jobs whose steps a later run may take. The wrong variants always run, but for those of part `darwin`, and `recheck` always reads
+    all terms."""
+    return re.search(r"-(ground|theorems|all|shared)(-|$)|^x86-tests-|^darwin-wrong-", job) is not None
 
 
 class Lines(io.TextIOBase):
@@ -958,6 +991,77 @@ def wrong(prove, tree, job, result):
     if bad: raise prove.Surprise(f"wrong variants that failed or show nothing, with the reasons in the log: {'; '.join(bad)}")
 
 
+def darwin_base(prove, proof, kept):
+    """What every row of darwin/tests/wrong.py rests on: the compiler, the key of arm64_darwin's contracts, which has all that is below
+    the crate, the files of the two crates whose texts rows change, and the lines that try a row and judge it."""
+    seen = []
+    run, prove.run = prove.run, lambda words, cwd: (seen.append((words, cwd)), (0, ""))[1]
+    try: proof.contracts("arm64_darwin")
+    finally: prove.run = run
+    found = kept.key(*seen[-1])
+    if not found: return None
+    files = {}
+    for crate in (os.path.dirname(os.path.dirname(DARWIN)), ARM64 + "/../macho"):
+        for at, _, names in os.walk(os.path.realpath(crate)):
+            for n in names:
+                p = os.path.join(at, n)
+                if p != os.path.realpath(DARWIN) and "__pycache__" not in p: files[os.path.relpath(p, REPO)] = sum_of(p)
+    with open(DARWIN) as f: text = f.read()
+    checker = hashlib.sha256(text[text.index("\nproof = prove.Proof"):].encode()).hexdigest()
+    return [found[0], sorted(files.items()), checker, sum_of(ARM64 + "/refused.py"), STEP]
+
+
+def darwin_key(base, name):
+    its = darwin_rows()
+    row = [its["alarms"], its["rings"]] if name == "alarms" else [its["controls"].get(name) or its["wrong"][name], name in its["premises"], name in its["controls"]]
+    return hashlib.sha256(json.dumps([base, name, row], default=sorted).encode()).hexdigest()
+
+
+def darwin_wrong(prove, tree, job, result):
+    """Runs darwin/tests/wrong.py, as it is, for the job's rows. A row that an earlier run saw with the same key is taken from it."""
+    proof, kept = prove.Proof(tree, prove.OUT + "/proved"), result.keeps
+    prove.run = measured(result)
+    proof.logic()
+    base = kept and darwin_base(prove, proof, kept)
+    keys, todo = {}, []
+    for name in group(prove, job):
+        entry = f"darwin row {name}"
+        keys[name] = base and darwin_key(base, name)
+        old = kept and kept.old.get(entry)
+        if old and keys[name] and old["key"] == keys[name] and old.get("step") == STEP:
+            with result.lock: result.has["reused"][entry] = old["run"]
+            kept.note(entry, old)
+            print(f"  {name}: from run {old['run']}", flush=True)
+            result.step(darwin_step(name))
+            continue
+        todo.append(name)
+        if kept:
+            with result.lock:
+                result.has["anew"][entry] = ("there is no earlier run to take from" if not kept.earlier else "the earlier run has no result of it"
+                                             if entry not in kept.all else "the row, a file that it rests on or the checker has changed")
+    if not todo: return
+    good, alarm = {}, []
+    def see(line):
+        for name in todo:
+            if line.startswith((f"ok  {name}: ", f"BAD {name}: ")): good[name] = line.startswith("ok ")
+        if re.fullmatch(r"\d+ errors", line) or line.startswith(("ALARM: ", "BROKEN: ")): alarm.append(line)
+        if "alarms" in todo and line.startswith(("passed: ", "FAILED: ")): good["alarms"] = not alarm
+    old, sys.argv = sys.argv, [DARWIN, prove.OUT, *todo]
+    try:
+        with contextlib.redirect_stdout(Lines(sys.stdout, see)):
+            with open(DARWIN) as f: code = compile(f.read(), DARWIN, "exec")
+            exec(code, {"__file__": DARWIN, "__name__": "__main__"})
+    except SystemExit as e:
+        if isinstance(e.code, str): raise prove.Surprise(f"wrong.py: {e.code}")
+    finally: sys.argv = old
+    for name in todo:
+        result.step(darwin_step(name), "accepted" if good.get(name) else "shows nothing" if name in good else "not tried")
+        if kept and keys[name] and good.get(name):
+            kept.note(f"darwin row {name}", {"run": result.has["run"], "commit": result.has["commit"], "from_nothing": FROM_NOTHING, "step": STEP,
+                                             "key": keys[name], "exact": "", "said": False, "files": {}, "reads": {}})
+    if bad := [n for n in todo if not good.get(n)]: raise prove.Surprise(f"wrong variants that failed or show nothing, with the reasons in the log: {'; '.join(bad)}")
+
+
 def model(prove, result):
     """The second half of prove.py's wrong_model, which --slow asks for. The first half needs an ARM64 Mac."""
     prove.run = measured(result)
@@ -1025,13 +1129,14 @@ def run(job, out):
     if os.path.exists(out + "/used.json"): result.has["used"] |= json.load(open(out + "/used.json"))
     tree = prove.OUT + "/tree"
     try:
-        if job.startswith("arm64") and job != "arm64-model":
+        if job.startswith(("arm64", "darwin")) and job != "arm64-model":
             prove.only_contracts(); prove.lay_out(tree); prove.fits_together(tree)
         if job == "arm64-ground": ground(prove, prove.Proof, tree, result); own_checks.run_mac_tables(result, prove)
         elif job.endswith("-recheck"): recheck(prove, result, job.split("-")[0])
         elif job.split("-")[0] in SCRIPTS: run_script(job, out, result)
         elif job == "arm64-model": model(prove, result)
         elif job.startswith("arm64-wrong-"): wrong(prove, tree, job, result)
+        elif job.startswith("darwin-wrong-"): darwin_wrong(prove, tree, job, result)
         elif job == "hardware": hardware(prove, result)
         elif job == "recheck": recheck(prove, result)
         elif job == "x86-original": own_checks.run_original(result)
@@ -1094,6 +1199,7 @@ def on_main(run, repo):
 def earlier(job, folder):
     """What the newest run with this very compiler left of the job. To put a check together it is the run with the most steps that count.
     A fault here only means that all steps run."""
+    if job.startswith("darwin-wrong-"): return earlier_rows(job, folder)
     import tools
     repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
     def said_by(run):
@@ -1131,6 +1237,36 @@ def earlier(job, folder):
         print(f"::warning::{job}: an earlier run couldn't be read, so every step runs: {e} {getattr(e, 'stderr', '') or ''}")
     shutil.rmtree(folder, ignore_errors=True)
     print(f"{job}: no earlier run with this compiler has steps to take")
+
+
+def earlier_rows(job, folder):
+    """The rows of part `darwin` that the newest finished runs with this very compiler saw. Rows move between the jobs when one is added,
+    so each job reads all of their results. Nothing but the results is read."""
+    import tools
+    kept = {}
+    try:
+        repo, own = os.environ["GITHUB_REPOSITORY"], sum_of(os.environ["RATTLE"])
+        for i in range(GROUPS["darwin-wrong"]):
+            name = f"darwin-wrong-{i + 1}"
+            first = [pin.pin()["run"]] if TOGETHER else []
+            for run in dict.fromkeys([*first, *tools.runs_with(f"result-{name}", repo)]):
+                if run == os.environ["RUN"]: continue
+                try:
+                    if TOGETHER and run not in first and not on_main(run, repo): continue
+                    shutil.rmtree(folder, ignore_errors=True)
+                    tools.download(run, f"result-{name}", folder + "/said", repo)
+                    with open(f"{folder}/said/{name}.json") as f: said = json.load(f)
+                except (OSError, ValueError, subprocess.SubprocessError) as e: print(f"  run {run} has no result to read any more: {e}"); continue
+                if (said["job"], said["run"], said["used"].get("rattle")) != (name, run, own) or not said.get("finished"): continue
+                for entry, it in said.get("kept", {}).items():
+                    if not TOGETHER or counts({"run": run, **it}): kept.setdefault(entry, {"run": run, **it})
+                break
+    except (Exception, SystemExit) as e: print(f"::warning::{job}: earlier runs couldn't be read, so rows run: {e}")
+    shutil.rmtree(folder, ignore_errors=True)
+    if not kept: print(f"{job}: no earlier run with this compiler has rows to take"); return
+    os.makedirs(folder)
+    with open(folder + "/result.json", "w") as f: json.dump({"run": "", "used": {"rattle": own}, "kept": kept}, f)
+    print(f"{job}: earlier runs have {len(kept)} rows by the same compiler")
 
 
 def unpack(archive, out, sum=None):
@@ -1335,7 +1471,12 @@ def verdict(parts, folder, needs):
           + (f"**Run {its['run']} ended red, in jobs that no run takes from, those with wrong variants and the second checks, and in no other.** Nothing was taken from them, and all of those of the parts named here ran now:\n\n"
              + "".join(f"- `{n}`: {why}\n" for n, why in its["red"].items()) + "\n" if its.get("red") else "") if TOGETHER else
           f"The proofs were checked by a `rattle` for x86-64 Linux with the sum {tools['rattle']}, which {built} for that commit. ")
-    said = [f"## {head}", "", f"Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
+    # A run with no fault ends green. Whether it was the full check is said apart from that: here, as an output, and in the name of the job `answer`.
+    full_check = "yes" if is_full and not found else "no"
+    if to := os.environ.get("GITHUB_OUTPUT"):
+        short = "FAILED" if found else f"ACCEPTED, {reused} of {count} steps reused, {'the full check' if is_full else 'no full check from nothing'}"
+        with open(to, "a") as f: f.write(f"said={short}\nfull={full_check}\n")
+    said = [f"## {head}", "", f"full: {full_check}. Commit {commit}. {sum(map(len, want.values()))} steps expected in {len(want)} jobs, {len(found)} faults.", "",
             by +
             "**The compiler that we ship for the Mac didn't run here, so a pass says nothing about that binary.**", ""]
     for part, (path, about, _) in SCRIPTS.items():
@@ -1354,8 +1495,7 @@ def verdict(parts, folder, needs):
     print("\n".join(said))
     if to := os.environ.get("GITHUB_STEP_SUMMARY"):  # GitHub takes 1 MiB of it at most
         with open(to, "a") as f: f.write("\n".join(said + (each if reused and len("\n".join(each)) < 500_000 else [])) + "\n" + table(results)[:400_000] + "\n")
-    # 10 as in quick.py: only parts, or steps of an earlier run. One that is put together is an answer for the whole commit, and its first line says what it is.
-    sys.exit(1 if found else 0 if is_full or (TOGETHER and set(parts) >= set(PARTS)) else 10)
+    sys.exit(1 if found else 0)
 
 
 def main():

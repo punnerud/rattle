@@ -1003,15 +1003,8 @@ WRONG = [
         *[(CHANGED_LEMMA, f"changed_with_is_sound true _ _ _ (Imm.{i} _) = refused",
            f"changed_with_is_sound true op writes place (Imm.{i} number) = with_memory true op writes (Imm.{i} number) refl place") for i in ("I16", "I8")]],
      None, "arm64_performs contracts"),
-    ("a shift of memory shifts X16", CHANGED, [
-        (CHANGED, "(shift_word wide op 17 (count", "(shift_word wide op 16 (count"),
-        *[(CHANGED_LEMMA, old, new) for old, new in (
-            ("wide 17 n m from", "wide 16 n m from"), ("is_extract 17", "is_extract 16"), ("aside 17 made", "aside 16 made"),
-            ("extract_fits 17 n", "extract_fits 16 n"), ("wide 17 17 31", "wide 16 16 31"), ("wide 17 31 17", "wide 16 31 16"),
-            ("count 17 31 _ fields", "count 16 31 _ fields"), ("count 31 17 _ fields", "count 31 16 _ fields"),
-            ("one_fits wide 17 31", "one_fits wide 16 31"), ("one_fits wide 31 17", "one_fits wide 31 16"))]], None, "arm64_performs contracts"),
+    ("a shift of memory shifts X16", CHANGED_CODE, "quiet(wide, op, 17, by) };", "quiet(wide, op, 16, by) };", "arm64_performs theorem"),
     ("the encoder stores to the constant's address", CHANGED_CODE, "(false, _) | (_, 0) =>", "(false, _) | (_, 0) | (_, 1) =>", "arm64_performs theorem"),
-    ("the encoder shifts memory where a flag is read later", CHANGED_CODE, "if sets || by == 0 ||", "if by == 0 ||", "arm64_performs theorem"),
     ("with VEX a comparison keeps the flags", WORDS_FOR, "origin sets (Inst.Op _ op) f = operation_origin sets op f", "origin sets (Inst.Op _ op) f = Origin.kept", "arm64_performs contracts"),
     ("with VEX the general registers may hold anything", A + "performs/lemmas/Coded.antt", "Shows host (set_high core high) pc cpu", "Shows host (record core { gpr = high }) pc cpu", "arm64_performs contracts"),
     ("a count keeps the flags", BITS, "after_bits sets BitsOp.Lzcnt f = cond sets (after_integers f) Origin.lost", "after_bits sets BitsOp.Lzcnt f = Origin.kept", "arm64_performs contracts"),
@@ -1669,6 +1662,23 @@ WRONG = [
     ("the first line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are && (its_own || position == 0);", "o3_emit theorem"),
     ("a line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are || its_own;", "o3_emit theorem"),
     ("no line's words are looked at for X18 to X29", O + "emit/src/encode/leaving.rt", "are_low(&bytes[start..end])", "are_low(&bytes[start..start])", "o3_emit theorem"),
+    # The claim is false, not only unproved. BLSR of 0 and BLSI of 1: x86 sets CF (`bits_flags`), and the words end in `CMP d, #0`,
+    # which sets C, so the CF that they show is 0 (`shown_flag` of `after_zero_test`). Both sides were evaluated with `refl`.
+    ("CF is claimed after the lowest bit is cleared", A + "performs/src/flags.rt", [
+        (A + "performs/src/flags.rt", "BitsOp::Blsi | BitsOp::Blsr, .. } => set_if(sets, Flags { cf: false, ..INTEGERS }),", "BitsOp::Blsi | BitsOp::Blsr, .. } => set_if(sets, INTEGERS),"),
+        (form("Bits"), "after_lowest Flag.cf = Origin.lost", "after_lowest Flag.cf = Origin.set")], None, "arm64_performs contracts"),
+    ("the lowest bit is cleared and the result isn't tested", A + "performs/src/bits.rt",
+        "three(0xD1000400 + n * 32 + 16, registers(and, d, n, 16), zero_test(wide, d))", "two(0xD1000400 + n * 32 + 16, registers(and, d, n, 16))", "arm64_performs theorem"),
+    ("the lowest bit is taken alone and the source is tested", A + "performs/src/bits.rt",
+        "registers(and, d, n, 16), zero_test(wide, d)),\n            BitsOp::Blsr", "registers(and, d, n, 16), zero_test(wide, n)),\n            BitsOp::Blsr", "arm64_performs theorem"),
+    ("a shift in memory isn't tested where its flags are read", A + "performs/src/changed.rt",
+        "if sets { tested(wide, op, 17, by) } else { quiet(wide, op, 17, by) }", "quiet(wide, op, 17, by)", "arm64_performs theorem"),
+    # The claim is false, not only unproved. SHR of 1 by 1: x86's CF is the digit that went out, 1 (`shift_flags`), and the words end
+    # in `CMP X17, #0`, so the CF that they show is 0. Both sides were evaluated with `refl`.
+    ("CF is claimed after a shift in memory", A + "performs/src/flags.rt", [
+        (A + "performs/src/flags.rt", "set_if(sets, Flags { zf: true, sf: true, ..NONE }),", "set_if(sets, Flags { cf: true, zf: true, sf: true, ..NONE }),"),
+        (form("Shifts"), "after_result Flag.zf = Origin.set", "after_result Flag.cf = Origin.set\nafter_result Flag.zf = Origin.set")], None,
+        "arm64_performs contracts"),
 ]
 
 # Mistakes that these theorems don't catch, since they are about one thread. None is known now: a compare-exchange without its barrier

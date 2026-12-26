@@ -1,0 +1,145 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `sys::read` and `sys::write` give, in the words that `io.rt`'s contracts have. The Mac's layer says it in
+-- those words already.
+from RattleGenerated.Prelude use ThisTarget
+mod SysCalls {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌, min
+use Rattle.std.crate.needs {𝓁} as needs
+use Rattle.std.specs as specs
+from Rattle.std.crate.proofs.System.Io.Transfers {𝓁} use
+    buffer_starts, count_at_most, length_taken, read_counts, write_counts
+from Rattle.std.specs.System.Io use Exchange, StartsWith, count_of
+from RattleGenerated.Logic.Special {𝓁} use io_after
+from RattleIntegers.Integer use ℤ
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.List use drop, get_or, length, length-take, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub read_reads : (file : ℕ) (buffer : List ℕ) (after : List ℕ) (result : ℤ) (before now : List Exchange)
+    → (given : (reads : specs.sys.Reads file (length buffer) before now)
+        × StartsWith after reads.call × (result ≡ reads.call.result))
+    → 0 < length buffer
+    → (reads : specs.sys.Reads file (length buffer) before now)
+        × StartsWith after reads.call × (result ≡ reads.call.result)
+read_reads _ _ _ _ _ _ given _ = given
+
+pub write_writes : (file : ℕ) (bytes : List ℕ) (result : ℤ) (before now : List Exchange)
+    → (given : (writes : specs.sys.Writes file bytes before now) × (result ≡ writes.call.result))
+    → 0 < length bytes
+    → (writes : specs.sys.Writes file bytes before now)
+        × (result ≡ writes.call.result) × count_of writes.call ≤ length bytes
+write_writes _ bytes _ _ _ (writes, is) _ =
+    (writes, is, omega only (writes.at_most, length-take 0x7fff_f000 bytes))
+
+-- `sys::read` and `sys::write` ask macOS for the first `most` of what they were given.
+
+nothing : (count : ℕ) → min count 0 ≡ 0
+nothing _ = omega
+
+of_nothing : (count : ℕ) → min 0 count ≡ 0
+of_nothing _ = omega
+
+both_more : (first second : ℕ) → min (suc first) (suc second) ≡ suc (min first second)
+both_more _ _ = omega
+
+take_min : (most : ℕ) (bytes : List ℕ) → take (min (length bytes) most) bytes ≡ take most bytes
+take_min zero bytes = ap (λ count. take count bytes) (nothing (length bytes))
+take_min (suc most) [] = ap (λ count. take count []) (of_nothing (suc most))
+take_min (suc most) (byte ∷ rest) =
+    ap (λ count. take count (byte ∷ rest)) (both_more (length rest) most) ∙ ap (byte ∷◌) (take_min most rest)
+
+start_of_two : (count : ℕ) (first rest : List ℕ) → count ≤ length first
+    → take count (first ++ rest) ≡ take count first
+start_of_two zero _ _ _ = refl
+start_of_two (suc _) [] _ short = absurd (omega only short)
+start_of_two (suc count) (byte ∷ first) rest short = ap (byte ∷◌) (start_of_two count first rest (omega only short))
+
+-- The read filled `part`, the start of a buffer that goes on with `rest`.
+read_part : (file size : ℕ) (part after rest : List ℕ) (result : ℤ) (before now : List Exchange)
+    → (given : (made : specs.macos.Appends (specs.macos.request "read" [ file, length part ] []) before now)
+        × specs.macos.Gave made.call [ (part, after) ] result)
+    → length part ≡ min size 0x7fff_f000 → 0 < size
+    → (reads : specs.sys.Reads file size before now)
+        × StartsWith (after ++ rest) reads.call × (result ≡ reads.call.result)
+read_part file size part after rest result before now given long room =
+    let (made, (is, ((same, starts), _))) = given in
+    let call = made.call in
+    let got = get_or call.received 0 [] in
+    let counts = read_counts call call.result made.is_call.1 in
+    let few : count_of call ≤ length got = count_at_most call (length got) call.result counts in
+    let within : length got ≤ length after = omega only (ap length starts, length-take (length got) after) in
+    let reads : specs.sys.Reads file size _ _ = record {
+      call = call;
+      is_next = made.is_next;
+      name = ap (λ asked. asked.name) made.is_call.0;
+      arguments = ap (λ asked. asked.arguments) made.is_call.0 ∙ ap (λ count. [ file, count ]) long;
+      not_empty = omega only room;
+      at_most = omega only (few, within, same, long);
+      has_bytes = length_taken (count_of call) got few;
+    } in
+    let started : StartsWith after reads.call = buffer_starts 0 0 call.received call.result after counts starts in
+    let longer : count_of call ≤ length after = omega only (few, within) in
+    (reads, start_of_two (count_of call) after rest longer ∙ started, is)
+
+pub sys-read-io-returns : needs.sys-read-io-returns-goal
+sys-read-io-returns it =
+    let (lent, back) = it.index.ensures.value in
+    let end = it.most-size.result in
+    let long : length it.index.result.old ≡ min (length it.args.buffer.old) 0x7fff_f000 =
+        omega only (ap length lent, length-take end it.args.buffer.old, it.most-size.ensures.value,
+            it.len.ensures.value) in
+    let (reads, starts, is) = read_part it.args.file (length it.args.buffer.old) it.index.result.old
+        it.borrow.new (drop end it.args.buffer.old) it.read.result
+        (io_after it.io.old it.read.io).old (io_after it.io.old it.read.io).new it.read.ensures.io long
+        it.requires.io in
+    let whole : it.args.buffer.new ≡ it.borrow.new ++ drop end it.args.buffer.old =
+        it.end-buffer ∙ back ∙ ap (◌++ drop end it.args.buffer.old) it.end-value in
+    record { plain = grind; io = (reads, rw whole starts, is) }
+
+write_part : (file : ℕ) (bytes part : List ℕ) (before now : List Exchange)
+    → (made : specs.macos.Appends (specs.macos.request "write" [ file, length part ] [ part ]) before now)
+    → part ≡ take 0x7fff_f000 bytes → 0 < length bytes
+    → (writes : specs.sys.Writes file bytes before now) × (writes.call.result ≡ made.call.result)
+write_part file bytes part before now made is_part room =
+    let call = made.call in
+    let sent : call.request.sent ≡ [ part ] = ap (λ asked. asked.sent) made.is_call.0 in
+    let counts : count_of call ≤ length part =
+        grind only (sent, count_at_most call _ call.result (write_counts call call.result made.is_call.1)) in
+    let writes : specs.sys.Writes file bytes _ _ = record {
+      call = call;
+      is_next = made.is_next;
+      name = ap (λ asked. asked.name) made.is_call.0;
+      arguments = ap (λ asked. asked.arguments) made.is_call.0 ∙ ap (λ given. [ file, length given ]) is_part;
+      not_empty = omega only (room, length-take 0x7fff_f000 bytes);
+      sent = sent ∙ ap (λ given. [ given ]) is_part;
+      at_most = omega only (counts, ap length is_part);
+    } in
+    (writes, refl)
+
+write_is_part : (bytes now : List ℕ) (length-result most : ℕ)
+    → now ≡ take most bytes → length-result ≡ length bytes → most ≡ min length-result 0x7fff_f000
+    → now ≡ take 0x7fff_f000 bytes
+write_is_part bytes _ _ _ picked long clamped =
+    picked ∙ ap (λ count. take count bytes) (clamped ∙ ap (λ size. min size 0x7fff_f000) long)
+        ∙ take_min 0x7fff_f000 bytes
+
+pub sys-write-io-write-always : needs.sys-write-io-write-always-goal
+sys-write-io-write-always it =
+    let is_part = write_is_part it.args.bytes.now it.index.result.now it.len.result it.most-size.result
+        it.index.ensures.value it.len.ensures.value it.most-size.ensures.value in
+    own_steps λ _ made. (write_part it.args.file it.args.bytes.now it.index.result.now _ _ made is_part
+        it.requires.io).0
+
+pub sys-write-io-returns : needs.sys-write-io-returns-goal
+sys-write-io-returns it =
+    let is_part = write_is_part it.args.bytes.now it.index.result.now it.len.result it.most-size.result
+        it.index.ensures.value it.len.ensures.value it.most-size.ensures.value in
+    let (made, (is, _)) = it.write.ensures.io in
+    let (writes, same) = write_part it.args.file it.args.bytes.now it.index.result.now
+        (io_after it.io.old it.write.io).old (io_after it.io.old it.write.io).new made is_part it.requires.io in
+    let shorter : length it.index.result.now ≤ length it.args.bytes.now =
+        omega only (ap length is_part, length-take 0x7fff_f000 it.args.bytes.now) in
+    record { plain = grind; io = (writes, is ∙ sym same) }

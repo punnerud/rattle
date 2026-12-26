@@ -1,0 +1,376 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **From the process that `dyld` gives to what the source allows**, in two theorems.
+--
+-- 1. `start_runs`, of the start alone: every run of a process that has just loaded the file has got to `main` having
+--    shown nothing, or is still in the start, or has ended there. In the last two cases there is on file 2 a beginning,
+--    possibly empty, possibly all, of one of the start's three fixed texts, and nothing else has been shown or read.
+-- 2. `every_run_from_dyld`, with `named_program_follows` (`NamedProgram.antt`: a built program of one thread that makes
+--    macOS's calls by name) on top: from `main` on, the process does what the source's `main` says. A theorem of
+--    threads can be put on the first theorem in the same way, and isn't yet.
+--
+-- **What is not said.** As far as these theorems know, **a run may stay in the start for ever**: the start's part is of
+-- safety only. (The original's theorem on x86-64 says more: `FollowsSource` from the state at the loader, by
+-- `Prepares`, which every fair run gets through.) And the premises of `every_run_from_dyld` on the built program are
+-- met by no program yet.
+--
+-- **One convention.** What has been asked of the system is counted from `main`: the start's own requests (its `mmap` of
+-- the main stack among them) are put beside what `main`'s process asks (`RunsAsShadow.counts`), not taken for the
+-- source's.
+--
+-- Who is to meet each premise of the start is said at `StartPremises`; of the others, by `NamedProgram.antt`'s table
+-- and at `every_run_from_dyld`.
+
+from Arm64.Decode use Instr
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond
+from Rattle.arm64_darwin.specs.Behaves use Behaves, answer_of_row, row_of, symbol_of_row
+from Rattle.arm64_darwin.specs.ByName use int_answer
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+use Rattle.arm64_darwin.specs.Dyld
+from Rattle.arm64_darwin.specs.Lemmas.Early use
+    MayStart, Shown, view
+from Rattle.arm64_darwin.specs.Lemmas.Joining use
+    ClosesPages, FromStart, HasBootedMac, HasPointers, IsLinked, carried, from_start, has_landed, moves,
+    program_may_start, runs_from_start, stack_of, start_extra
+use Rattle.arm64_darwin.specs.Lemmas.Landed
+from Rattle.arm64_darwin.specs.Lemmas.Landed use
+    HasLanded, IsPlainProgram, RunsAsShadow, allowed_from_main, is_dressed, landed_dressing, landed_shadow
+from Rattle.arm64_darwin.specs.Lemmas.Kept use IsPreparedWith
+from Rattle.arm64_darwin.specs.Lemmas.NamedProgram use IsBuilt, abi_at, named_program_follows
+from Rattle.arm64_darwin.specs.Lemmas.NamedServing use HasReportFor, HasRoutineFor
+from Rattle.arm64_darwin.specs.Lemmas.Shadow use shadow_run, widened
+from Rattle.arm64_darwin.specs.MachO use File, Name
+from Rattle.arm64_darwin.specs.Reporting use report_symbol
+from Rattle.arm64_darwin.specs.StartCalls use IsStarted
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, break_word, exits, on_stack as has_library_room, symbol_of
+from Rattle.arm64_darwin.specs.Turning use starting_chip
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from Rattle.assembler.specs.Loaded use IsLoaded, Linked
+from Rattle.object.specs.Code use Code
+from Rattle.object.types use symbol-Runtime as Runtimes, symbol-Symbol as Symbol
+from Rattle.runtime.specs.Inputs use bounds_symbol
+from Rattle.runtime.specs.Made use IsStart
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleBehavior.Behavior use Behavior, HangingCalls, overflowed
+from RattleDenotation.Operations use Builtin
+from RattleFunction.Processor use Cpu, Image, Rights, overflow, panic
+from RattleInstances.Behavior use Allows, IsSafe, MayReach, Source, as_loaded
+from RattleInstances.Program use initial_memory
+from RattleInstances.Proofs.Calls.Trees use may_perform
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Target use x86_64
+use RattleMacos.Calls as Table
+from RattleMacos.SystemCalls use macos_calls
+from RattleMachine.Statics use Placement
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+from RattleThreads.Machine use Host, Label, Process, absent, ready, code_bytes
+from RattleThreads.Runs use FairRun, FollowsSource, LooksLike, ProcessSteps
+from RattleThreads.Start use Layouts, Prepares
+from X86.Std.List use ◌∈◌
+from std.Bool use Bool, false, true
+from std.List use List, []
+from std.Logic use inl
+from std.Option use is_some, none, some
+from std.Path use refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
+    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
+    (loaded_start : IsLoaded linked base start) where
+  -- What the start's theorem asks, besides the start's words (`is_start`, the runtime crate) and that they are linked
+  -- and loaded (`loaded_start`, the linker).
+  pub record StartPremises (darwin_abi : Abi (darwin_chip quiet))
+      (host : Host (processor_of (darwin_chip quiet) darwin_abi)) : Type 1 where
+    -- The loading of the file.
+    pub file : File
+    pub process : Dyld.Process
+    pub loaded : Dyld.IsLoaded file process
+    pub memory : (address : ℕ) → Bool
+    pub writable_memory : (address : ℕ) → Bool
+    pub counts : host.is_loaded ≡ Dyld.counting_stack process memory
+    pub counts_writable : host.is_loaded_writable ≡ Dyld.counting_stack process writable_memory
+    pub writable_is_read : (address : ℕ) → writable_memory address ≡ true → memory address ≡ true
+    pub sizes_fit : (reserve < 2 ^ 31) × (tables < 2 ^ 64)
+    -- The linker's.
+    pub linking : IsLinked quiet main linked base start stack tables reserve is_start loaded_start host.image process.bytes process.address_of
+    pub pointers : HasPointers quiet main linked base start stack tables reserve is_start loaded_start host.image process.bytes host.is_loaded host.is_loaded_writable
+        (in_range process.stack)
+    pub image_is_there : (address n : ℕ) → host.image.bytes address ≡ some n
+        → (process.bytes address ≡ n) × (memory address ≡ true)
+          × (in_range process.stack address ≡ false)
+    pub settings_are_writable : (address : ℕ)
+        → in_range (range (linked.address (Symbol.Runtime Runtimes.Settings)) 24) address ≡ true
+        → (writable_memory address ≡ true) × (host.image.bytes address ≡ none)
+          × (in_range process.stack address ≡ false)
+    pub bounds_are_writable : (address : ℕ)
+        → in_range (range (linked.address bounds_symbol) 48) address ≡ true
+        → (writable_memory address ≡ true) × (host.image.bytes address ≡ none)
+    pub enters : process.registers.pc ≡ base
+    pub code_is_fixed : (address : ℕ) → is_some (code_bytes host.image address) ≡ true
+        → (host.is_loaded address ≡ true) × (host.is_loaded_writable address ≡ false)
+    -- How `may_call` is chosen, from the room that `dyld` gives.
+    pub may_call : Name → (sp : ℕ) → Bool
+    pub may : MayCall quiet may_call process.registers.sp
+    pub may_room : (name : Name) (at : ℕ) → has_library_room process.stack name at ≡ true
+        → may_call name at ≡ true
+    -- macOS, assumed.
+    pub is_darwin : IsDarwin darwin_abi host.kernel host.image process.address_of may_call
+    pub is_started : IsStarted darwin_abi host.kernel process.address_of may_call
+    pub closes_pages : ClosesPages quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host.kernel process.address_of may_call
+
+  mod _ (darwin_abi : Abi (darwin_chip quiet)) (host : Host (processor_of (darwin_chip quiet) darwin_abi))
+      (it : StartPremises quiet main linked base start stack tables reserve is_start loaded_start darwin_abi host) where
+    abbrev pub start_moves_of : (address from to : ℕ) → Bool
+    start_moves_of = moves quiet main linked base start stack tables reserve is_start loaded_start
+
+    -- The start's processor is the program's with the start's moves of SP, and its kernel is the same.
+    abbrev pub start_abi : Abi (starting_chip start_moves_of quiet)
+    start_abi = record {
+      Tables = darwin_abi.Tables;
+      Passes = darwin_abi.Passes;
+      Returns = darwin_abi.Returns;
+      frame_top = darwin_abi.frame_top;
+      is_lent = darwin_abi.is_lent;
+      cache = darwin_abi.cache;
+    }
+
+    abbrev pub start_host : Host (processor_of (starting_chip start_moves_of quiet) start_abi)
+    start_host = record {
+      kernel = carried quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel;
+      image = host.image;
+      system_calls = host.system_calls;
+      is_loaded = host.is_loaded;
+      is_loaded_writable = host.is_loaded_writable;
+      stack_limit = host.stack_limit;
+      stack_room = host.stack_room;
+      freed = host.freed;
+      freed_is_inside = host.freed_is_inside;
+      handed = host.handed;
+      guard = host.guard;
+      guard_is_pages = host.guard_is_pages;
+    }
+
+    abbrev pub Real : Type 0
+    Real = Process (processor_of (starting_chip start_moves_of quiet) start_abi)
+
+    -- The process as `dyld` leaves it. That nothing is mapped is how a run is read; the rest is assumed of `dyld`.
+    pub record IsFresh (first : Real) : Type 0 where
+      pub sees : view start_host first ≡ it.process.bytes
+      pub is_ready : first.tasks 0 ≡ ready it.process.registers
+      pub one_task : first.task_count ≡ 1
+      pub no_others : (n : ℕ) → first.tasks (suc n) ≡ absent
+      pub no_other_stores : (n : ℕ) → first.memory.buffers (suc n) ≡ []
+      pub no_stores : first.memory.buffers 0 ≡ []
+      pub is_running : first.ended ≡ none
+      pub no_trace : first.trace ≡ []
+      pub nothing_mapped : (address : ℕ) → first.mapped address ≡ false
+
+    -- The process at `main`'s first instruction, as far as the start says.
+    abbrev pub AtMainNow : Real → Type 0
+    AtMainNow now =
+        HasBootedMac quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel it.file it.process it.loaded start_host refl it.memory it.writable_memory
+          it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+          it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read
+          it.sizes_fit it.may it.may_room it.pointers now
+
+    -- The main stack that the start has made, at that process.
+    abbrev pub stack_at_main : {now : Real} → AtMainNow now → Range
+    stack_at_main booted =
+        stack_of quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel it.file it.process it.loaded start_host refl it.memory it.writable_memory
+          it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+          it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read
+          it.sizes_fit it.may it.may_room it.pointers booted.at_main
+
+    abbrev pub extra : Image → Rights → Cpu Registers → Type 0
+    extra =
+        start_extra quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel it.file it.process it.loaded start_host refl it.memory it.writable_memory
+          it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+          it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read
+          it.sizes_fit it.may it.may_room it.pointers
+
+    abbrev pub landed_at : {now : Real} → (booted : AtMainNow now)
+        → HasLanded extra host now booted.registers (stack_at_main booted)
+    landed_at booted =
+        has_landed quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel it.file it.process it.loaded start_host refl it.memory it.writable_memory
+          it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+          it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read
+          it.sizes_fit it.may it.may_room it.pointers booted
+
+    -- `main`'s process: the real one without the start's moves of SP, its empty queued stores and the start's requests.
+    abbrev pub main_process : {now : Real} → (booted : AtMainNow now)
+        → Process (processor_of (darwin_chip quiet) darwin_abi)
+    main_process {now = now} booted =
+        landed_shadow extra host now booted.registers (stack_at_main booted) (landed_at booted)
+
+    pub may_start : MayStart start_host
+    may_start =
+        program_may_start quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel it.file it.process it.loaded start_host refl it.memory it.writable_memory
+          it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+          it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read
+          it.sizes_fit it.may it.may_room it.pointers it.code_is_fixed
+
+    -- What a process that the start has run can have come to. `main` is what the program's theorem adds of `main`'s
+    -- process.
+    pub data FromDyld (Main : {now : Real} → AtMainNow now → Type 0) (first last : Real) : Type 0 where
+      ran_main : (before after : List Label) (middle : Real)
+          → ProcessSteps start_host first before middle
+          → middle.trace ≡ []
+          → (booted : AtMainNow middle)
+          → Main booted
+          → RunsAsShadow extra host middle booted.registers (stack_at_main booted) (landed_at booted) last
+          → FromDyld Main first last
+      still_starting : last.ended ≡ none → Shown last.trace → FromDyld Main first last
+      gave_up_starting : last.ended ≡ some overflowed → Shown last.trace → FromDyld Main first last
+
+    -- **The start's theorem**, of any program: `Main` is whatever is known of the process at `main`.
+    pub start_runs : {Main : {now : Real} → AtMainNow now → Type 0}
+        → ({now : Real} → (booted : AtMainNow now) → Main booted)
+        → {first last : Real} → {labels : List Label}
+        → IsFresh first
+        → ProcessSteps start_host first labels last
+        → FromDyld Main first last
+    start_runs known fresh steps =
+        let walked =
+          runs_from_start quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel it.file it.process it.loaded start_host refl it.memory it.writable_memory
+            it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+            it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters it.writable_is_read
+            it.sizes_fit it.may it.may_room it.pointers may_start fresh.sees fresh.is_ready
+            fresh.one_task fresh.no_others fresh.no_other_stores fresh.no_stores fresh.is_running
+            fresh.no_trace fresh.nothing_mapped steps in
+        let joined =
+          from_start quiet main linked base start stack tables reserve is_start loaded_start start_abi darwin_abi host.kernel it.file it.process it.loaded start_host refl it.memory it.writable_memory
+            it.counts it.counts_writable it.linking it.may_call it.is_darwin it.is_started it.closes_pages
+            it.image_is_there it.settings_are_writable it.bounds_are_writable it.enters
+            it.writable_is_read it.sizes_fit it.may it.may_room it.pointers may_start walked in
+        match joined [
+          | FromStart.got_to_main before after middle there silent_there booted rest ↦
+              ran_main before after middle there silent_there booted (known booted) rest
+          | FromStart.still_starting running shown ↦ FromDyld.still_starting running shown
+          | FromStart.gave_up_starting ended shown ↦ FromDyld.gave_up_starting ended shown
+        ]
+
+mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Code)
+    (stack tables reserve : ℕ) (is_start : IsStart [] [] main stack tables reserve start)
+    (loaded_start : IsLoaded linked base start)
+    -- The program's host, as `named_program_follows` has it, and what it is built of.
+    (interface : Interface)
+    (host : Host (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (source : Source) (layouts : Layouts host source)
+    (it : StartPremises quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host)
+    -- The rest of what `named_program_follows` asks. Its table says who is to meet these.
+    (called : String → Bool)
+    (built : (place : layouts.Place) → IsBuilt host source layouts place)
+    (of_macos : source.program.system_calls ≡ macos_calls)
+    (no_pread : called "pread" ≡ false)
+    (no_listed : (row : Table.Row) → row ∈ Table.listing → called row.name ≡ false)
+    (keeps : (operation : Builtin) → MayReach source operation
+        → may_perform (record { calls = called; asks = false }) (inl operation) ≡ true)
+    (overflows : (place : layouts.Place) (pc : ℕ)
+        → (layouts.build place).host.image.entry overflow ≡ some pc
+        → HasWord (layouts.build place).host.image pc break_word)
+    (panics : (place : layouts.Place) (pc : ℕ)
+        → (layouts.build place).host.image.entry panic ≡ some pc
+        → HasWord (layouts.build place).host.image pc 0)
+    (rows : (place : layouts.Place) (name : String) (row : Table.Row) → called name ≡ true
+        → row_of name ≡ some row
+        → HasRoutineFor quiet (layouts.build place).host.image it.process.address_of name
+            (answer_of_row row) (symbol_of_row row))
+    (exit : (place : layouts.Place) → called "exit" ≡ true
+        → HasRoutineFor quiet (layouts.build place).host.image it.process.address_of "exit" int_answer
+            (symbol_of exits))
+    (reports : (place : layouts.Place) → called "report" ≡ true
+        → HasReportFor (layouts.build place).host.image it.process.address_of)
+    (report_room : (sp : ℕ) → MayCall quiet it.may_call sp → called "report" ≡ true
+        → it.may_call report_symbol sp ≡ true)
+    (room : (sp : ℕ) → MayCall quiet it.may_call sp → (name : String) (row : Table.Row)
+        → called name ≡ true → row_of name ≡ some row → it.may_call (symbol_of_row row) sp ≡ true)
+    -- macOS, assumed.
+    (darwin : (place : layouts.Place)
+        → IsDarwin (abi_at host source layouts place) (layouts.build place).host.kernel
+            (layouts.build place).host.image it.process.address_of it.may_call)
+    (behaves : (place : layouts.Place)
+        → Behaves called {quiet = quiet} (abi_at host source layouts place)
+            (layouts.build place).host.kernel it.process.address_of it.may_call)
+    (assumed : (place : layouts.Place)
+        → IsAssumedBeyond (abi_at host source layouts place) (layouts.build place).host.kernel
+            it.process.address_of it.may_call)
+    (safe : IsSafe source)
+    -- **Not met, to be proved**: of our own compiler and linker, at the process that the start has made.
+    (somewhere : layouts.Place)
+    (placement : Placement source.program.declarations.target) (statics : Memory)
+    (is_initial : initial_memory (as_loaded source.config source.program) placement ≡ done statics)
+    (prepares : {now : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+        → (booted : AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+        → Prepares host
+            (IsPreparedWith (λ (registers : Registers). MayCall quiet it.may_call registers.sp) host
+              layouts)
+            (some (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted))
+            (record { registers = booted.registers; bytes = now.memory.ram }))
+    where
+  -- What the source's `main` does, the process there does.
+  pub main_follows : {now : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+      → (booted : AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+      → FollowsSource host source
+          (main_process quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)
+  main_follows {now = now} booted =
+      let room_at_main : MayCall quiet it.may_call booted.registers.sp =
+        subst⁻¹ (λ sp. MayCall quiet it.may_call sp) booted.at_main.state.has_sp it.may in
+      -- `is_plain_program`, field by field.
+      let first = may_start quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it in
+      let plain : IsPlainProgram (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host =
+        record {
+          code_is_fixed = first.code_is_fixed;
+          writable_is_loaded = first.writable_is_loaded;
+          requests_are_not_run = λ rights cpu runs. first.requests_are_not_run rights cpu (inl runs);
+        } in
+      named_program_follows host source layouts
+        (some (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted))
+        (main_process quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)
+        it.process.address_of it.may_call called built of_macos no_pread no_listed keeps overflows
+        panics rows exit reports report_room room darwin behaves assumed somewhere
+        (Landed.is_start (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host now
+          booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)
+          (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)
+          {Good = λ (registers : Registers). MayCall quiet it.may_call registers.sp}
+          layouts plain room_at_main placement statics is_initial (prepares booted))
+        safe
+
+  -- **The whole chain.** Every run from the process's first instruction.
+  pub every_run_from_dyld :
+      {first last : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+      → {labels : List Label}
+      → IsFresh quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it first
+      → ProcessSteps (start_host quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) first labels last
+      → FromDyld quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it
+          (λ booted. FollowsSource host source
+            (main_process quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted))
+          first last
+  every_run_from_dyld fresh steps =
+      start_runs quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it main_follows fresh steps
+
+  -- Of a fair run from `main` on: the source allows what its process shows, which the real process shows too.
+  pub fair_runs_from_main : {now : Real quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it}
+      → (booted : AtMainNow quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it now)
+      → {may_hang : HangingCalls}
+      → (run : FairRun (widened (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host) may_hang)
+      → (starts : run.state 0 ≡ now)
+      → (behavior : Behavior)
+      → ((time : ℕ) → LooksLike
+          ((shadow_run (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host
+            (landed_dressing (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host now
+              booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)
+              (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted))
+            (main_process quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) run
+            (starts ∙ is_dressed (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host now
+              booted.registers (stack_at_main quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted)
+              (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted))).state time)
+          (behavior time))
+      → Allows source may_hang behavior × ((time : ℕ) → LooksLike (run.state time) (behavior time))
+  fair_runs_from_main booted run starts behavior like =
+      allowed_from_main (extra quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it) host
+        (landed_at quiet main linked base start stack tables reserve is_start loaded_start (abi_for (darwin_chip quiet) interface) host it booted) (main_follows booted)
+        run starts behavior like

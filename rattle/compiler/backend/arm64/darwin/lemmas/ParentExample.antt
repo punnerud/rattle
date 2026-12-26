@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The real spawn routine, called, gets past the guard to `pthread_create` and returns, in the words of a run.** The words are those that
+-- `ChildExample` walks, read by `Chosen.chosen`, with the imports of `mmap`, `mprotect` and `pthread_create` at three places past the image.
+-- At `pthread_create` it passes the routine that `ChildExample` begins at, and the block with the three words that the new thread reads.
+--
+-- **One run with numbers, on the words:** one stack size, one answer of each call, memory as it was at the start, and each access landing at
+-- once in the walk. It isn't about the runs that the chip allows, doesn't say that a process makes this one, and the three calls answer well.
+
+from Arm64.Decode use decode, decode_more
+use Arm64.Richer
+from Arm64.Execute use Access, Machine, reads, updates, writes
+from Arm64.State use Registers
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Chosen use chosen
+from Rattle.arm64_darwin.specs.Lemmas.ChildExample use its_image, its_quiet, no_byte_high, nowhere, ram as image_and_table, holding
+from Rattle.arm64_darwin.specs.Lemmas.Silent use gave_at
+from Rattle.arm64_order.specs.Lemmas.Calls use Op, accesses_of, carries_out, chip, op_of, sets
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use is_known
+from Rattle.assembler.specs.Machine use load
+from RattleLanguage.Bytes use in_range, range
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev is_map : (address : ℕ) → Bool
+is_map a = eqb a (2 ^ 33 + 64)
+
+abbrev is_close : (address : ℕ) → Bool
+is_close a = eqb a (2 ^ 33 + 80)
+
+abbrev is_create : (address : ℕ) → Bool
+is_create a = eqb a (2 ^ 33 + 96)
+
+abbrev word_at : (address : ℕ) → ℕ
+word_at = chosen its_image nowhere is_map nowhere is_create is_close nowhere (gave_at its_quiet) no_byte_high
+
+-- The image and the two slots of `ChildExample`, the slots of the three calls, and at 65536, where the caller's stack is, where it goes on.
+abbrev ram : ℕ → ℕ
+ram =
+    holding (4096 + 48) (2 ^ 33 + 64) (holding (4096 + 56) (2 ^ 33 + 80) (holding (4096 + 64) (2 ^ 33 + 96)
+      (holding 65536 5242880 image_and_table)))
+
+-- The routine's first word, with a stack of 1 MiB to make (X2), the argument of the new thread's function (X7) and, at 65536, the caller's
+-- stack (X4). From X128 on are the answers, 128 for each call: the region that `mmap` gives, then 0 of the other two.
+abbrev begins : Registers
+begins = record {
+  x = λ n. cond (eqb n 2) 1048576 (cond (eqb n 4) 65536 (cond (eqb n 7) 36864 (cond (eqb n 128) (2 ^ 32) 0)));
+  q = λ _. 0;
+  sp = 131072;
+  pc = 0;
+  n = false;
+  z = false;
+  c = false;
+  v = false;
+}
+
+-- Whether an access stores to the byte.
+abbrev stores_at : Option Access → (address : ℕ) → Bool
+stores_at none _ = false
+stores_at (some (reads _ _)) _ = false
+stores_at (some (writes start size)) a = in_range (range start size) a
+stores_at (some (updates start size)) a = in_range (range start size) a
+
+-- A call of the system sets the bytes that it stores to, and leaves the rest.
+abbrev does_one : Option Op → Machine → Machine
+does_one none now = now
+does_one (some (chip i)) now = carries_out (chip i) now
+does_one (some op) now =
+    record {
+      registers = (carries_out op now).registers;
+      bytes = λ a. cond (stores_at (accesses_of op now.registers) a) (sets op now.registers now.bytes a) (now.bytes a);
+    }
+
+-- The machine after so many words.
+abbrev walk : ℕ → Machine → Machine
+walk zero now = now
+walk (suc n) now = walk n (does_one (op_of (word_at now.registers.pc)) now)
+
+abbrev goes : ℕ → Machine → Bool
+goes zero _ = true
+goes (suc n) now = is_known (op_of (word_at now.registers.pc)) && goes n (does_one (op_of (word_at now.registers.pc)) now)
+
+abbrev started : Machine
+started = record { registers = begins; bytes = ram }
+
+-- The block for the new thread: below the region's end.
+abbrev block : ℕ
+block = 2 ^ 32 + 1081344 - 4096 - 24
+
+mod _ where
+  unfolding decode decode_more Richer.decode_richer Arm64.Execute.load Arm64.Execute.stored Arm64.RicherRuns.load_bytes Arm64.RicherRuns.stored Rattle.arm64_order.specs.Lemmas.Calls.are_free Rattle.assembler.specs.Machine.load
+
+  -- It comes to `mmap`, then to `mprotect` with the region's first 16 KiB to close.
+  pub asks_for_room : (walk 41 started).registers.pc ≡ 2 ^ 33 + 64
+  asks_for_room = refl
+
+  pub closes_the_guard : ((walk 56 started).registers.pc ≡ 2 ^ 33 + 80) × ((walk 56 started).registers.x 0 ≡ 2 ^ 32)
+      × ((walk 56 started).registers.x 1 ≡ 16384)
+  closes_the_guard = (refl, refl, refl)
+
+  -- **Past the guard it comes to `pthread_create`**, with no attributes, the routine at 340, and the block.
+  pub asks_for_a_thread : ((walk 85 started).registers.pc ≡ 2 ^ 33 + 96) × ((walk 85 started).registers.x 1 ≡ 0)
+      × ((walk 85 started).registers.x 2 ≡ 340) × ((walk 85 started).registers.x 3 ≡ block)
+  asks_for_a_thread = (refl, refl, refl, refl)
+
+  -- The three words are in the block: the argument, what else was handed, and where the region starts.
+  pub hands_three_words : (load 8 block (walk 85 started).bytes ≡ 36864) × (load 8 (block + 8) (walk 85 started).bytes ≡ 0)
+      × (load 8 (block + 16) (walk 85 started).bytes ≡ 2 ^ 32)
+  hands_three_words = (refl, refl, refl)
+
+  -- And it returns to its caller with 1, with no word on the way that stops it.
+  pub returns : ((walk 100 started).registers.pc ≡ 5242880) × ((walk 100 started).registers.x 0 ≡ 1)
+  returns = (refl, refl)
+
+  pub nothing_stops_it : goes 100 started ≡ true
+  nothing_stops_it = refl
