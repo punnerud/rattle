@@ -139,7 +139,7 @@ wrong = {
     "a list that starts at its end": (LM, "offset = 16; field = NearWord; target = Marker PointersStart", "offset = 16; field = NearWord; target = Marker PointersEnd", "filled_in",
         "as above: the changed table fills in another address"),
     "a list without its last entry": (LJ, "i < length list_bytes → readable", "i + 24 < length list_bytes → readable", "is_listed"),
-    "thread locals with an alignment of 16 KiB": ("lemmas/Image.antt", "→ layout.sizes.widest.align ≡ 4096", "→ layout.sizes.widest.align ≡ 16384", "by_kind"),
+    "thread locals of four pages": ("lemmas/Image.antt", "(layout.sizes.thread_locals ≤ 4096)", "(layout.sizes.thread_locals ≤ 16384)", "by_kind"),
     "a constant that points elsewhere": (LW, "≡ address_in the_image callee_symbol", "≡ address_in the_image main_symbol", "is_whole_program"),
     # The program whose contract states its status.
     "a contract that says 54": (LH, "IsCorrect the_sum 0 (gives 55)", "IsCorrect the_sum 0 (gives 54)", "sum_is_correct"),
@@ -254,8 +254,8 @@ wrong |= {
     "the code may write C's registers in the frame": (CC, "keeps_frame : Same (block + 224) 272 before", "keeps_frame : Same (block + 224) 48 before", "after_run"),
     # A program that calls C.
     # That a program with the `_call_c` that moves SP isn't covered is a theorem, `copying_is_not_covered`.
-    "a stub that loads another place of the page": (AC, ("load_word = 0xF8498210", "unscaled 16 16 152)"),
-        ("load_word = 0xF8490210", "unscaled 16 16 144)"), "helpers"),
+    "a stub that loads another place of the page": (AC, ("move_word = 0xD2801311", "movz 17 152 0"),
+        ("move_word = 0xD2801211", "movz 17 144 0"), "helpers"),
     "a C function with another's place in the page": (AP, "slot = 152", "slot = 144", "its_slot"),
     "a stub for the adapter's `_call_c`": (AW, ("adapter_id\n              call_id stub_id", "HasHelpers definitions getpid call_id stub_id"),
         ("adapter_id\n              stub_id call_id", "HasHelpers definitions getpid stub_id call_id"), "helpers"),
@@ -393,7 +393,7 @@ solved = {
     "an import past the table's page": (LG2, "slot_is_small = imported.is_small;", "slot_is_small = omega only imported.is_small;"),
     "read's import for write": (LC1, "refl (has_names.writes used);", "refl (grind_qf only (has_names.writes used));"),
     "`write`'s import for `__error`": (LC1, "error_symbol refl (has_names.finds_error used);", "error_symbol refl (grind_qf only (has_names.finds_error used));"),
-    "thread locals with an alignment of 16 KiB": ("lemmas/Image.antt", "(inr (small k d inside (ap is_thread_local same)))", "(inr (grind_qf only (small k d inside (ap is_thread_local same))))"),
+    "thread locals of four pages": ("lemmas/Image.antt", "small.0, small.1)))", "small.0, grind_qf only (small.1))))"),
     "an access that the thread hasn't seen": (LZ3, "λ n _ below. so_far n (omega only below) in", "λ n _ below. grind_qf only (so_far n (omega only below)) in"),
     "a callee that changes SP": (TF, "has_sp = back.keeps_stack ∙ there.has_sp;", "has_sp = grind_qf only (back.keeps_stack, there.has_sp);"),
     "`__error` at the address of `OSAtomicAdd32`": (TF, """      finds_place (gets_number is_add _ _ _) is_error =

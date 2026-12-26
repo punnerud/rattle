@@ -493,8 +493,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     objects hold the program's code and statics, which is what a theorem about a Mac process asks of the compiler.
     `mac_objects` says it at the objects, for the baseline: with `with_macos_runtime`'s contract, a verified program's objects hold its
     code, statics and thread locals, and the verdict writes its program from them. Missing is the statement about the file and the
-    process: the compiler still writes with `macho`, not with `macho_image`. And `mac_objects` says what the objects hold, not that
+    process. And `mac_objects` says what the objects hold, not that
     `arm64_implements` applies to them.
+    The compiler writes a program without C with `macho_image`, but not every program: `macho_image` writes no rebase fixups,
+    so it refuses a program with a pointer in a static other than the slots that the start fills, and every program on std has one.
+    Such a program is written through Apple's `ld`, **verified or not, and that step isn't proved.**
     - [ ] **What a call from C keeps.** C calls our code at the program's start, in a new thread, through a callback and to
       drop a thread's locals. After each, x19 to x29, sp and the low halves of v8 to v15 have to be as before. No proof says so
       yet: the runtime's contracts count the words of these routines and say that each has a meaning, not what they do.
