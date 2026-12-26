@@ -11,6 +11,7 @@ ghost { from Rattle.codegen.specs.Internal.Pieces use AreJoined, IsLinkOf, IsLin
 ghost { from Rattle.object.types use symbol-Symbol as Symbols };
 ghost { from Rattle.runtime.specs.Object use wanted_by };
 ghost { from RattleInstances.Proofs.Calls.Trees use Foreign };
+ghost { from RattleLemmas.Options use IfSome, IsSome };
 ghost { from RattleLemmas.Results use IfOk };
 
 use crate::copies::later::Shared;
@@ -168,6 +169,71 @@ where
           → IsCodeFor foreign limits config crates.now copies.now main it.1
     }
 {
+    let (bytes, unlinked) = beside(pieces, crates, copies, more, main, limits, config, true, pool)?;
+    match bytes {
+        Some(bytes) => Ok((bytes, unlinked)),
+        // It always links here.
+        None => Err(BuildError::NoMain),
+    }
+}
+
+/// The code alone, with no runtime and no link: the runtime here is x86-64 Linux's, which lacks the routines of the
+/// names that only another system has, so that system's code is linked with its own.
+#[never_panics]
+pub fn code_beside<level l>(
+    pieces: Vec<Piece>,
+    crates: &[crate::Unit],
+    copies: &[crate::Named<mir::PackedFunction>],
+    more: Vec<Definition>,
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    pool: &Pool,
+) -> Result<Unlinked, BuildError>
+where
+    l >= 1,
+    logic l
+    ensures code {
+        IfOk result λ it.
+          Every IsPiece pieces
+          → (foreign : Foreign) → HoldsBeside config foreign more
+          → IsCodeFor foreign limits config crates.now copies.now main it
+    }
+{
+    let (_, unlinked) = beside(pieces, crates, copies, more, main, limits, config, false, pool)?;
+    Ok(unlinked)
+}
+
+#[never_panics]
+fn beside<level l>(
+    pieces: Vec<Piece>,
+    crates: &[crate::Unit],
+    copies: &[crate::Named<mir::PackedFunction>],
+    more: Vec<Definition>,
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    links: bool,
+    pool: &Pool,
+) -> Result<(Option<link::Rope>, Unlinked), BuildError>
+where
+    l >= 1,
+    logic l
+    ensures {
+        IfOk result λ it.
+          IfSome it.0 λ bytes.
+            Every IsPiece pieces
+            → (foreign : Foreign) → HoldsBeside config foreign more
+            → IsBuiltBeside foreign limits config crates.now copies.now main bytes
+    }
+    ensures linked { IfOk result λ it. links ≡ true → IsSome it.0 }
+    ensures code {
+        IfOk result λ it.
+          Every IsPiece pieces
+          → (foreign : Foreign) → HoldsBeside config foreign more
+          → IsCodeFor foreign limits config crates.now copies.now main it.1
+    }
+{
     let (origins, joined) = join_whole(pieces, limits)?;
     let declared = entry_point(origins.as_slice(), main)?;
     let sides = crate::compare::at_once::covered(crates, main, origins.as_slice(), pool)?;
@@ -187,6 +253,9 @@ where
     let calls = system_calls::in_origins(sources, pool);
     let declared = declared.with_symbol(entry);
     let unlinked = Unlinked::of(&batches, &declared, &first);
+    if !links {
+        return Ok((None, unlinked));
+    }
     let (objects, holders) = with_runtime(batches, declared, &calls, first, limits, config)?;
     let all = objects.as_slice();
     let locals = link::thread_locals(all);
@@ -196,7 +265,7 @@ where
 
     std::mem::forget(objects);
     match outcome {
-        Ok(executable) => Ok((executable, unlinked)),
+        Ok(executable) => Ok((Some(executable), unlinked)),
         Err(error) => Err(BuildError::Link(error)),
     }
 }
