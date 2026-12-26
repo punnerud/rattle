@@ -8,6 +8,7 @@
 -- own store before it is known whether that store is made. A write comes after all that it needs, so this never goes round.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_order.specs.Lemmas.Joined use missed, synced
 from Rattle.arm64_order.specs.Lemmas.Kept use was_written
 from Rattle.arm64_order.specs.Lemmas.Near use
     Extends, FromRight, Near, Right, SyncsRight, clash_place, extends_none, extends_step, extends_twice, joined_place, near_step,
@@ -664,17 +665,73 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) (weak : Weak code first) (
       -- With this access, every atomic load still comes after the store that it read.
       still_right : SyncsRight code first weak kept after_it
       unfolding run
-      still_right u d v i syncs = elim (done_or_new code first t mid v i syncs.is_done) [
+      still_right u d v i (missed gap) = elim (done_or_new code first t mid v i gap.is_done) [
         | inl gone ↦
             let no = not_new code first t mid v i gone in
-            syncs_right code first weak kept base base it.near u d v i (record {
+            let old : Done code first mid u d = passed gone in
+            let writer = not_new code first t mid u d old in
+            syncs_right code first weak kept base base it.near u d v i (missed (record {
+              is_done = gone;
+              before_done = old;
+              later =
+                  subst (λ s. s < mid.time v i) (time_before code first t mid u d writer)
+                    (subst (λ s. after_it.time u d < s) (time_before code first t mid v i no) gap.later);
+              writer_atomic = sym (atomic_before code first t mid u d (omega only old)) ∙ gap.writer_atomic;
+              reader_atomic = sym (atomic_before code first t mid v i (omega only gone)) ∙ gap.reader_atomic;
+              source_writes =
+                  let (c, n, writes) = gap.source_writes in (c, n, sym (writes_before code first t mid u d c old) ∙ writes);
+              target_reads =
+                  let (c, read) = gap.target_reads in (c, sym (reads_before code first t mid v i c (omega only gone)) ∙ read);
+              address = gap.address;
+              was_read = sym (reads_before code first t mid u d gap.address (omega only old)) ∙ gap.was_read;
+              value = gap.value;
+              then_written = sym (writes_before code first t mid v i gap.address gone) ∙ gap.then_written;
+            }))
+        | inr (same, last) ↦
+            subst (λ w. Goal u d w i) (sym same) (subst (λ n. Goal u d t n) (sym last) (missed_one same last))
+      ]
+        where
+          Goal : (u d v i : ℕ) → Type 0
+          Goal u d v i =
+              Is weak u d × (atomic weak u d ≡ true) × Writes weak u d × Is weak v i × (atomic weak v i ≡ true) × Reads weak v i
+                × (place u d < place v i)
+
+          -- What was done before the next access isn't gap.
+          passed : Done code first mid v i → Done code first mid u d
+          passed gone = elim (done_or_new code first t mid u d gap.before_done) [
+            | inl old ↦ old
+            | inr (same, last) ↦
+                absurd (omega only (
+                  gap.later, ap (λ w. after_it.time w d) same, ap (after_it.time t) last, time_here code first t mid,
+                  time_before code first t mid v i (not_new code first t mid v i gone), is_traced_mid.is_past v i gone))
+          ]
+
+          missed_one : v ≡ t → i ≡ k → Goal u d t k
+          missed_one same last = elim (done_or_new code first t mid u d gap.before_done) [
+            | inr (same_u, last_u) ↦
+                absurd (omega only (
+                  gap.later, ap (λ w. after_it.time w d) same_u, ap (after_it.time t) last_u,
+                  ap (λ w. after_it.time w i) same, ap (after_it.time t) last))
+            | inl old ↦
+                let alike = it.near.alike u d old in
+                let (c, n, wrote) = gap.source_writes in
+                let (m', writes) = writes_too code first weak kept base base it.near u d c n old
+                  (sym (writes_before code first t mid u d c old) ∙ wrote) in
+                let kind_u : atomic weak u d ≡ true =
+                  sym alike.kind ∙ sym (atomic_before code first t mid u d (omega only old)) ∙ gap.writer_atomic in
+                (alike.is, kind_u, (c, m', writes), is, kind, (a, reads), omega only (it.below u d old kind_u, here))
+          ]
+      still_right u d v i (synced syncs) = elim (done_or_new code first t mid v i syncs.is_done) [
+        | inl gone ↦
+            let no = not_new code first t mid v i gone in
+            syncs_right code first weak kept base base it.near u d v i (synced (record {
               is_done = gone;
               address = syncs.address;
               reads = sym (reads_before code first t mid v i syncs.address (omega only gone)) ∙ syncs.reads;
               is_from = sym (ap (λ f. f syncs.address) (from_before code first t mid v i no)) ∙ syncs.is_from;
               writer_atomic = sym (atomic_before code first t mid u d (omega only (source gone))) ∙ syncs.writer_atomic;
               reader_atomic = sym (atomic_before code first t mid v i (omega only gone)) ∙ syncs.reader_atomic;
-            })
+            }))
         | inr (same, last) ↦ subst (λ w. Goal u d w i) (sym same) (subst (λ n. Goal u d t n) (sym last) (new_one same last))
       ]
         where

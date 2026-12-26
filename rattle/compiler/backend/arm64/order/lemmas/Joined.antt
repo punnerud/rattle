@@ -1,10 +1,12 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- Accesses that are joined: by the program's order, and by an atomic load that reads an atomic store.
+-- Accesses that are joined: by the program's order, by an atomic load that reads an atomic store, and by an atomic that
+-- reads a byte which a later atomic writes. The last is for atomics of different sizes, which may cover other bytes.
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Threads use
-    Code, Done, State, atomic_at, atomic_before, from_before, not_new, reads_at, reads_before, stays_done, step
+    Code, Done, State, atomic_at, atomic_before, from_before, not_new, reads_at, reads_before, stays_done, step, time_before,
+    writes_at, writes_before
 from Rattle.arm64_order.specs.Lemmas.Traced use IsTraced
 from native.Decide use ℕ_discrete
 from std.Bool use true
@@ -23,9 +25,30 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
       pub writer_atomic : atomic_at code first s u j ≡ true
       pub reader_atomic : atomic_at code first s v i ≡ true
 
+    -- The atomic access at `u j` read a byte that the atomic access at `v i` wrote later: on ARM64 the one `missed` the
+    -- other's write. `u j` also writes, so that what its thread did before comes before it, and `v i` also reads, so that
+    -- what its thread does after comes after it.
+    pub record Missed (u j v i : ℕ) : Type 0 where
+      pub is_done : Done code first s v i
+      pub before_done : Done code first s u j
+      pub later : s.time u j < s.time v i
+      pub writer_atomic : atomic_at code first s u j ≡ true
+      pub reader_atomic : atomic_at code first s v i ≡ true
+      pub source_writes : (c : ℕ) × (n : ℕ) × (writes_at code first s u j c ≡ some n)
+      pub target_reads : (c : ℕ) × (reads_at code first s v i c ≡ true)
+      pub address : ℕ
+      pub was_read : reads_at code first s u j address ≡ true
+      pub value : ℕ
+      pub then_written : writes_at code first s v i address ≡ some value
+
+    -- The two ways in which an access of one thread is joined to an access of another.
+    pub data Joins (u j v i : ℕ) : Type 0 where
+      synced : Syncs u j v i → Joins u j v i
+      missed : Missed u j v i → Joins u j v i
+
     pub data Reaches (u j : ℕ) : (v i : ℕ) → Type 0 where
-      hop : {d v i : ℕ} → j ≤ d → Syncs u d v i → Reaches u j v i
-      more : {v i d w m : ℕ} → Reaches u j v i → i ≤ d → Syncs v d w m → Reaches u j w m
+      hop : {d v i : ℕ} → j ≤ d → Joins u d v i → Reaches u j v i
+      more : {v i d w m : ℕ} → Reaches u j v i → i ≤ d → Joins v d w m → Reaches u j w m
 
     abbrev pub Comes : (u j v i : ℕ) → Type 0
     Comes u j v i = ((u ≡ v) × (j ≤ i)) ⊎ ((e : ℕ) × Reaches u j v e × (e ≤ i))
@@ -52,6 +75,10 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
       syncs_later u d v i it =
           let from = traced.has_source v i it.address (u, d) it.is_done it.reads it.is_from in (from.0, from.1)
 
+      joins_later : (u d v i : ℕ) → Joins u d v i → Done code first s u d × (s.time u d < s.time v i)
+      joins_later u d v i (synced it) = syncs_later u d v i it
+      joins_later u d v i (missed it) = (it.before_done, it.later)
+
       no_later : (u j d : ℕ) → Done code first s u d → j ≤ d → s.time u j ≤ s.time u d
       no_later u j d done low = elim (ℕ_discrete j d) [
         | yes same ↦ omega only (ap (s.time u) same)
@@ -60,9 +87,9 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
 
       pub reaches_later : (u j v i : ℕ) → Reaches u j v i → s.time u j < s.time v i
       reaches_later u j _ _ (hop {d = d} {v = v} {i = i} low syncs) =
-          let it = syncs_later u d v i syncs in omega only (no_later u j d it.0 low, it.1)
+          let it = joins_later u d v i syncs in omega only (no_later u j d it.0 low, it.1)
       reaches_later u j _ _ (more {v = v} {i = i} {d = d} {w = w} {m = m} reaches low syncs) =
-          let it = syncs_later v d w m syncs in
+          let it = joins_later v d w m syncs in
           omega only (reaches_later u j v i reaches, no_later v i d it.0 low, it.1)
 
       pub comes_later : (u j v i : ℕ) → Done code first s v i → Comes u j v i → s.time u j ≤ s.time v i
@@ -87,10 +114,36 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
           reader_atomic = atomic_before code first thread s v i (omega only it.is_done) ∙ it.reader_atomic;
         }
 
+    missed_still : (u d v i : ℕ) → Missed s u d v i → Missed (step code first thread s) u d v i
+    missed_still u d v i it =
+        let writer = not_new code first thread s u d it.before_done in
+        let reader = not_new code first thread s v i it.is_done in
+        record {
+          is_done = stays_done code first thread s v i it.is_done;
+          before_done = stays_done code first thread s u d it.before_done;
+          later =
+              subst (λ t. t < (step code first thread s).time v i) (sym (time_before code first thread s u d writer))
+                (subst (λ t. s.time u d < t) (sym (time_before code first thread s v i reader)) it.later);
+          writer_atomic = atomic_before code first thread s u d (omega only it.before_done) ∙ it.writer_atomic;
+          reader_atomic = atomic_before code first thread s v i (omega only it.is_done) ∙ it.reader_atomic;
+          source_writes =
+              let (c, n, writes) = it.source_writes in (c, n, writes_before code first thread s u d c it.before_done ∙ writes);
+          target_reads =
+              let (c, reads) = it.target_reads in (c, reads_before code first thread s v i c (omega only it.is_done) ∙ reads);
+          address = it.address;
+          was_read = reads_before code first thread s u d it.address (omega only it.before_done) ∙ it.was_read;
+          value = it.value;
+          then_written = writes_before code first thread s v i it.address it.is_done ∙ it.then_written;
+        }
+
+    joins_still : (u d v i : ℕ) → Joins s u d v i → Joins (step code first thread s) u d v i
+    joins_still u d v i (synced it) = synced (syncs_still u d v i it)
+    joins_still u d v i (missed it) = missed (missed_still u d v i it)
+
     pub reaches_still : (u j v i : ℕ) → Reaches s u j v i → Reaches (step code first thread s) u j v i
-    reaches_still u j _ _ (hop {d = d} {v = v} {i = i} low syncs) = hop low (syncs_still u d v i syncs)
+    reaches_still u j _ _ (hop {d = d} {v = v} {i = i} low syncs) = hop low (joins_still u d v i syncs)
     reaches_still u j _ _ (more {v = v} {i = i} {d = d} {w = w} {m = m} reaches low syncs) =
-        more (reaches_still u j v i reaches) low (syncs_still v d w m syncs)
+        more (reaches_still u j v i reaches) low (joins_still v d w m syncs)
 
     pub comes_still : (u j v i : ℕ) → Comes s u j v i → Comes (step code first thread s) u j v i
     comes_still u j v i (inl it) = inl it
