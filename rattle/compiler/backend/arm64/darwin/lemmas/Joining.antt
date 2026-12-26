@@ -35,8 +35,8 @@ from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌/◌, ◌%◌, ◌+◌, ◌-◌, 
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
 from Rattle.arm64_darwin.specs.Lemmas.Early use
-    Early, HasArrived, HasCode as StartsFrom, IsStarting, Judged, MayStart, Outcome, Walked, Within, cpu_in,
-    gave_up, on_the_way, passed, starting, view, walks
+    Early, HasArrived, HasCode as StartsFrom, IsStarting, Judged, MayStart, Outcome, Refusal, Shown, Walked,
+    Within, cpu_in, gave_up, on_the_way, passed, starting, view, walks, write_row
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
 from Rattle.arm64_darwin.specs.Lemmas.Exiting use ends_with
 from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear
@@ -68,7 +68,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Stacking use copy_room, main_room, maps_st
 from Rattle.arm64_darwin.specs.Lemmas.Raising use near_moves
 from Rattle.arm64_darwin.specs.Lemmas.Refusing use
     IsJump, IsRefusal, number_refusal, number_words, refused, refuses, signal_refusal,
-    signal_words, stack_refusal, stack_words, write_row
+    signal_words, stack_refusal, stack_words
 from Rattle.arm64_theory.specs.Lemmas.Steps use word_at
 from Rattle.arm64_darwin.specs.Lemmas.Entering use word_of
 from Rattle.runtime_theory.specs.Lemmas.Bytes use AreBytes
@@ -634,13 +634,14 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
       -- A refusal, from its first word: SP is the start's, or 128 below it, as it is while the setting is read.
       refusal : (next : Process (processor_of (starting_chip moves quiet) abi)) (cpu : Cpu Registers)
           {text : List ℕ} {bytes at sp : ℕ} {ram : ℕ → ℕ}
+          → Refusal text bytes
           → IsRefusal host.image ram at (process.address_of (symbol_of writes_file)) text bytes
           → (sp ≡ process.registers.sp) ⊎ (sp ≡ process.registers.sp - 128)
           → moves at sp (sp - 80) ≡ true
           → view host next ≡ cpu.bytes
           → Knows at sp [] ram cpu
           → Early host AtMain next cpu.registers
-      refusal next cpu {text} {bytes} {at} {sp} {ram} it where_is allowed seen knows =
+      refusal next cpu {text} {bytes} {at} {sp} {ram} which it where_is allowed seen knows =
           let top = process.registers.sp in
           let stack_is = loaded.has_stack in
           let sp_is : (top - 128 ≤ sp) × (sp ≤ top) × (sp % 16 ≡ 0) =
@@ -684,7 +685,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
                   rw further may_write.1
             ] in
           refused quiet moves abi host AtMain {readable = host.is_loaded}
-            {writable = host.is_loaded_writable} {text = text} {bytes = bytes} {now = next}
+            {writable = host.is_loaded_writable} {text = text} {bytes = bytes} which {now = next}
             {registers = cpu.registers} image_is_loaded within
             (λ last trapped. ap (λ (k : Kernel (processor_of (starting_chip moves quiet) abi)).
                   k.service_at last) is_carried
@@ -1820,6 +1821,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
                     (linked.address (Symbol.Runtime Runtimes.Overflow)))
                   moved_on linking.jumps_stack in
               refusal next' after'
+                Refusal.no_stack
                 (stack_refusal words jumps linking.has_trap calls
                   (omega only (loaded_stack.is_aligned))
                   (omega only (loaded_stack.is_inside, linking.is_low)))
@@ -1962,6 +1964,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
                 (linked.address (Symbol.Runtime Runtimes.Overflow)))
               moved_on linking.jumps_number in
           refusal next cpu
+            Refusal.no_number
             (number_refusal words jumps linking.has_trap calls
               (omega only (loaded_setting.is_aligned))
               (omega only (loaded_setting.is_inside, linking.is_low)))
@@ -2384,6 +2387,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
                     (linked.address (Symbol.Runtime Runtimes.Overflow)))
                   moved_on linking.jumps_signal in
               refusal next after
+                Refusal.no_signal
                 (signal_refusal words jumps linking.has_trap calls
                   (omega only (loaded_start.is_aligned))
                   (omega only (loaded_takes.is_inside, linking.is_low)))
@@ -2587,9 +2591,13 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
       -- ## Every run from the process's first instruction
       --
       -- It has got to `main`'s first instruction with nothing shown, and from there on it is its shadow's run, with the
-      -- start's requests put beside the shadow's (`RunsAsShadow`); or it hasn't ended yet and is still in the start;
-      -- or it has given up, out of stack. Nothing is said here of what a start that gives up has shown: a refusal
-      -- writes its message to file 2 first.
+      -- start's requests put beside the shadow's (`RunsAsShadow`); or it is still in the start; or it has ended there.
+      --
+      -- If macOS refuses the program something that the start needs (to ignore SIGPIPE, a number of bytes in
+      -- RATTLE_STACK_BYTES, memory for the stack), the program says so and ends before `main`: on file 2 the user sees a
+      -- beginning of one of three fixed texts, possibly nothing and possibly all of it, and the process ends as one that
+      -- has run out of stack. The original's start gives up silently. Such a run never gets to `main`, and nothing
+      -- has been read (`Shown` lists all that the trace can hold). Before `main`, no run shows anything else.
       pub data FromStart (first last : Process (processor_of (starting_chip moves quiet) abi))
           : Type 0 where
         got_to_main : (before after : List Label)
@@ -2599,8 +2607,8 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
             → (booted : HasBootedMac middle)
             → RunsAsShadow start_extra plain_host (has_landed booted) last
             → FromStart first last
-        still_starting : last.ended ≡ none → FromStart first last
-        gave_up_starting : last.ended ≡ some overflowed → FromStart first last
+        still_starting : last.ended ≡ none → Shown last.trace → FromStart first last
+        gave_up_starting : last.ended ≡ some overflowed → Shown last.trace → FromStart first last
 
       pub from_start : (may : MayStart host) {first last : Process (processor_of (starting_chip moves quiet) abi)}
           {labels : List Label}
@@ -2610,5 +2618,5 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
           let booted = has_booted may holds arrived in
           got_to_main before after middle steps booted.no_trace booted
             (every_run_from_main start_extra plain_host (has_landed booted) rest)
-      from_start _ (on_the_way _ holds) = still_starting holds.is_running
-      from_start _ (gave_up ended) = gave_up_starting ended
+      from_start _ (on_the_way _ holds) = still_starting holds.is_running holds.shows
+      from_start _ (gave_up ended shown) = gave_up_starting ended shown
