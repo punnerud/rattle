@@ -351,8 +351,9 @@ up to the call of the row's function. The runtime doesn't emit it. What it takes
 - That the other registers and memory come back as the calling convention and the row say (`RowReturns`).
 
 `specs/Reporting.antt` says what covering `core`'s panics with a message would take for granted: a call of
-`write$NOCANCEL` with descriptor 2, which the runtime's `report` makes, is MIR's event `report`. **No theorem uses it
-yet.** `Quiet.antt` still refuses such a program.
+`write$NOCANCEL` with descriptor 2, which the runtime's `report` makes, is MIR's event `report`, and the trace has `EIO`
+for a failed report whatever macOS answered, so that it doesn't tell which error it was (a count stays that count). **No
+theorem uses it yet.** `Quiet.antt` still refuses such a program.
 
 ### The routines that call libSystem
 
