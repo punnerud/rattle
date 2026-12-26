@@ -222,6 +222,9 @@ On the Mac, a `File`'s `read` or `read_vectored` into no room gives `Ok(0)` with
 error, such as `EISDIR` for a folder or `EBADF` for a file that is only open for writing. macOS would throw a waiting
 datagram away there if the file is a socket, and asking what the file is would be a call that reading doesn't allow.
 
+On the Mac, the raw `std::os::macos::{fchmod, fchmodat, mkdirat}` ask for a mode of at most 16 bits, the width of
+`mode_t`; the functions of `std::fs` cut a larger one off, as Rust's std does.
+
 What belongs in the layer: a number, a struct's layout, a call, or one call made of another system's two. A public
 contract in a shared file says what is true on every system, in the words of `specs.sys`: on Linux those are by
 definition what it said before. What a system alone has stays in its own module (`os::linux`, `os::macos`).
