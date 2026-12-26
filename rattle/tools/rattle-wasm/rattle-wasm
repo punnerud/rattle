@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""rattle-wasm: builds a Rattle program as a WebAssembly module. Experimental, not verified. See README.md."""
+import base64
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+LABEL = "experimental, not verified"
+HERE = os.path.dirname(os.path.realpath(__file__))
+TREE = os.path.dirname(os.path.dirname(HERE))
+GENERATOR = os.path.join(TREE, "third_party", "rattle-wasm")
+LIBRARY = os.path.join(TREE, "library")
+RATTLE_MAC = os.path.join(TREE, "tools", "rattle-mac")
+LIBRARY_NAMES = ("core", "os", "access", "global", "alloc", "heap", "std")
+# The only steps of `rattle` that are run from here. `build` makes the generator on Linux, and always
+# with --unproved. On macOS tools/rattle-mac/build.sh makes it, with its own fixed words.
+STEPS = ("interface", "mir", "build")
+# What a user gives never becomes a word of `rattle` by itself: paths are made absolute, names are checked.
+NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+USAGE = """rattle-wasm: experimental, not verified
+Builds a Rattle program as a WebAssembly module, and runs it under Node.
+
+usage: rattle-wasm build PROGRAM [-o FILE.wasm] [--html PAGE.html] [--verbose]
+       rattle-wasm run [--dir FOLDER]... PROGRAM [ARGUMENT...]
+       rattle-wasm --help
+
+PROGRAM is one .rt file over the standard library, or a .crates file with a line
+`NAME ROOT [DEPENDENCY...]` for each crate, the program last (as for rattle-mac).
+
+  -o FILE.wasm    where the module goes (default: PROGRAM's name with .wasm, here)
+  --html FILE     also one page that runs the module in a browser, with everything inside it
+  --verbose       say what is built, and what the generator counted
+  --dir FOLDER    run: a folder whose files the program finds (kept in memory, never written back)
+
+environment: RATTLE_BIN    the compiler (default: `rattle` on PATH)
+             RATTLE_WASM_CACHE    what is kept between runs (default: ~/Library/Caches/rattle-wasm
+                                  on macOS, ~/.cache/rattle-wasm elsewhere)
+
+Threads, sockets and signals are refused when the module is built. Memory is at most 4 GiB.
+"""
+
+
+class Failed(Exception):
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.code = code
+
+
+def note(text, verbose=True):
+    if verbose:
+        print("rattle-wasm: %s" % text, file=sys.stderr, flush=True)
+
+
+def compiler():
+    found = os.environ.get("RATTLE_BIN") or shutil.which("rattle")
+    if not found or not os.access(found, os.X_OK):
+        raise Failed("error: no rattle compiler: put it on PATH or set RATTLE_BIN")
+    return os.path.abspath(found)
+
+
+def cache_folder():
+    default = "~/Library/Caches/rattle-wasm" if platform.system() == "Darwin" else "~/.cache/rattle-wasm"
+    folder = os.path.abspath(os.path.expanduser(os.environ.get("RATTLE_WASM_CACHE") or default))
+    if any(c.isspace() for c in folder):
+        raise Failed("error: the cache folder can't have spaces in its path: set RATTLE_WASM_CACHE")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def rattle(step, words):
+    """Every step that this command itself asks of the compiler."""
+    if step not in STEPS:
+        raise AssertionError(step)
+    done = subprocess.run([compiler(), step] + words, capture_output=True)
+    if done.returncode != 0:
+        said = (done.stderr or done.stdout).decode(errors="replace")
+        raise Failed("error: rattle %s failed:\n%s" % (step, said.rstrip()))
+
+
+def key_of(extra, folders):
+    """A hash of the compiler, of these words and of every file in these folders, paths included."""
+    h = hashlib.sha256()
+
+    def add(path):
+        with open(path, "rb") as f:
+            h.update(repr((path, hashlib.sha256(f.read()).hexdigest())).encode())
+
+    add(compiler())
+    h.update(repr(extra).encode())
+    for folder in folders:
+        for at, inner, names in os.walk(folder, followlinks=True):
+            inner.sort()
+            for name in sorted(names):
+                add(os.path.join(at, name))
+    return h.hexdigest()[:20]
+
+
+def kept(folder, make):
+    """The folder, made by `make` in another one first, so that it is there only when it's whole."""
+    if not os.path.isdir(folder):
+        made = tempfile.mkdtemp(prefix="making-", dir=os.path.dirname(folder))
+        try:
+            make(made)
+            try:
+                os.rename(made, folder)
+            except OSError:
+                if not os.path.isdir(folder):
+                    raise
+        finally:
+            shutil.rmtree(made, ignore_errors=True)
+    return folder
+
+
+def generator_crates():
+    """(name, root, dependencies) of each line of wasm.crates, roots absolute."""
+    rows = []
+    with open(os.path.join(GENERATOR, "wasm.crates")) as f:
+        for line in f:
+            words = line.split("#", 1)[0].split()
+            if words:
+                rows.append((words[0], os.path.normpath(os.path.join(GENERATOR, words[1])), words[2:]))
+    return rows
+
+
+def generator(verbose):
+    cache = cache_folder()
+    folders = [os.path.dirname(root) for _, root, _ in generator_crates()]
+    folders += [os.path.join(LIBRARY, name, "src") for name in LIBRARY_NAMES]
+
+    def make(made):
+        note("building the generator (once for this compiler and these sources; some minutes)")
+        out = os.path.join(made, "rattle-wasm-gen")
+        if platform.system() == "Darwin":
+            env = {k: v for k, v in os.environ.items() if not k.startswith("RATTLE_PROVE")}
+            env["RATTLE_BIN"] = compiler()
+            env["MACOSX_DEPLOYMENT_TARGET"] = "13.0"
+            command = ["bash", os.path.join(RATTLE_MAC, "build.sh"), os.path.join(GENERATOR, "wasm.crates"), "-o", out,
+                       "--store", os.path.join(cache, "store"), "--work", os.path.join(made, "work"), "--jobs", "2"]
+            done = subprocess.run(command, env=env, capture_output=not verbose)
+            if done.returncode != 0:
+                said = done.stderr.decode(errors="replace")[-4000:] if done.stderr else ""
+                raise Failed("error: the generator wasn't built\n%s" % said)
+        else:
+            sys.path.insert(0, RATTLE_MAC)
+            from crates import LIBRARY as of_library
+            words = ["--unproved", "--baseline", "--crate-name", "rattle_wasm",
+                     "--output", out, "--library-crates", ",".join(LIBRARY_NAMES)]
+            words += [",".join(["%s=%s" % (n, os.path.join(LIBRARY, root))] + deps) for n, root, deps in of_library]
+            words += [",".join(["%s=%s" % (n, root)] + deps) for n, root, deps in generator_crates()]
+            rattle("build", words)
+        shutil.rmtree(os.path.join(made, "work"), ignore_errors=True)
+
+    name = "gen-" + key_of(("generator 1",), folders)
+    return os.path.join(kept(os.path.join(cache, name), make), "rattle-wasm-gen")
+
+
+def mir_step(name, root, deps, folders, out, interfaces):
+    """The crate's MIR in `out`, and before it, for a crate that others use, its interfaces."""
+    words = ["--library-crates", ",".join(LIBRARY_NAMES), "--crate-name", name, "--target", "x86_64-linux"]
+    below = []
+    for dep in deps:
+        below += ["--interface", "%s/%s.rti" % (folders[dep], dep),
+                  "--codegen-interface", "%s/%s.rtc" % (folders[dep], dep)]
+    if interfaces:
+        rattle("interface", words + ["--output", "%s/%s.rti" % (out, name),
+                                     "--codegen-output", "%s/%s.rtc" % (out, name)] + below + [root])
+    rattle("mir", words + ["--output", "%s/%s.mir" % (out, name)] + below + [root])
+
+
+def library_mir(verbose):
+    """The folder of the whole library's interfaces and MIR, made once."""
+    sys.path.insert(0, RATTLE_MAC)
+    from crates import LIBRARY as of_library
+    folders = [os.path.join(LIBRARY, name, "src") for name in LIBRARY_NAMES]
+
+    def make(made):
+        note("writing the library's MIR (once for this compiler and these sources)")
+        for name, root, deps in of_library:
+            mir_step(name, os.path.join(LIBRARY, root), deps, {d: made for d in deps}, made, True)
+
+    name = "lib-" + key_of(("library 1",), folders)
+    return kept(os.path.join(cache_folder(), name), make)
+
+
+def planned(program, work):
+    """The crates of the program in dependency order, by tools/rattle-mac/crates.py."""
+    program = os.path.abspath(program)
+    if not os.path.isfile(program):
+        raise Failed("error: no file %s" % program)
+    if program.endswith((".rt", ".rs")):
+        name = os.path.basename(program)[:-3].replace("-", "_")
+        if not NAME.match(name) or name in LIBRARY_NAMES:
+            name = "main"
+        if any(c.isspace() or c == "#" for c in program):
+            raise Failed("error: the program's path can't have spaces or `#`")
+        crates = os.path.join(work, "program.crates")
+        with open(crates, "w") as f:
+            f.write("%s %s core std\n" % (name, program))
+    elif program.endswith(".crates"):
+        crates = program
+    else:
+        raise Failed("error: a program is a .rt or .rs file, or a .crates file")
+    done = subprocess.run([sys.executable, "-I", os.path.join(RATTLE_MAC, "crates.py"), "plan", crates, LIBRARY, work],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Failed(done.stderr.rstrip())
+    with open(os.path.join(work, "plan.json")) as f:
+        plan = json.load(f)
+    if plan["rust"] or plan["c"]:
+        raise Failed("error: Rust and C crates can't go into a module")
+    return plan
+
+
+def leb(number):
+    out = bytearray()
+    while True:
+        byte, number = number & 0x7F, number >> 7
+        out.append(byte | (0x80 if number else 0))
+        if not number:
+            return bytes(out)
+
+
+def labelled(module):
+    """The module with a custom section `rattle-wasm` that says what it is."""
+    name = b"rattle-wasm"
+    body = leb(len(name)) + name + LABEL.encode()
+    return module + b"\x00" + leb(len(body)) + body
+
+
+def module_of(program, work, verbose):
+    plan = planned(program, work)
+    built = generator(verbose)
+    of_library = library_mir(verbose)
+    folders = {name: of_library for name in LIBRARY_NAMES}
+    mir = []
+    used = {row["name"] for row in plan["rattle"] if not row["library"]} - {plan["program"]}
+    for row in plan["rattle"]:
+        name = row["name"]
+        if not row["library"]:
+            mir_step(name, row["root"], row["deps"], folders, work, name in used)
+            folders[name] = work
+        mir.append("%s/%s.mir" % (folders[name], name))
+    out = os.path.join(work, "module.wasm")
+    done = subprocess.run([built, "--crate-name", plan["program"], "--output", out] + mir, capture_output=True)
+    said = done.stderr.decode(errors="replace").rstrip()
+    if done.returncode != 0:
+        raise Failed(said or "error: the generator stopped with status %d" % done.returncode)
+    if verbose:
+        print(said, file=sys.stderr)
+    with open(out, "rb") as f:
+        return labelled(f.read())
+
+
+def page_of(module):
+    """The page: the host files that Node uses, as one script, with the module inside it."""
+    def host(name, taken, given):
+        with open(os.path.join(GENERATOR, "host", name)) as f:
+            text = f.read()
+        text = re.sub(r"(?m)^import .*\n", "", text)
+        text = re.sub(r"(?m)^export ", "", text)
+        return "const {%s} = (() => {\n%s\nreturn {%s};\n})();\n" % (given, text, given)
+
+    scripts = host("files.mjs", "", "Files, fileCalls") + host("streams.mjs", "", "Streams, streamCalls")
+    scripts += host("host.mjs", "", "createHost, run")
+    with open(os.path.join(HERE, "page.html")) as f:
+        page = f.read()
+    return page.replace("/*HOST*/", scripts).replace("MODULE_BASE64", base64.b64encode(module).decode())
+
+
+def write(path, data):
+    try:
+        with open(path, "wb") as f:
+            f.write(data)
+    except OSError as error:
+        raise Failed("error: can't write %s: %s" % (path, error.strerror))
+
+
+def build(words):
+    program = output = page = None
+    verbose = False
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if word in ("-o", "--html") and at + 1 < len(words):
+            if word == "-o":
+                output = words[at + 1]
+            else:
+                page = words[at + 1]
+            at += 2
+            continue
+        if word == "--verbose":
+            verbose = True
+        elif word.startswith("-") or program is not None:
+            raise Failed(USAGE, 2)
+        else:
+            program = word
+        at += 1
+    if program is None:
+        raise Failed(USAGE, 2)
+    output = output or os.path.splitext(os.path.basename(program))[0] + ".wasm"
+    for path in (output, page):
+        if path and os.path.abspath(path) == os.path.abspath(program):
+            raise Failed("error: %s would be written over" % path)
+    with tempfile.TemporaryDirectory(prefix="rattle-wasm-") as work:
+        module = module_of(program, work, verbose)
+    write(output, module)
+    note("wrote %s (%d bytes)" % (output, len(module)))
+    if page:
+        write(page, page_of(module).encode())
+        note("wrote %s" % page)
+    return 0
+
+
+def run(words):
+    host = []
+    verbose = False
+    at = 0
+    while at < len(words) and words[at].startswith("-"):
+        if words[at] == "--dir" and at + 1 < len(words):
+            host += ["--dir", words[at + 1]]
+            at += 2
+        elif words[at] == "--verbose":
+            verbose = True
+            at += 1
+        else:
+            raise Failed(USAGE, 2)
+    if at == len(words):
+        raise Failed(USAGE, 2)
+    program, arguments = words[at], words[at + 1:]
+    node = shutil.which("node")
+    if not node:
+        raise Failed("error: `run` needs Node (`node` on PATH)")
+    with tempfile.TemporaryDirectory(prefix="rattle-wasm-") as work:
+        module = module_of(program, work, verbose)
+        path = os.path.join(work, "program.wasm")
+        write(path, module)
+        sys.stderr.flush()
+        done = subprocess.run([node, os.path.join(GENERATOR, "host", "node.mjs")] + host + [path] + arguments)
+    return done.returncode if done.returncode >= 0 else 128 - done.returncode
+
+
+def main(words):
+    if words[:1] in (["--help"], ["-h"], ["help"]):
+        print(USAGE, end="")
+        return 0
+    print("rattle-wasm: %s" % LABEL, file=sys.stderr, flush=True)
+    try:
+        if words[:1] == ["build"]:
+            return build(words[1:])
+        if words[:1] == ["run"]:
+            return run(words[1:])
+        raise Failed(USAGE, 2)
+    except Failed as error:
+        print(str(error).rstrip(), file=sys.stderr)
+        return error.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
