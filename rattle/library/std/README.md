@@ -218,6 +218,10 @@ A module that isn't proved yet is named in `macos/unproved` and is empty in the 
 The Mac offers at most 0x7fff_f000 bytes to one read or write: std's own limit, since macOS refuses a count above
 `INT_MAX`.
 
+On the Mac, a `File`'s `read` or `read_vectored` into no room gives `Ok(0)` without asking the system, so it gives no
+error, such as `EISDIR` for a folder or `EBADF` for a file that is only open for writing. macOS would throw a waiting
+datagram away there if the file is a socket, and asking what the file is would be a call that reading doesn't allow.
+
 What belongs in the layer: a number, a struct's layout, a call, or one call made of another system's two. A public
 contract in a shared file says what is true on every system, in the words of `specs.sys`: on Linux those are by
 definition what it said before. What a system alone has stays in its own module (`os::linux`, `os::macos`).
