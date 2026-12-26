@@ -890,6 +890,11 @@ WRONG_SYSTEM = [
     ("a new thread that may begin without room", "../specs/Threads", [("→ HasRoom may_call child.sp", "→ HasRoom may_call parent.sp")], "Promise"),
     ("a start that may move SP at one word more", "../specs/Turning", [("    || eqb address (stack + 132) && eqb (to + 80) from\n", "    || eqb address (stack + 132) && eqb (to + 80) from\n    || eqb address 0\n")], "Moving"),
     ("a start whose sizes may move SP by 64 bytes and not 128", "../specs/Turning", [("eqb address sizes && eqb (to + 128) from", "eqb address sizes && eqb (to + 64) from")], "Moving"),
+    ("an item of the program held 4 bytes after its symbol's address", "MacProgram",
+     [("there.image.program.base\n        (get_or (definitions_of objects) k default)\n",
+       "(there.image.program.base + 4)\n        (get_or (definitions_of objects) k default)\n")], "MacProgram"),
+    ("a stub bound to the next name", "MacProgram",
+     [("        (stub_for j (get_or called j name).now)\nstubs_in_process", "        (stub_for j (get_or called (j + 1) name).now)\nstubs_in_process")], "MacProgram"),
 ]
 
 
