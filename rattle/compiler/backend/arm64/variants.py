@@ -872,6 +872,19 @@ pub arrives_at : {image"""),
            known.contents.ensures.value, known.relocations-relocations.ensures.value,
            known.all_reach.ensures.value, known.if-all_reach.is)))"""),
         ("../link/src/reach.rt", "if all_reach(relocations, size) {", "if all_reach(relocations, size / 2) {")]),
+    # The words of the mapping call that `map_pages` makes, on macOS.
+    ("the words of a mapping write its start before they clear its pages", "told_at", TO_THEOREMS, [
+        ("theorems/lemmas/InProcess.antt",
+         "      → (word_at (a + 2 ^ 64) ≡ to_map_zeros) × (word_at (a + 2 ^ 64 + 2 ^ 64) ≡ to_map_start)",
+         "      → (word_at (a + 2 ^ 64) ≡ to_map_start) × (word_at (a + 2 ^ 64 + 2 ^ 64) ≡ to_map_zeros)")]),
+    ("a mapping's start is written in 7 bytes", "tells_as", ["arm64_order contracts", *TO_THEOREMS], [
+        ("order/lemmas/Calls.antt",
+         "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 8)",
+         "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 7)")]),
+    ("a mapping takes a start that the mask of 2 MiB forbids", "by_misplaced", ["arm64_order contracts", *TO_THEOREMS], [
+        ("order/lemmas/Calls.antt",
+         "asked s = record (sized s) { x = λ n. cond (eqb n 128 && is_misplaced s) 0 ((sized s).x n) }",
+         "asked s = sized s")]),
 ]
 
 # Those that do the same to one thread, and that no theorem refuses. There are none now.
