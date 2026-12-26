@@ -893,6 +893,8 @@ ORDER_ONLY = []
 
 # The same as one that is refused, but right.
 CONTROLS = [
+    ("control, the address and the value of a closing's store are taken one by one", TO_THEOREMS, [
+        ("theorems/lemmas/InProcess.antt", "≡ to_close\n    → (a v : ℕ) → next_writes", "≡ to_close\n    → (a : ℕ) → (v : ℕ) → next_writes")]),
     ("control, only a comment in the check of a relocation's word", OBJECT, [
         (FITS, "/// Where the first relocation is that", "/// The place of the first relocation that")]),
     ("control, only a comment in the check for X18 to X29", LEAVING, [
