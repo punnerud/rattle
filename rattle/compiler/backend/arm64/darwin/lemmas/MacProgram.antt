@@ -1,0 +1,115 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The join: a program that `mac_objects` makes, written with the stubs of libSystem's functions, in the process that
+-- macOS makes of the file.
+--
+-- `written` are the objects that the writer was given: the program's, then one stub for each name in `called`.
+-- That equation is a premise. The cli's glue that appends the stubs is not proved yet.
+--
+-- `x86_64` and `linux_loader` are the verdict's own parameters: the verdict is about MIR compiled for x86-64, and
+-- takes the inputs as that loader gives them. What the calls mean is `macos_calls`. Nothing about Linux's loader is used
+-- here: `program.of_verified` is passed on as it is, and nothing about the process rests on it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.Lemmas.FromFile use IsInProcess, is_in_process
+from Rattle.arm64_darwin.specs.Writing use file_of
+from Rattle.arm64_loading.specs.Image use Image
+from Rattle.base.specs.Text use Bytes, Text
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.codegen.specs.Internal.Objects use HoldsItems
+from Rattle.codegen.specs.Program use code_of
+from Rattle.link.specs.Link use definitions_of
+from Rattle.mac_objects.specs.Program use IsMacProgramOf
+from Rattle.macho_image.specs.Image use IsLinked
+from Rattle.object.specs.Object use Definition, Object
+from Rattle.runtime.specs.Stubs use stub_for, stubs_from
+from Rattle.runtime_theory.specs.Mapped use HoldsItem
+from RattleBehavior.Budget use RuntimeConfig
+from RattleGuarantees.Crates use link
+from RattleGuarantees.Guarantee use Claim, main_call
+from RattleGuarantees.Verified use IsVerified
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Target use x86_64
+from RattleMacos.SystemCalls use macos_calls
+from RattleLinuxInputs.Inputs use Inputs, linux_loader
+from RattleLists.Appending use get_or-append-add
+from RattleOwnership.References use RefValue
+from native.List use get_or, get_or-append, length, length-append
+from std.List use List, ◌++◌, ◌∷◌, [], map
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- The names as the writer's table has them: C's underscore before each.
+abbrev pub table_names : List (RefValue Text) → List Text
+table_names = map (λ name. 95 ∷ name.now)
+
+pub mac_program_in_process :
+    {limits : CompilationConfig} {config : RuntimeConfig} {crates : List Crate} {main : ℕ}
+    {objects written : List Object} {called : List (RefValue Text)} {file : Bytes} {process : Process}
+    (program : IsMacProgramOf limits config crates main objects)
+    → definitions_of written ≡ definitions_of objects ++ stubs_from 0 called
+    → IsLinked written (table_names called) file
+    → IsLoaded (file_of file) process
+    → IsInProcess written (table_names called) process
+      × ((claim : Inputs → Claim {0, 0})
+          → IsVerified x86_64 limits macos_calls linux_loader (map code_of crates) main claim
+          → HoldsItems macos_calls config
+              (record {
+                program = link x86_64 limits macos_calls (map code_of crates);
+                main = main_call main;
+                config = config
+              })
+              program.holds.instances main program.code.entry.symbol program.has_code.ids
+              program.has_code.holes objects)
+mac_program_in_process program _ linked loaded = (is_in_process linked loaded, program.of_verified)
+
+stub_at : (slot : ℕ) (names : List (RefValue Text)) (j : ℕ) (name : RefValue Text) (other : Definition)
+    → j < length names
+    → get_or (stubs_from slot names) j other ≡ stub_for (slot + j) (get_or names j name).now
+stub_at _ [] _ _ _ never = absurd (omega only never)
+stub_at slot (_ ∷ _) zero _ _ _ = ap (λ n. stub_for n _) (omega)
+stub_at slot (_ ∷ rest) (suc j) name other inside =
+    stub_at (slot + 1) rest j name other omega ∙ ap (λ n. stub_for n (get_or rest j name).now) omega
+
+stubs_length : (slot : ℕ) (names : List (RefValue Text)) → length (stubs_from slot names) ≡ length names
+stubs_length _ [] = refl
+stubs_length slot (_ ∷ rest) = ap suc (stubs_length (slot + 1) rest)
+
+-- Each of the program's items is in the process's memory, at the address that the layout gives its symbol. With
+-- `HoldsItems`, this says where the code of each function and each static is.
+pub items_in_process :
+    {objects written : List Object} {called : List (RefValue Text)} {process : Process}
+    (there : IsInProcess written (table_names called) process)
+    → definitions_of written ≡ definitions_of objects ++ stubs_from 0 called
+    → (k : ℕ) (default : Definition)
+    → k < length (definitions_of objects)
+    → HoldsItem there.image.program.offset there.image.ram there.image.program.base
+        (get_or (definitions_of objects) k default)
+items_in_process there same k default inside =
+    let longer : k < length (definitions_of written) =
+      rw same, length-append (definitions_of objects) (stubs_from 0 called) in omega in
+    let at : get_or (definitions_of written) k default ≡ get_or (definitions_of objects) k default =
+      rw same in get_or-append (definitions_of objects) (stubs_from 0 called) default k inside in
+    rw at at (there.image.program.has_items k default longer)
+
+-- Each name in `called` has its stub in the process's memory.
+pub stubs_in_process :
+    {objects written : List Object} {called : List (RefValue Text)} {process : Process}
+    (there : IsInProcess written (table_names called) process)
+    → definitions_of written ≡ definitions_of objects ++ stubs_from 0 called
+    → (j : ℕ) (name : RefValue Text)
+    → j < length called
+    → HoldsItem there.image.program.offset there.image.ram there.image.program.base
+        (stub_for j (get_or called j name).now)
+stubs_in_process there same j name inside =
+    let other = stub_for j name.now in
+    let many = length (definitions_of _) in
+    let longer : length (definitions_of objects) + j < length (definitions_of written) =
+      rw same, length-append (definitions_of objects) (stubs_from 0 called), stubs_length 0 called
+      in omega in
+    let at : get_or (definitions_of written) (length (definitions_of objects) + j) other
+          ≡ stub_for j (get_or called j name).now =
+      rw same in
+      get_or-append-add (definitions_of objects) (stubs_from 0 called) j other
+        ∙ stub_at 0 called j name other inside ∙ ap (λ n. stub_for n (get_or called j name).now) omega in
+    rw at at (there.image.program.has_items (length (definitions_of objects) + j) other longer)

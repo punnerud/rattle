@@ -78,7 +78,11 @@ wide_limits compiler/limits/optimizing core goal_lemmas std
 mid {B}codegen/optimizing/ir/mid core ids wide_run machine goal_lemmas std_lemmas wide_limits std
 o3_graph {B}codegen/common/graph core layout recipes x64_refinement x64_backend o3_interface ids mid wide_run object machine base goal_lemmas mir std
 codegen {B}codegen core hosted layout tables table_linking recipes x64_refinement x64_backend o3_graph o3_interface x64_linking link object linux runtime runtime_theory assembler base encoding goal_lemmas std_lemmas limits mir pool parallel std arm64_processor arm64_theory arm64_loading arm64_witness arm64_theorems
-arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_words arm64_runtime_words linux runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_order arm64_theorems base mir std
+mir_library {B}bodies core foreign layout codegen object base memo encoding goal_lemmas std_lemmas limits mir pool std
+evidence {B}passes/common/evidence core goal_lemmas std
+lanes {B}build/lanes core layout recipes mir_library codegen x64_backend object evidence base goal_lemmas limits mir pool parallel std
+mac_objects {B}build/mac core codegen x64_linking lanes object runtime base goal_lemmas limits pool std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking runtime runtime_words arm64_runtime_words linux runtime_theory object assembler arm64_processor arm64_theory link macho_image arm64_loading arm64_witness arm64_order arm64_theorems mac_objects base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
