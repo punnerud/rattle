@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **T's premise `keeps` (`NamedProgram.antt`) can be met**, shown of a program written by hand here that has one
+-- function: the `main` of `tests/witness/main.rt`, which asks `getpid`, writes three bytes of a static to descriptor 1
+-- and returns 0.
+--
+-- **It is not the program that the compiler builds** from that file, which has `core`'s functions too, and its MIR
+-- isn't compared with what is written here. So this says nothing about the built witness, and no premise of T is met
+-- for a built program by it.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Lemmas.Program use plain, source_of
+from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, asks_for_no_more
+from Rattle.arm64_witness.specs.Lemmas.Listing use declarations
+from Rattle.x64_linking.specs.Lemmas.Loads use as_indexed
+from RattleDenotation.Operations use Builtin
+from RattleDenotation.Program use Program, no_foreign_code
+from RattleInstances.Behavior use MayReach, Source
+from RattleInstances.Calls use Allows
+from RattleInstances.Declaring use plain_source
+from RattleInstances.Proofs.Calls.Trees use may_perform, no_foreign_asks
+use RattleLanguage.Syntax as Mir
+from RattleLanguage.Syntax use
+    Constant, Function, Static, Ty, assign, constant, int, intrinsic, next_constant, no_constants, skip,
+    static_pointer, system_call, u32, u8, ◌⨾◌
+from RattleLinux.SystemCalls use same_name
+from RattleMacos.SystemCalls use macos_calls
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use Option, none, some, some-injective
+from std.Path use refl, sym, ◌≡◌
+
+-- `static HELLO: [u8; 3] = [b'h', b'i', b'\n']`.
+abbrev pub hello : Static
+hello = record {
+  id = 0;
+  terms = [];
+  type = Ty.array (int u8) 3;
+  initial =
+    Constant.aggregate_constant (Ty.array (int u8) 3) 0
+      (next_constant (Constant.scalar_constant (int u8) 104)
+        (next_constant (Constant.scalar_constant (int u8) 105)
+          (next_constant (Constant.scalar_constant (int u8) 10) no_constants)));
+  writable = false;
+}
+
+-- The locals: `getpid`'s answer, `HELLO`'s address and `write`'s answer.
+abbrev pub witness_main : Function
+witness_main = plain [] (int u8) [ Ty.isize, Ty.raw_pointer, Ty.isize ] (
+    assign 0 (intrinsic (system_call "getpid") [])
+    ⨾ (assign 1 (static_pointer 0)
+    ⨾ (assign 2
+          (intrinsic (system_call "write") [ constant (int u32) 1, Mir.copy 1, constant Ty.usize 3 ])
+    ⨾ (Mir.return (constant (int u8) 0) ⨾ skip))))
+
+abbrev pub witness_program : Program
+witness_program = record {
+  declarations = declarations;
+  functions = λ id. cond (eqb id 0) (some witness_main) none;
+  statics = [ hello ];
+  system_calls = macos_calls;
+  foreign = no_foreign_code;
+}
+
+abbrev pub witness_source : Source
+witness_source = plain_source (source_of witness_program)
+
+-- The two names that it calls, and no thread, no pages, no wait and no wake.
+abbrev pub witness_called : String → Bool
+witness_called name = same_name name "getpid" || same_name name "write"
+
+abbrev pub witness_allows : Allows
+witness_allows = record { calls = witness_called; asks = false }
+
+witness_has_all : AreAll witness_program.functions [ witness_main ]
+witness_has_all zero _ is = as_indexed _ [ witness_main ] (inl (sym (some-injective _ _ is)))
+witness_has_all (suc id) _ is =
+    let other : eqb (suc id) 0 ≡ false = grind_qf only tt in
+    absurd (cc only (rw other at is))
+
+pub witness_keeps :
+    (operation : Builtin) → MayReach (witness_source) operation
+    → may_perform witness_allows (inl operation) ≡ true
+witness_keeps _ reached =
+    asks_for_no_more witness_allows (witness_source) [ witness_main ] witness_has_all
+      (no_foreign_asks witness_allows) refl reached

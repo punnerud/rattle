@@ -491,6 +491,28 @@ wrong["an error number that isn't negated"] = (NM, ('  pub negates : HasWord ima
 # shows that a premise is used
 wrong["openat's mode from another register"] = (NM, ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 1, move 0 7,\n', '              7 3 1 g omega (code.before 7 omega) refl refl refl (fits_all 1) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 1), (27, w 15), (26, w 14), (25, w 13),\n'),
     ('front = [ move 19 4, move 20 3, move 23 5, move 24 12, move 25 13, move 26 14, move 27 15, move 3 2, move 0 7,\n', '              7 3 2 g omega (code.before 7 omega) refl refl refl (fits_all 2) λ _ h.\n', '                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 2), (27, w 15), (26, w 14), (25, w 13),\n'), 'runs_named')
+# The runtime's words for `report` and for a call by name (`lemmas/NamedWords.antt`), and what the link is to fill in.
+# counts, all seven: each is a claim about what the object holds.
+NW = "lemmas/NamedWords.antt"
+wrong["a report whose call is a word early"] = (NW, "offset = 76; field = Branch26;", "offset = 72; field = Branch26;", "report_refers")
+wrong["a report that calls write"] = (NW, 'field = Branch26; target = c_function (codes "write$NOCANCEL")',
+    'field = Branch26; target = c_function (codes "write")', "report_refers")
+wrong["a report with a word more"] = (NW, "report_layout = report_front ++ [ unfilled ] ++ report_back",
+    "report_layout = report_front ++ [ unfilled, 0xD503201F ] ++ report_back", "report_agrees")
+wrong["an object whose report calls write"] = (NW, 'field = Kinds.Branch26; target = foreign (codes "write$NOCANCEL")',
+    'field = Kinds.Branch26; target = foreign (codes "write")', "report_code")
+wrong["a call by name whose second call is a word early"] = (NW, "offset = 100; field = Branch26;",
+    "offset = 96; field = Branch26;", "by_name_refers")
+wrong["a failed call that asks errno for its number"] = (NW, 'field = Kinds.Branch26; target = foreign (codes "__error")',
+    'field = Kinds.Branch26; target = foreign (codes "errno")', "by_name_code")
+wrong["a call by name with an address where the adding is called"] = (NW,
+    'offset = 112; field = Kinds.Branch26;', 'offset = 112; field = Kinds.AdrpAdd;', "by_name_code")
+# T's `keeps` of a program written by hand (`lemmas/NamedWitness.antt`), which isn't a built one.
+# counts, both
+WN = "lemmas/NamedWitness.antt"
+wrong["a witness that reports"] = (WN, 'intrinsic (system_call "getpid") []', 'intrinsic (system_call "report") []', "witness_keeps")
+wrong["a witness that may not write"] = (WN, 'witness_called name = same_name name "getpid" || same_name name "write"',
+    'witness_called name = same_name name "getpid"', "witness_keeps")
 # accepted: another proof of the same bound, so that the file is checked again and nothing is refused
 controls["an int's count bounded by another tactic"] = (NM, ('below_2_63 int_answer _ _ is = omega only is\n',),
     ('below_2_63 int_answer _ _ is = grind_qf only is\n',))
