@@ -16,7 +16,22 @@ from Rattle.optimizing_mir.specs.Internal use Finishes, IsSourceFor, SuitsMain
 from Rattle.rewrite.specs.Internal.Rewrite use IsRewrite
 from Rattle.rewrite.specs.Rewrite use Rewrite
 from Rattle.rewrite_theory.specs.Lemmas.Joined use nothing
-from Rattle.rewrite_theory.specs.Lemmas.Passed use CanDeclare, Passes, after_all, ends_closed
+from Rattle.rewrite_theory.specs.Lemmas.Passed use CanDeclare, Passes, after_all, beside, ends_closed, running
+use RattleBehavior.Behavior as Given
+use Rattle.one_thread.specs.Lemmas.Closed as MadePlain
+use Rattle.one_thread.specs.Lemmas.Pass as Plain
+from RattleDenotation.Program use Program
+from Rattle.codegen.specs.Closed use IsClosed
+from RattleInstances.Declaring use declaring, plain_source
+use RattleInstances.Proofs.FromMir
+use RattleInstances.Proofs.ToMir
+from RattleMirOptimizer.Proofs.Declaring use MayStandIn, stands_in_twice
+from RattleMirOptimizer.Proofs.Needs use NeedsNoMore
+from RattleOneThread.Plain use IsMadePlain
+from RattleOneThread.Proofs.Theorem use making_plain_composes, making_plain_needs_no_more
+from Rattle.codegen.specs.Internal.Copies use with_foreign
+from Rattle.rewrite.specs.Internal.Applied use all_changed
+from RattleGuarantees.Guarantee use main_call
 from RattleBehavior.Budget use RuntimeConfig
 from RattleDenotation.Platform use SystemCall
 from RattleGuarantees.Crates use link
@@ -30,7 +45,8 @@ from RattleTables.Table use IsIn
 from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, some
-from std.Path use ap, subst⁻¹, sym, ◌≡◌
+from std.Logic use ◌⊎◌
+from std.Path use ap, subst, subst⁻¹, sym, ◌≡◌
 
 pub is_in : {id : ℕ} (all : List ℕ) (index : ℕ) → get_elem? all index ≡ some id → IsIn id all
 is_in [] _ never = absurd (not_some never)
@@ -82,6 +98,78 @@ passes_of {limits} {original} {source} {new} {main} {rewrites} is_source suit ar
 
 -- `new` may stand in for `original`, where both are linked with the calls of one system. `declared` are the instances
 -- that a descriptor may lead to besides the callee that it describes.
+-- What holds of MIR's own behaviour holds where neither program declares any instance.
+pub plainly_stands_in : (new old : Given.Source)
+    → (Given.IsSafe old → Given.IsSafe new
+        × ((may_hang : _) → (behavior : _) → Given.Allows new may_hang behavior
+            → Given.Allows old may_hang behavior))
+    → NeedsNoMore new old
+    → MayStandIn (plain_source new) (plain_source old)
+plainly_stands_in new old replaces needs_no_more = record {
+  is_safe = λ safe. ToMir.was_safe new (replaces (FromMir.was_safe old safe)).0;
+  allows = λ safe may_hang behavior allowed.
+      FromMir.allows old
+        ((replaces (FromMir.was_safe old safe)).1 may_hang behavior (ToMir.allows new allowed));
+  needs = λ safe operation calls reached.
+      FromMir.may_reach old
+        (needs_no_more (FromMir.was_safe old safe) operation calls (ToMir.may_reach new reached));
+}
+
+-- `new` may stand in for `original`, where both are linked with the calls of one system. `declared` are the instances
+-- that a descriptor may lead to besides the callee that it describes.
+mod _ {limits : CompilationConfig} {original new : List Crate} {main : ℕ}
+    (it : Passes limits original main new)
+    (calls : (name : String) → Option SystemCall) (ignores : CallsIgnoreIds calls)
+    (declared : Instances) (can : CanDeclare it declared) where
+  abbrev linked : List Crate → Program
+  linked crates = beside it calls (nothing {changed = all_changed it.rewrites}) crates
+
+  abbrev stands : RuntimeConfig → List Crate → Type 0
+  stands config crates =
+      MayStandIn (declaring (running main config (linked new)) declared)
+        (plain_source (running main config (linked crates)))
+
+  keeps_runs : (config : RuntimeConfig) → stands config original
+  keeps_runs config = elim it.is_source [
+    | inl same ↦
+        subst (stands config) same (after_all it calls ignores nothing config declared can)
+    | inr made ↦
+        let first = linked original in
+        let functions = (linked it.source).functions in
+        let alone = Plain.is_plain limits original it.source made in
+        let is_plain : IsMadePlain first functions = record {
+          is_tame = nothing {changed = all_changed it.rewrites}.is_tame;
+          aligns = alone.aligns;
+          each = alone.each;
+        } in
+        let same = ap (λ p. with_foreign p (nothing {changed = all_changed it.rewrites}).foreign)
+              (Plain.same_rest limits original it.source made) in
+        stands_in_twice (after_all it calls ignores nothing config declared can)
+          (subst (λ program. MayStandIn (plain_source (running main config program))
+              (plain_source (running main config first))) (sym same)
+            (plainly_stands_in _ _ (making_plain_composes config first functions (main_call main) is_plain)
+              (making_plain_needs_no_more config first functions (main_call main) is_plain)))
+  ]
+
+  keeps_closed : (config : RuntimeConfig) → IsClosed (linked original) → IsClosed (linked new)
+  keeps_closed config closed =
+      ends_closed it calls ignores nothing config declared can (elim it.is_source [
+        | inl same ↦ subst⁻¹ (λ crates. IsClosed (linked crates)) same closed
+        | inr made ↦
+            let first = linked original in
+            let functions = (linked it.source).functions in
+            let alone = Plain.is_plain limits original it.source made in
+            let is_plain : IsMadePlain first functions = record {
+              is_tame = nothing {changed = all_changed it.rewrites}.is_tame;
+              aligns = alone.aligns;
+              each = alone.each;
+            } in
+            subst⁻¹ IsClosed
+              (ap (λ p. with_foreign p (nothing {changed = all_changed it.rewrites}).foreign)
+                (Plain.same_rest limits original it.source made))
+              (MadePlain.stays_closed first functions is_plain closed)
+      ])
+
 pub passes_keep :
     {limits : CompilationConfig} {original new : List Crate} {main : ℕ}
     (it : Passes limits original main new)
@@ -89,8 +177,7 @@ pub passes_keep :
     (declared : Instances) → CanDeclare it declared → RuntimeConfig
     → StandsFor (link x86_64 limits calls (map code_of new)) declared
         (link x86_64 limits calls (map code_of original)) main
-passes_keep {limits} {original} {new} {main} it calls ignores declared can some_config =
-    record {
-      is_closed = λ closed. ?;
-      runs = λ config. after_all it calls ignores nothing config declared can;
-    }
+passes_keep it calls ignores declared can some_config = record {
+  is_closed = keeps_closed it calls ignores declared can some_config;
+  runs = keeps_runs it calls ignores declared can;
+}
