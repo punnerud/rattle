@@ -1,0 +1,453 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The runtime's `report` (`runtime/specs/Syscalls.antt`): 37 words that save what C may change below the program's own
+-- stack pointer, X4, call `write$NOCANCEL(2, text, size)`, turn a negative answer into -5, and give the registers back.
+-- From its first word to the request that `IsReporting` serves, and from each answer to the return.
+--
+-- **Where the 224 bytes below X4 are.** A routine is entered with `stack.start + 4112 ≤ X4 + 8` (the convention's
+-- `is_above_limit`), so they are in the stack. **The words** are those of a program that the compiler built.
+
+from Arm64.Decode use
+    Sum, bits64, decode, decode_more, branch_if, ldr, movz, post, richer, sub, subs, sum
+use Arm64.Execute
+use Arm64.Richer
+from Arm64.Execute use holds, invert, is_predictable, total, with_flags
+from Arm64.Richer use Place, ahead, decode_richer, pair, pair_vector, return
+from Arm64.State use Registers, reg
+use Arm64.RicherRuns
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.ByName use Answered, long_answer
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+use Rattle.arm64_darwin.specs.Lemmas.CallingC
+from Rattle.arm64_darwin.specs.Lemmas.CallingC use row, row_has, row_writes, same_store
+use Rattle.arm64_darwin.specs.Lemmas.Entering
+from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows, still
+use Rattle.arm64_darwin.specs.Lemmas.Library
+from Rattle.arm64_darwin.specs.Lemmas.Library use find, without
+from Rattle.arm64_darwin.specs.Lemmas.Near use Gets, gets
+from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.Lemmas.Stub use as_asked, goes_on
+from Rattle.arm64_darwin.specs.Lemmas.Loading use below_or_not
+from Rattle.arm64_darwin.specs.Lemmas.Transferring use Given, read_of
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use Returns, argument
+from Rattle.arm64_darwin.specs.Reporting use report_symbol, reported
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, wanted
+from Rattle.arm64_theory.specs.Lemmas.Ordered use same_load
+from Rattle.arm64_theory.specs.Lemmas.Steps use word_at
+from Rattle.assembler.specs.Follows use AllPass, Allows, Runs, arrives, core_of
+from Rattle.assembler.specs.Lemmas.Bytes use Writes, load_cong, load_unchanged, stored_writes
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.runtime_theory.specs.Lemmas.Words use write_i64
+from Rattle.x64_refinement.specs.Convention use HasReturned, Passing, in_word
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleFunction.Processor use Cpu, Image, Routine, plain
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Syntax use i64
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Value, fits, from_bits, int, no_provenance
+from RattleThreads.Buffers use Holds
+from RattleThreads.Build use Build, Region, setting_of
+from RattleThreads.Kernel use Service, Transfer, finds_transfer
+use RattleThreads.Stubs
+from RattleThreads.Stubs use
+    HasBuilt, IsPublicIn, Knowledge, OnResult, Requests, RunsTo, RunsWithin, knows_image
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The words
+-- To the `BL`: ten stores, and the arguments where C has them.
+abbrev pub report_front : List ℕ
+report_front = [
+    0xA9320C82, 0xA9331493, 0xA9341C86, 0xA9352488, 0xA936348C, 0xA9373C8E,
+    0xAD3C0480, 0xAD3D0C82, 0xAD3E1484, 0xAD3F1C86, 0xAA0403F3, 0xAA0103E3,
+    0xAA0703E0, 0xAA0603E1, 0xAA0803E4, 0xAA0903E5, 0xAA0103E2, 0xAA0003E1,
+    0xD2800040,
+  ]
+
+-- From the word after it.
+abbrev pub report_back : List ℕ
+report_back = [
+    0xEB1F001F, 0x5400006A, 0xD28000A8, 0xCB0803E0, 0xAA1303E4, 0xA9720C82,
+    0xA9731493, 0xA9741C86, 0xA9752488, 0xA976348C, 0xA9773C8E, 0xAD7C0480,
+    0xAD7D0C82, 0xAD7E1484, 0xAD7F1C86, 0xF8408490, 0xD65F0200,
+  ]
+
+-- `destination` is where libSystem has `write$NOCANCEL`.
+pub record HasReport (image : Image) (ram : ℕ → ℕ) (base destination : ℕ) : Type 0 where
+  pub before : (k : ℕ) → k < 19 → HasWord image (base + 4 * k) (get_or report_front k 0)
+  pub reaches : Gets image ram (base + 76) destination
+  pub after : (k : ℕ) → k < 17 → HasWord image (base + 4 * (k + 20)) (get_or report_back k 0)
+
+-- What the ten stores keep, from the lowest up.
+abbrev pub kept_by_report : (v : ℕ → ℕ) → List ℕ
+kept_by_report v = [ v 2, v 3, v 19, v 5, v 6, v 7, v 8, v 9, v 12, v 13, v 14, v 15 ]
+
+-- ## Steps below a register
+
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base < 2 ^ 47) where
+  abbrev Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Goal
+
+  abbrev At : (k sp : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  At k = Knows (base + 4 * k)
+
+  -- `STP`, where the offset wraps.
+  pub stores_down :
+      {word sp address a b : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k t u n offset low high : ℕ)
+      → At k sp known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer (pair false (ahead n offset) t u))
+      → (eqb n 31 ≡ false) × (eqb t 31 ≡ false) × (eqb u 31 ≡ false)
+      → find n known ≡ some address
+      → find t known ≡ some a
+      → find u known ≡ some b
+      → ((address + offset) % 2 ^ 64 ≡ low) × (high ≡ low + 8) × (high + 8 < 2 ^ 64)
+      → Allows (plain readable writable) (wanted (some (Execute.writes low 16)))
+      → ((after : Cpu Registers)
+          → At (suc k) sp known (stored 8 high b (stored 8 low a ram)) after
+          → Goes after)
+      → Goes now
+  stores_down {sp} {address} {a} {b} {known} {ram} {now} k t u n offset low high knows is_near word
+        means (n_plain, t_plain, u_plain) has_n has_t has_u (is_place, is_high, fits) allowed rest =
+      let x = now.registers.x in
+      let at_n : x n % 2 ^ 64 ≡ address = Library.found n known x has_n knows.has in
+      let place : (x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ low = rw at_n is_place in
+      let next : (low + 8) % 2 ^ 64 ≡ high = omega only (is_high, fits) in
+      Entering.step {readable = readable} {writable = writable} Goal base sp
+        {i = richer (pair false (ahead n offset) t u)} knows.at (omega only is_aligned) word means
+        (rw n_plain refl) (rw (n_plain, place) allowed)
+        (rest _ (record {
+          at = rw knows.at (omega only (is_low, is_near));
+          has_sp = knows.has_sp;
+          has = knows.has;
+          has_ram =
+              rw (n_plain, t_plain, u_plain, place, next, Library.found t known x has_t knows.has,
+                  Library.found u known x has_u knows.has, knows.has_ram, same_store 8 low a ram)
+                (same_store 8 high b (stored 8 low a ram));
+        }))
+
+  -- `LDP`, likewise.
+  pub loads_down :
+      {word sp address a b : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k t u n offset low high : ℕ)
+      → At k sp known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer (pair true (ahead n offset) t u))
+      → is_predictable (richer (pair true (ahead n offset) t u)) ≡ true
+      → eqb n 31 ≡ false
+      → find n known ≡ some address
+      → ((address + offset) % 2 ^ 64 ≡ low) × (high ≡ low + 8) × (high + 8 < 2 ^ 64)
+      → Allows (plain readable writable) (wanted (some (Execute.reads low 16)))
+      → (load 8 low ram ≡ a) × (load 8 high ram ≡ b)
+      → (a < 2 ^ 64) × (b < 2 ^ 64)
+      → ((after : Cpu Registers)
+          → At (suc k) sp ((u, b) ∷ without u ((t, a) ∷ without t known)) ram after
+          → Goes after)
+      → Goes now
+  loads_down {sp} {address} {a} {b} {known} {ram} {now} k t u n offset low high knows is_near word
+        means settled n_plain has_n (is_place, is_high, fits) allowed (has_a, has_b) (a_fits, b_fits)
+        rest =
+      let x = now.registers.x in
+      let at_n : x n % 2 ^ 64 ≡ address = Library.found n known x has_n knows.has in
+      let place : (x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ low = rw at_n is_place in
+      let next : (low + 8) % 2 ^ 64 ≡ high = omega only (is_high, fits) in
+      let first : AllOf ((t, a) ∷ without t known) λ other. cond (eqb other t) a (x other) =
+        (rw (same_number t) (omega only a_fits), Library.still_without t a known x knows.has) in
+      Entering.step {readable = readable} {writable = writable} Goal base sp
+        {i = richer (pair true (ahead n offset) t u)} knows.at (omega only is_aligned) word means
+        settled (rw (n_plain, place) allowed)
+        (rest _ (record {
+          at = rw knows.at (omega only (is_low, is_near));
+          has_sp = knows.has_sp;
+          has =
+              rw (n_plain, place, next, knows.has_ram, same_load 8 low ram, same_load 8 high ram,
+                  has_a, has_b)
+                (rw (same_number u) (omega only b_fits),
+                  Library.still_without u b ((t, a) ∷ without t known)
+                    (λ other. cond (eqb other t) a (x other)) first);
+          has_ram = knows.has_ram;
+        }))
+    where
+      same_number : (number : ℕ) → eqb number number ≡ true
+      same_number number = grind_qf
+
+  pub stores_vectors_down :
+      {word sp address : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k t u n offset low : ℕ)
+      → At k sp known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer (pair_vector false (ahead n offset) t u))
+      → eqb n 31 ≡ false
+      → find n known ≡ some address
+      → ((address + offset) % 2 ^ 64 ≡ low) × (low + 32 < 2 ^ 64)
+      → Allows (plain readable writable) (wanted (some (Execute.writes low 32)))
+      → ((new : ℕ → ℕ)
+          → Writes low 32 ram new
+          → (after : Cpu Registers) → At (suc k) sp known new after
+          → Goes after)
+      → Goes now
+  stores_vectors_down {sp} {address} {known} {ram} {now} k t u n offset low knows is_near word means
+        n_plain has_n (is_place, fits) allowed rest =
+      let x = now.registers.x in
+      let a = now.registers.q t % 2 ^ 128 in
+      let b = now.registers.q u % 2 ^ 128 in
+      let at_n : x n % 2 ^ 64 ≡ address = Library.found n known x has_n knows.has in
+      let place : (x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ low = rw at_n is_place in
+      let next : (low + 16) % 2 ^ 64 ≡ low + 16 = omega only fits in
+      Entering.step {readable = readable} {writable = writable} Goal base sp
+        {i = richer (pair_vector false (ahead n offset) t u)} knows.at (omega only is_aligned) word
+        means (rw n_plain refl) (rw (n_plain, place) allowed)
+        (rest (stored 16 (low + 16) b (stored 16 low a ram))
+          (record {
+            keeps = λ at outside.
+                (stored_writes 16 (low + 16) b (stored 16 low a ram)).keeps at (omega only outside)
+                ∙ (stored_writes 16 low a ram).keeps at (omega only outside);
+          })
+          _
+          (record {
+            at = rw knows.at (omega only (is_low, is_near));
+            has_sp = knows.has_sp;
+            has = knows.has;
+            has_ram =
+                rw (n_plain, place, next, knows.has_ram, same_store 16 low a ram)
+                  (same_store 16 (low + 16) b (stored 16 low a ram));
+          }))
+
+  pub loads_vectors_down :
+      {word sp address : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (k t u n offset low : ℕ)
+      → At k sp known ram now
+      → k < 1000
+      → HasWord image (base + 4 * k) word
+      → decode word ≡ some (richer (pair_vector true (ahead n offset) t u))
+      → is_predictable (richer (pair_vector true (ahead n offset) t u)) ≡ true
+      → eqb n 31 ≡ false
+      → find n known ≡ some address
+      → ((address + offset) % 2 ^ 64 ≡ low) × (low + 32 < 2 ^ 64)
+      → Allows (plain readable writable) (wanted (some (Execute.reads low 32)))
+      → ((after : Cpu Registers) → At (suc k) sp known ram after → Goes after)
+      → Goes now
+  loads_vectors_down {sp} {address} {known} {now} k t u n offset low knows is_near word means settled
+        n_plain has_n (is_place, fits) allowed rest =
+      let x = now.registers.x in
+      let at_n : x n % 2 ^ 64 ≡ address = Library.found n known x has_n knows.has in
+      let place : (x n % 2 ^ 64 + offset) % 2 ^ 64 ≡ low = rw at_n is_place in
+      Entering.step {readable = readable} {writable = writable} Goal base sp
+        {i = richer (pair_vector true (ahead n offset) t u)} knows.at (omega only is_aligned) word
+        means settled (rw (n_plain, place) allowed)
+        (rest _ (record {
+          at = rw knows.at (omega only (is_low, is_near));
+          has_sp = knows.has_sp;
+          has = knows.has;
+          has_ram = knows.has_ram;
+        }))
+
+-- ## The routine
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (region : Region) (known : Knowledge build) (routine : Routine) (arguments : List Value)
+    (start : Cpu Registers)
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+    (has_room : quiet.has_room start.registers.sp ≡ true) where
+  abbrev w : ℕ → ℕ
+  w number = start.registers.x number % 2 ^ 64
+
+  abbrev free : ℕ → Bool
+  free = Stubs.scratch_of build region known routine arguments start
+
+  abbrev Result : List Passing → ℤ → Cpu Registers → Type 0
+  Result parameters result =
+      Given {quiet = quiet} {interface = interface} build region known routine arguments start
+        parameters result
+
+  abbrev Then : List Passing → Cpu Registers → Type 0
+  Then parameters cpu =
+      HasBuilt [] (λ _. 0) cpu.bytes
+      × Unit {0}
+      × ((result : ℤ)
+          → fits i64 result ≡ true
+          → OnResult build free result
+              (RunsWithin build free (λ _. false) (Result parameters result)) cpu)
+
+  -- Where the lowest of the twelve words is kept.
+  abbrev L : ℕ
+  L = w 4 - 224
+
+  abbrev kept : ℕ → ℕ
+  kept = row (kept_by_report w) L start.bytes
+
+  mod _ (base : ℕ) (is_aligned : base % 4 ≡ 0) (is_low : base + 4480 < 2 ^ 47)
+      (deep : 224 ≤ w 4) (top_is_low : w 4 + 8 < 2 ^ 47)
+      (can_return : load 8 (w 4) start.bytes < 2 ^ 47)
+      (inside : (address : ℕ) → w 4 - 224 ≤ address → address < w 4 + 8 → free address ≡ true) where
+    -- What the ten stores leave.
+    pub record IsSaved (ram : ℕ → ℕ) : Type 0 where
+      pub outside : (address : ℕ) → (address < L) ⊎ (w 4 ≤ address)
+          → ram address ≡ start.bytes address
+      pub has_word : (i : ℕ) → i < 12 → load 8 (L + 8 * i) ram ≡ get_or (kept_by_report w) i 0
+
+    word_is_small : (i : ℕ) → get_or (kept_by_report w) i 0 < 2 ^ 64
+    word_is_small zero = omega
+    word_is_small (suc zero) = omega
+    word_is_small (suc (suc zero)) = omega
+    word_is_small (suc (suc (suc zero))) = omega
+    word_is_small (suc (suc (suc (suc zero)))) = omega
+    word_is_small (suc (suc (suc (suc (suc zero))))) = omega
+    word_is_small (suc (suc (suc (suc (suc (suc zero)))))) = omega
+    word_is_small (suc (suc (suc (suc (suc (suc (suc zero))))))) = omega
+    word_is_small (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) = omega
+    word_is_small (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) = omega
+    word_is_small (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) = omega
+    word_is_small (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) = omega
+    word_is_small (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))) = omega
+
+    saved : (ram : ℕ → ℕ) → Writes (w 4 - 128) 128 kept ram → IsSaved ram
+    saved ram vectors = record {
+      outside = λ address apart.
+          vectors.keeps address (omega only (apart, deep))
+          ∙ (row_writes (kept_by_report w) L start.bytes).keeps address (omega only (apart, deep));
+      has_word = λ i few.
+          load_unchanged 8 (L + 8 * i) vectors (inl (omega only (few, deep)))
+          ∙ row_has (kept_by_report w) L start.bytes i (omega only (few)) (word_is_small i);
+    }
+
+    abbrev entered : List (ℕ × ℕ)
+    entered = [ (4, w 4), (1, w 1), (2, w 2), (3, w 3), (19, w 19), (5, w 5), (6, w 6), (7, w 7),
+      (8, w 8), (9, w 9), (12, w 12), (13, w 13), (14, w 14), (15, w 15) ]
+
+    can_reach : (may : (address : ℕ) → Bool)
+        → ((address : ℕ) → free address ≡ true → may address ≡ true)
+        → (low size : ℕ) → L ≤ low → low + size ≤ w 4 + 8
+        → AllPass may (range low size)
+    can_reach _ allowed low size above below = record {
+      each = λ address from to. allowed address
+          (inside address (omega only (from, above)) (omega only (to, below)));
+      is_low = omega only (below, top_is_low);
+    }
+
+    -- From the first word to the `BL`.
+    fronts : {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+        → ((address : ℕ) → free address ≡ true → writable address ≡ true)
+        → ((k : ℕ) → k < 19 → HasWord build.host.image (base + 4 * k) (get_or report_front k 0))
+        → start.registers.pc ≡ base
+        → ((ram : ℕ → ℕ) → IsSaved ram
+            → (after : Cpu Registers)
+            → Knows (base + 4 * 19) start.registers.sp
+                ((0, 2) ∷ (1, w 7) ∷ (2, w 6) ∷ (19, w 4) ∷ []) ram after
+            → Runs arm64_chip build.host.image (plain readable writable) Goal after)
+        → Runs arm64_chip build.host.image (plain readable writable) Goal start
+    unfolding decode decode_more decode_richer
+    fronts {readable} {writable} Goal may_write code is_there rest =
+        let sp = start.registers.sp in
+        let fits_all : (n : ℕ) → w n < 2 ^ 64 = λ _. omega in
+        let low : base < 2 ^ 47 = omega only is_low in
+        let first_known : Knows (base + 4 * 0) sp entered start.bytes start =
+          record {
+            at = omega only is_there;
+            has_sp = refl;
+            has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl,
+                (refl, (refl, tt))))))))))))));
+            has_ram = refl;
+          } in
+        stores_down {image = build.host.image} {readable = readable} {writable = writable} Goal base
+          is_aligned low {address = w 4} {a = w 2} {b = w 3} 0 2 3 4 (2 ^ 64 - 224)
+          (L) (L + 8) first_known omega (code 0 omega) refl (refl, refl, refl) refl refl refl
+          (omega only (deep, top_is_low), omega only, omega only (deep, top_is_low))
+          (can_reach writable may_write (L) 16 (omega only deep) (omega only deep))
+          λ _ a.
+        stores_down {image = build.host.image} {readable = readable} {writable = writable} Goal base
+          is_aligned low {address = w 4} {a = w 19} {b = w 5} 1 19 5 4 (2 ^ 64 - 208)
+          (L + 8 + 8) (L + 8 + 8 + 8) a omega (code 1 omega) refl (refl, refl, refl) refl refl refl
+          (omega only (deep, top_is_low), omega only, omega only (deep, top_is_low))
+          (can_reach writable may_write (L + 8 + 8) 16 (omega only deep) (omega only deep))
+          λ _ b.
+        stores_down {image = build.host.image} {readable = readable} {writable = writable} Goal base
+          is_aligned low {address = w 4} {a = w 6} {b = w 7} 2 6 7 4 (2 ^ 64 - 192)
+          (L + 8 + 8 + 8 + 8) (L + 8 + 8 + 8 + 8 + 8) b omega (code 2 omega) refl (refl, refl, refl) refl refl refl
+          (omega only (deep, top_is_low), omega only, omega only (deep, top_is_low))
+          (can_reach writable may_write (L + 8 + 8 + 8 + 8) 16 (omega only deep) (omega only deep))
+          λ _ c.
+        stores_down {image = build.host.image} {readable = readable} {writable = writable} Goal base
+          is_aligned low {address = w 4} {a = w 8} {b = w 9} 3 8 9 4 (2 ^ 64 - 176)
+          (L + 8 + 8 + 8 + 8 + 8 + 8) (L + 8 + 8 + 8 + 8 + 8 + 8 + 8) c omega (code 3 omega) refl (refl, refl, refl) refl refl refl
+          (omega only (deep, top_is_low), omega only, omega only (deep, top_is_low))
+          (can_reach writable may_write (L + 8 + 8 + 8 + 8 + 8 + 8) 16 (omega only deep) (omega only deep))
+          λ _ d.
+        stores_down {image = build.host.image} {readable = readable} {writable = writable} Goal base
+          is_aligned low {address = w 4} {a = w 12} {b = w 13} 4 12 13 4 (2 ^ 64 - 160)
+          (L + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8) (L + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8) d omega (code 4 omega) refl (refl, refl, refl) refl refl refl
+          (omega only (deep, top_is_low), omega only, omega only (deep, top_is_low))
+          (can_reach writable may_write (L + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8) 16 (omega only deep) (omega only deep))
+          λ _ e.
+        stores_down {image = build.host.image} {readable = readable} {writable = writable} Goal base
+          is_aligned low {address = w 4} {a = w 14} {b = w 15} 5 14 15 4 (2 ^ 64 - 144)
+          (L + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8) (L + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8) e omega (code 5 omega) refl (refl, refl, refl) refl refl refl
+          (omega only (deep, top_is_low), omega only, omega only (deep, top_is_low))
+          (can_reach writable may_write (L + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8) 16 (omega only deep) (omega only deep))
+          λ _ f.
+        stores_vectors_down {image = build.host.image} {readable = readable} {writable = writable} Goal
+          base is_aligned low {address = w 4} 6 0 1 4 (2 ^ 64 - 128) (w 4 - 128) f omega
+          (code 6 omega) refl refl refl (omega only (deep, top_is_low), omega only (deep, top_is_low))
+          (can_reach writable may_write (w 4 - 128) 32 (omega only deep) (omega only deep))
+          λ ram0 writes0 _ g.
+        stores_vectors_down {image = build.host.image} {readable = readable} {writable = writable} Goal
+          base is_aligned low {address = w 4} 7 2 3 4 (2 ^ 64 - 96) (w 4 - 96) g omega
+          (code 7 omega) refl refl refl (omega only (deep, top_is_low), omega only (deep, top_is_low))
+          (can_reach writable may_write (w 4 - 96) 32 (omega only deep) (omega only deep))
+          λ ram1 writes1 _ h.
+        stores_vectors_down {image = build.host.image} {readable = readable} {writable = writable} Goal
+          base is_aligned low {address = w 4} 8 4 5 4 (2 ^ 64 - 64) (w 4 - 64) h omega
+          (code 8 omega) refl refl refl (omega only (deep, top_is_low), omega only (deep, top_is_low))
+          (can_reach writable may_write (w 4 - 64) 32 (omega only deep) (omega only deep))
+          λ ram2 writes2 _ i.
+        stores_vectors_down {image = build.host.image} {readable = readable} {writable = writable} Goal
+          base is_aligned low {address = w 4} 9 6 7 4 (2 ^ 64 - 32) (w 4 - 32) i omega
+          (code 9 omega) refl refl refl (omega only (deep, top_is_low), omega only (deep, top_is_low))
+          (can_reach writable may_write (w 4 - 32) 32 (omega only deep) (omega only deep))
+          λ ram3 writes3 _ j.
+        Library.moves {image = build.host.image} {readable = readable} {writable = writable} Goal base sp
+          is_aligned low 10 19 4 j omega (code 10 omega) refl refl refl (fits_all 4) λ _ k.
+        Library.moves {image = build.host.image} {readable = readable} {writable = writable} Goal base sp
+          is_aligned low 11 3 1 k omega (code 11 omega) refl refl refl (fits_all 1) λ _ l.
+        Library.moves {image = build.host.image} {readable = readable} {writable = writable} Goal base sp
+          is_aligned low 12 0 7 l omega (code 12 omega) refl refl refl (fits_all 7) λ _ m.
+        Library.moves {image = build.host.image} {readable = readable} {writable = writable} Goal base sp
+          is_aligned low 13 1 6 m omega (code 13 omega) refl refl refl (fits_all 6) λ _ n.
+        Library.moves {image = build.host.image} {readable = readable} {writable = writable} Goal base sp
+          is_aligned low 14 4 8 n omega (code 14 omega) refl refl refl (fits_all 8) λ _ o.
+        Library.moves {image = build.host.image} {readable = readable} {writable = writable} Goal base sp
+          is_aligned low 15 5 9 o omega (code 15 omega) refl refl refl (fits_all 9) λ _ p.
+        Library.moves {image = build.host.image} {readable = readable} {writable = writable} Goal base sp
+          is_aligned low 16 2 1 p omega (code 16 omega) refl refl refl (fits_all 6) λ _ q.
+        Library.moves {image = build.host.image} {readable = readable} {writable = writable} Goal base sp
+          is_aligned low 17 1 0 q omega (code 17 omega) refl refl refl (fits_all 7) λ _ r.
+        Library.gives {image = build.host.image} {readable = readable} {writable = writable} Goal base sp
+          is_aligned low {value = 2} {i = movz 0 2 0} 18 0 _ r omega (code 18 omega) refl refl
+          refl refl refl λ last s.
+        let vectors : Writes (w 4 - 128) 128 kept ram3 = record {
+          keeps = λ at apart.
+              writes3.keeps at (omega only (apart, deep))
+              ∙ writes2.keeps at (omega only (apart, deep))
+              ∙ writes1.keeps at (omega only (apart, deep))
+              ∙ writes0.keeps at (omega only (apart, deep));
+        } in
+        rest ram3 (saved ram3 vectors) last (record {
+          at = s.at;
+          has_sp = s.has_sp;
+          has = (read_of 0 s refl, (read_of 1 s refl, (read_of 2 s refl,
+              (read_of 19 s refl, tt))));
+          has_ram = s.has_ram;
+        })
