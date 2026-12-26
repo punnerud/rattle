@@ -20,7 +20,8 @@ use RattleDarwin.Mprotect
 from Rattle.arm64_darwin.specs.Lemmas.TwoSteps use is_created, mapped_writer, writes_id_holds, writes_start_holds, writer
 from Rattle.arm64_darwin.specs.Lemmas.Within use WritesApart, is_writer
 from Rattle.arm64_darwin.specs.Chip use
-    Quiet, Silent, closes_map, darwin_chip, mapping_place, mapping_symbol, own_task, place_of, tells_id
+    Quiet, Silent, closes_map, darwin_chip, goes_to_ask, mapping_place, mapping_symbol, opens_map, own_task, place_of, task_symbol,
+    tells_id
 from Rattle.arm64_darwin.specs.Lemmas.Silent use silent_steps
 from Rattle.arm64_darwin.specs.MachO use Name
 from Rattle.arm64_darwin.specs.Starts use IsBegunAsAsked, StartsAsAsked
@@ -35,9 +36,11 @@ from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
 from Rattle.arm64_order.specs.Lemmas.Paired use Races
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, state
 from Rattle.arm64_order.specs.Lemmas.Threads use Allowed, begins, run
-from Rattle.arm64_processor.specs.Chip use HasWord
+from Rattle.arm64_processor.specs.Chip use HasWord, arm64_chip
+from Rattle.arm64_theorems.specs.Lemmas.Freed use HasMoved
+from Rattle.arm64_theorems.specs.Lemmas.Landed use IsLanded, begin, goes_twice, retire_and_land
 from Rattle.arm64_theorems.specs.Lemmas.InProcess use ClosesKeep,
-    AnswersFit, CallsReach, HasPageCalls, IsBegun, IsPlaced, KeepsCallers, MayStart, PassesArguments, mapped_result
+    AnswersFit, CallsReach, HasPageCalls, IsBegun, IsPlaced, KeepsCallers, MayStart, MayTellStart, ReachesMapping, PassesArguments, mapped_result
 from Rattle.arm64_theorems.specs.Lemmas.Asking use IsGood, MayMap
 from Rattle.arm64_theorems.specs.Lemmas.Looser use looser_forking, runs_there
 from Rattle.arm64_theorems.specs.Lemmas.Safe use shut_at_origin,
@@ -48,11 +51,13 @@ from RattleInstances.Behavior use IsSafe, Source
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleFunction.Processor use Image
 from RattleLanguage.Bytes use Range, range
-from RattleFunction.Processor use plain
+from RattleFunction.Processor use Rights, atomic, plain
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Permits, loads
 from RattleLanguage.Options use is_some
 from RattleThreads.Kernel use Kernel, Service, closes, maps, starts_thread
 from Rattle.arm64_theorems.specs.Lemmas.Others use OnlyReturns, may_wait, may_wake, may_yield
-from RattleThreads.Machine use Host, Label, Process
+from RattleThreads.Machine use Host, Label, Process, ready
 from RattleThreads.Mixing use MayMix
 from RattleThreads.Runs use ProcessSteps
 from RattleThreads.Start use IsStartWith, Layouts
@@ -308,6 +313,55 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (ima
           asks_at : quiet.asks_map ≡ address_of mapping_place
           asks_at = ap (λ (quiet : Quiet). quiet.asks_map) darwin.is_quiet
 
+-- ## What the looser kernel does at the mapping call
+
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
+    (own : Host (processor_of (wider (silent_steps quiet)) abi)) (darwin : IsDarwin abi own.kernel own.image address_of may_call) where
+  outside_map : own.image.bytes quiet.tells_map ≡ none
+  outside_map = darwin.finds_error.outside closes_map
+
+  apart_here : WritesApart quiet
+  apart_here = record {
+    id_isnt = λ silent not_writer is. false≢true (sym not_writer ∙ ap is_writer (sym (darwin.finds_error.among tells_id silent is)));
+    start_isnt = λ silent not_writer is. false≢true (sym not_writer ∙ ap is_writer (sym (darwin.finds_error.among closes_map silent is)));
+    are_two = λ is. cc only (darwin.finds_error.among tells_id closes_map is);
+    id_computes_nothing = computes_nothing tells_id;
+    start_computes_nothing = computes_nothing closes_map;
+  }
+    where
+      computes_nothing : (which : Silent) → quiet.computes (place_of quiet which) ≡ none
+      computes_nothing which = go (quiet.computes (place_of quiet which)) refl
+        where
+          go : (found : Option _) → quiet.computes (place_of quiet which) ≡ found → quiet.computes (place_of quiet which) ≡ none
+          go none is = is
+          go (some _) is = absurd ((darwin.finds_error.are_others _ (ap is_some is)).1 which refl)
+
+  -- Nor where the start of a mapping is written.
+  unserved_map : (s : Registers) → own.kernel.service_at (mapped_writer quiet s) ≡ none
+  unserved_map s =
+      darwin.is_not_run (plain (λ _. true) (λ _. true)) (record { registers = mapped_writer quiet s; bytes = λ _. 0 })
+        (inr (inr (inr (outside_map, inr (inr (refl, λ _ _. refl))))))
+
+  -- **It may give each answer that the words take**, a refusal among them: the kernel goes to where the start is written, and the write is
+  -- `writes_start_holds`.
+  pub starting_tells : (s asker : Registers) → AtMap address_of may_call own.image quiet (maps (size_asked (sized s))) asker
+      → KeepsCallers s asker → PassesArguments s asker → (word : ℕ) → MayMap word (size_asked (sized s)) → IsPlaced s word
+      → MayTellStart (silent_steps quiet) abi
+          (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) s asker word
+  starting_tells s asker is_there same passes word may_be placed =
+      let (at, asked, _, _) = is_there in
+      let is_word : word < 2 ^ 64 = elim may_be [
+        | inl none_ ↦ subst⁻¹ (◌< (2 ^ 64)) none_ omega
+        | inr good ↦ omega only good.is_low
+      ] in
+      record {
+        writer = mapped_writer quiet (next_in_call word s);
+        resumes = inr (inr (inr (inr (at, mapping_is_answered quiet s asker same passes asked word may_be placed))));
+        writes = writes_start_holds quiet abi
+            (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet))
+            (next_in_call word s) apart_here outside_map is_word (unserved_map (next_in_call word s));
+      }
+
 -- ## `StartsAsAsked` is what macOS says of threads, said of the run
 --
 -- A kernel as `HasThreads` and `IsDarwin` say answers the calls, and `start k` is what it gave the thread that it numbered `k`:
@@ -382,36 +436,14 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
   outside : own.image.bytes quiet.writes_id ≡ none
   outside = darwin.finds_error.outside tells_id
 
-  outside_map : own.image.bytes quiet.tells_map ≡ none
-  outside_map = darwin.finds_error.outside closes_map
-
-  writes_apart : WritesApart quiet
-  writes_apart = record {
-    id_isnt = λ silent not_writer is. false≢true (sym not_writer ∙ ap is_writer (sym (darwin.finds_error.among tells_id silent is)));
-    start_isnt = λ silent not_writer is. false≢true (sym not_writer ∙ ap is_writer (sym (darwin.finds_error.among closes_map silent is)));
-    are_two = λ is. cc only (darwin.finds_error.among tells_id closes_map is);
-    id_computes_nothing = computes_nothing tells_id;
-    start_computes_nothing = computes_nothing closes_map;
-  }
-    where
-      computes_nothing : (which : Silent) → quiet.computes (place_of quiet which) ≡ none
-      computes_nothing which = go (quiet.computes (place_of quiet which)) refl
-        where
-          go : (found : Option _) → quiet.computes (place_of quiet which) ≡ found → quiet.computes (place_of quiet which) ≡ none
-          go none is = is
-          go (some _) is = absurd ((darwin.finds_error.are_others _ (ap is_some is)).1 which refl)
+  abbrev writes_apart : WritesApart quiet
+  writes_apart = apart_here address_of may_call quiet abi own darwin
 
   -- The kernel asks for nothing where the ID is written: the system may run that write.
   unserved : (s : Registers) → host.kernel.service_at (writer quiet s) ≡ none
   unserved s =
       darwin.is_not_run (plain (λ _. true) (λ _. true)) (record { registers = writer quiet s; bytes = λ _. 0 })
         (inr (inr (inl (outside, refl, λ _ _. refl))))
-
-  -- Nor where the start of a mapping is written.
-  unserved_map : (s : Registers) → host.kernel.service_at (mapped_writer quiet s) ≡ none
-  unserved_map s =
-      darwin.is_not_run (plain (λ _. true) (λ _. true)) (record { registers = mapped_writer quiet s; bytes = λ _. 0 })
-        (inr (inr (inr (outside_map, inr (inr (refl, λ _ _. refl))))))
 
   mod _ (ram : (address : ℕ) → ℕ) (starts_as : StartsAsAsked quiet may_call word_at start parts ram) where
     -- **It may give each answer that a run takes.**
@@ -452,18 +484,7 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           | inr (inr its) ↦ inr (inr (inr (inl (_, its, closes_may_answer _ _ asker same))))
         ],
         λ is_map asker asks is_there same passes word may_be placed.
-          let (at, asked, _, _) = is_there in
-          let s = state (arm64 word_at) start parts t n ((run (code (arm64 word_at) start parts) ram turns).gave t) in
-          let is_word : word < 2 ^ 64 = elim may_be [
-            | inl none_ ↦ subst⁻¹ (◌< (2 ^ 64)) none_ omega
-            | inr good ↦ omega only good.is_low
-          ] in
-          record {
-            writer = mapped_writer quiet (next_in_call word s);
-            resumes = inr (inr (inr (inr (at, mapping_is_answered quiet s asker same passes asked word may_be placed))));
-            writes = writes_start_holds quiet abi host (next_in_call word s) writes_apart outside_map is_word
-                (unserved_map (next_in_call word s));
-          }),
+          starting_tells address_of may_call quiet abi own darwin _ asker is_there same passes word may_be placed),
       closes_keep)
 
     mod _
@@ -501,3 +522,126 @@ mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (qui
           keeps_barriers_in_started_turns (silent_steps quiet) abi host source layouts given first linked starts safe never_mixes word_at
             is_image none_outside asks calls has_stack origin before path_there (AtStart address_of may_call own.image quiet) (AtMap address_of may_call own.image quiet) to_system start
             parts is_wide ram as_origin (starting_fits closes_keep) bound
+
+-- ## A mapping of 2 MiB that is given, and one that is refused
+--
+-- What the two theorems above ask at the mapping call can be met together: a thread of the process that is at the call with these arguments
+-- comes to where the kernel is asked (`ReachesMapping` with `AtMap`), and the looser kernel then has the answer that the words take, 2^43 for
+-- the start and `no_pages` for a refusal (`MayTellStart`). The process, its host and macOS's promises (`IsDarwin`, `HasThreads`) are any;
+-- `ThreadExample` has a kernel that keeps both.
+
+-- A thread at the mapping call: the start goes to `place`, the size is 2 MiB, the mask that of 2 MiB.
+abbrev pub asks_wide : (quiet : Quiet) (place sp : ℕ) → Registers
+asks_wide quiet place sp = record {
+  x = λ n. cond (eqb n 1) place (cond (eqb n 2) (2 ^ 21) (cond (eqb n 3) 2097151 (cond (eqb n 4) 1 (cond (eqb n 5) 3 0))));
+  sp = sp;
+  pc = quiet.takes_map;
+  n = false;
+  z = false;
+  c = false;
+  v = false;
+  q = λ _. 0;
+}
+
+mod _ (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (quiet : Quiet) (abi : Abi (wider (silent_steps quiet)))
+    (own : Host (processor_of (wider (silent_steps quiet)) abi)) (darwin : IsDarwin abi own.kernel own.image address_of may_call)
+    (threads : HasThreads {quiet = quiet} abi own.kernel address_of may_call)
+    (now : Process (processor_of (wider (silent_steps quiet)) abi))
+    (landed : IsLanded (looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)) now)
+    (t : ThreadId) (place sp : ℕ) (is_at : now.tasks t ≡ ready (asks_wide quiet place sp))
+    -- The thread has the room that its two functions need, and the 8 bytes for the start hold 0, as `map_pages` leaves them.
+    (room : may_call task_symbol sp ≡ true) (has_room : may_call mapping_symbol sp ≡ true) where
+  abbrev the_host : Host (processor_of (wider (silent_steps quiet)) abi)
+  the_host = looser_forking own (HasStartForm address_of may_call own.image quiet) (BeginsThere address_of may_call own.image quiet)
+
+  abbrev s : Registers
+  s = asks_wide quiet place sp
+
+  abbrev asker : Registers
+  asker = record s { pc = quiet.asks_map }
+
+  takes_outside : own.image.bytes quiet.takes_map ≡ none
+  takes_outside = darwin.finds_error.outside opens_map
+
+  map_room : quiet.has_map_room sp ≡ true
+  map_room =
+      ap (λ (quiet : Quiet). quiet.has_map_room sp) darwin.is_quiet ∙ rw (room, has_room) refl
+
+  -- The word at the import asks for nothing.
+  unserved_here : own.kernel.service_at s ≡ none
+  unfolding Rattle.assembler.specs.Machine.load
+  unserved_here =
+      darwin.is_not_run (plain (λ _. true) (λ _. true)) (record { registers = s; bytes = λ _. 0 })
+        (inr (inr (inr (takes_outside,
+          inr (inl (refl, λ _ _. (refl, refl), map_room, refl))))))
+
+  -- **The step to where the kernel is asked**, which changes no byte.
+  goes_there : (next : Process (processor_of (wider (silent_steps quiet)) abi)) × HasMoved the_host now t (ready asker) next
+  goes_there =
+      let (mid, begins_it) = begin the_host now landed t s is_at unserved_here in
+      let (next, acted) =
+        retire_and_land the_host mid begins_it.is_landed t begins_it.here (loads (λ _. none))
+          (λ a n wrong. absurd (none-ne-some n wrong)) (λ a n wrong. absurd (none-ne-some n wrong)) asker
+          (λ rights bytes alone. elim alone.may_run [
+            | inl word ↦ absurd (no_word rights bytes word)
+            | inr its ↦ (permits rights bytes its, λ _. inr (inr (inr (takes_outside, goes_to_ask refl refl))))
+          ]) in
+      (next, record {
+        goes = goes_twice the_host begins_it.goes acted.goes;
+        is_landed = acted.is_landed;
+        here = acted.here;
+        there = λ u differs. acted.there u differs ∙ begins_it.there u differs;
+        ram = λ a. acted.ram a ∙ begins_it.ram a;
+        gone = λ a it. acted.gone a (begins_it.gone a it);
+      })
+    where
+      no_word : (rights : Rights) (bytes : ℕ → ℕ)
+          → arm64_chip.MayRun own.image rights (record { registers = s; bytes = bytes }) → ⊥
+      no_word rights bytes (_, _, (next, _, _)) =
+          let first : s.pc ≡ s.pc + 0 = omega in
+          absurd (none-ne-some _ (sym takes_outside ∙ ap own.image.bytes first ∙ next.has_word.byte 0 omega))
+
+      permits : (rights : Rights) (bytes : ℕ → ℕ)
+          → (silent_steps quiet).MayRun own.image rights (record { registers = s; bytes = bytes }) → Permits rights (loads (λ _. none))
+      permits (plain _ _) _ _ = ((λ _ wrong. absurd (false≢true wrong)), (λ _ wrong. absurd (false≢true wrong)))
+      permits (atomic _) _ (inl (never, _, _)) = absurd never
+      permits (atomic _) _ (inr (inl (_, _, never))) = absurd never
+      permits (atomic _) _ (inr (inr (_, inl (_, never, _)))) = absurd never
+      permits (atomic _) _ (inr (inr (_, inr (inl (_, never, _, _))))) = absurd never
+      permits (atomic _) _ (inr (inr (_, inr (inr (_, never))))) = absurd never
+
+  asks_it : MachVmMap.asks (argument asker 0) (argument asker own_task) (argument asker 2) (argument asker 3) (argument asker 4)
+      (argument asker 5) ≡ true
+  asks_it = refl
+
+  -- **The call is reached**, as `CallsReach` asks of it.
+  pub reaches : ReachesMapping (silent_steps quiet) abi the_host (AtMap address_of may_call own.image quiet) now t s
+  reaches = record {
+    reached = record {
+      next = goes_there.0;
+      asker = asker;
+      moved = goes_there.1;
+      asks_it = threads.serves_mapping asker refl has_room asks_it;
+      is_there = (refl, asks_it, has_room, refl);
+      keeps_callers = record {
+        link = refl; stack = refl; kept = λ _ _ _. refl; doubles = λ _ _ _. refl; to_come = λ _. refl;
+      };
+    };
+    passes = record { passes = λ _ _. refl };
+  }
+
+  answered : (word : ℕ) → MayMap word (2 ^ 21) → IsPlaced s word
+      → MayTellStart (silent_steps quiet) abi the_host s asker word
+  unfolding reaches
+  answered word may_be placed =
+      starting_tells address_of may_call quiet abi own darwin s asker reaches.reached.is_there reaches.reached.keeps_callers reaches.passes
+        word may_be placed
+
+  -- The pages are given at 2^43, a multiple of 2 MiB.
+  pub given_at : MayTellStart (silent_steps quiet) abi the_host s asker (2 ^ 43)
+  given_at =
+      answered (2 ^ 43) (inr (record { is_page = refl; isnt_0 = omega; is_low = omega })) (λ _. inl refl)
+
+  -- And refused.
+  pub refused : MayTellStart (silent_steps quiet) abi the_host s asker no_pages
+  refused = answered no_pages (inl refl) (λ _. inr refl)
