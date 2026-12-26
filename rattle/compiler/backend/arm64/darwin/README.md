@@ -146,8 +146,9 @@ its machine has the memory order of x86, and an ARM64 processor allows more (see
 Such a program needs one premise more, `HasThreads`: what macOS promises of the functions that the six routines call.
 `ThreadedWhole.antt` has a program with the six routines that meets every premise, but its `main` starts no thread.
 What the memory order of ARM64 allows a program that does start threads is in `lemmas/Sourced.antt`
-([see order](../order/README.md#from-a-safe-source-on-macos)): it takes `StartsAsAsked` too (assumption 21 below), and no program is
-yet shown to meet every premise of it at once. It doesn't yet cover a real program's started thread, which calls
+([see order](../order/README.md#from-a-safe-source-on-macos)): it takes `StartsAsAsked` too (`lemmas/AskedStarts.antt`, assumption
+21 below), that a new thread of the run begins as `pthread_create` was asked to begin it. No program is yet shown to meet every
+premise of it at once. It doesn't yet cover a real program's started thread, which calls
 `pthread_self` before its function: the theorem follows a thread only up to such a call.
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
@@ -521,7 +522,7 @@ following.
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
 21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16. The theorem about a
-    program's threads in turns (`Sourced.antt`) takes this as `StartsAsAsked` in `specs/Starts.antt`, of the threads of its run.
+    program's threads in turns (`Sourced.antt`) takes this as `StartsAsAsked` in `lemmas/AskedStarts.antt`, of the threads of its run.
     It follows from `HasThreads` where the kernel started them with the run's registers (`starts_as_the_kernel_gave` in
     `Starting.antt`).
 22. **A thread doesn't run before the call of `pthread_create` that starts it.** A call that is granted stores something,

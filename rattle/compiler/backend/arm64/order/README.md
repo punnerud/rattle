@@ -155,7 +155,7 @@ are, and no turns of that kind have a data race. Of the process it takes that th
 ([`Cleared.antt`](lemmas/Cleared.antt)). The order of the atomic accesses that `threads_in_turns` states is of the turns with gates
 and isn't said of these.
 
-**An assumption that is made openly: `StartsAsAsked`** ([`Starts.antt`](../darwin/specs/Starts.antt)). The thread that the run calls
+**An assumption that is made openly: `StartsAsAsked`** ([`AskedStarts.antt`](../darwin/lemmas/AskedStarts.antt)). The thread that the run calls
 `k` begins as `pthread_create` was asked to begin it: at the routine in X2, with the argument in X3, on a stack with room. It follows
 from `HasThreads` and `IsDarwin` where the kernel started the threads with the registers that the run has for them
 (`starts_as_the_kernel_gave` in [`Starting.antt`](../darwin/lemmas/Starting.antt)).
