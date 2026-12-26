@@ -65,6 +65,8 @@ pub data Op : Type 0 where
   only_returns : Op
   creates : Op
   tells : Op
+  sends : Op  -- a call of `write`, which reads the buffer
+  fills : Op  -- a call of `read`, which stores in it
   silently : (gave : ℕ) → Op
 
 -- One that touches none of the program's memory: `__ulock_wait2`, `__ulock_wake` and `sched_yield`. The kernel reads the word that a thread
@@ -135,6 +137,24 @@ to_map_zeros = 0x100000024
 abbrev pub to_map_start : ℕ
 to_map_start = 0x100000025
 
+-- **The calls that move bytes: `write`, and `read` and `pread` with no room**, one step each. The arguments are the descriptor in X0, the buffer
+-- in X1 and its size in X2, each taken modulo 2^64. A buffer that runs past 2^64 has bytes at addresses that no thread of a process may use, so
+-- the theorems' premises on reach exclude it.
+--
+-- **This is trusted: the kernel reads what is sent and stores what is filled for the calling thread, between call and return, ordering
+-- nothing.** A store by the kernel after the return (asynchronous I/O) isn't covered.
+--
+-- `write` loads the buffer. **`read` stores all of the buffer's bytes, with any values** (`kept_byte`, one answer), whether it succeeds or
+-- fails and whatever count it returns: the process model lets the system store anywhere in the buffer, and more than the count that it
+-- reports. So the race statement covers the whole buffer.
+--
+-- Both go on as `moved_back`: X0 is any answer, the count or -1, and the thread's error (X32) any other.
+abbrev pub to_write : ℕ
+to_write = 0x100000026
+
+abbrev pub to_read : ℕ
+to_read = 0x100000027
+
 abbrev pub to_take : ℕ
 to_take = 0x100000002
 
@@ -174,12 +194,14 @@ op_of word =
           (cond (eqb word to_map) (some (mapping asks_pages))
           (cond (eqb word to_map_zeros) (some (mapping zeroes_pages))
           (cond (eqb word to_map_start) (some (mapping tells_start))
-            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))))))))
+          (cond (eqb word to_write) (some sends)
+          (cond (eqb word to_read) (some fills)
+            (cond (is_silent word) (some (silently (word - silent_base))) (elim (decode word) [ | none ↦ none | some i ↦ some (chip i) ])))))))))))
 
 -- Whether a number in the program's place is for a call and is no word.
 abbrev pub is_for_call : (word : ℕ) → Bool
 is_for_call word = eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close
-      || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start || is_silent word
+      || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start || eqb word to_write || eqb word to_read || is_silent word
 
 -- The model has registers past X31 that no word reads or writes. X32 to X127 are left to what the chip keeps there (`Chip.antt`: the thread's
 -- error and its ID), and a call keeps them. From X128 on they are what the system will answer, whatever that is: X128 to X159 say what the
@@ -212,6 +234,10 @@ returned s = returned_with (result s) s
 -- The others may leave any number in X0.
 abbrev pub returned_from_others : Registers → Registers
 returned_from_others s = returned_with (answer s 0) s
+
+-- After `write` and `read`: as after the others, and the thread's error (X32) is any answer.
+abbrev pub moved_back : Registers → Registers
+moved_back s = record (returned_from_others s) { x = λ n. cond (eqb n 32) (answer s 80) ((returned_from_others s).x n) }
 
 abbrev pub given : (gave : ℕ) → Registers → ℕ
 given gave s =
@@ -358,6 +384,8 @@ accesses_of (pages its it) s = page_access its it s
 accesses_of only_returns _ = none
 accesses_of creates _ = none
 accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)
+accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
+accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))
 accesses_of (silently _) _ = none
 accesses_of closes s = page_access macos spoils s
 
@@ -373,6 +401,8 @@ sets (pages its it) s bytes = page_sets its it s bytes
 sets only_returns _ bytes = bytes
 sets creates _ bytes = bytes
 sets tells s _ = λ a. answer s (72 + (a - s.x 0 % 2 ^ 64)) % 256
+sets sends _ bytes = bytes
+sets fills s _ = λ a. kept_byte s (a - s.x 1 % 2 ^ 64)
 sets (silently _) _ bytes = bytes
 sets closes s _ = λ a. kept_byte s (a - s.x 0 % 2 ^ 64)
 
@@ -387,6 +417,8 @@ carries_out only_returns now = record { registers = returned_from_others now.reg
 carries_out creates now = record { registers = record now.registers { pc = now.registers.pc + 2 ^ 64 }; bytes = now.bytes }
 carries_out tells now =
     record { registers = returned_from_others now.registers; bytes = sets tells now.registers now.bytes }
+carries_out sends now = record { registers = moved_back now.registers; bytes = now.bytes }
+carries_out fills now = record { registers = moved_back now.registers; bytes = sets fills now.registers now.bytes }
 carries_out (silently gave) now = record { registers = returned_silently gave now.registers; bytes = now.bytes }
 carries_out closes now = record { registers = returned now.registers; bytes = sets closes now.registers now.bytes }
 
