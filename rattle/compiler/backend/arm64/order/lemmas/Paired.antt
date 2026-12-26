@@ -2,10 +2,12 @@
 
 -- If no run in turns has a race, then each two accesses to a byte, one of which writes it and one of which is plain, are
 -- joined. For if they weren't, all that the later doesn't need could be left out, and then the two could be next at once.
+--
+-- Two atomics of different sizes may be next at once without being a race here, if both read: see `Loose`.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Frontier use has_source, raised, raised_from, why_raised
-from Rattle.arm64_order.specs.Lemmas.Joined use Comes, Reaches, comes_later, comes_still, comes_twice, reaches_still
+from Rattle.arm64_order.specs.Lemmas.Joined use Comes, Reaches, comes_later, comes_still, comes_twice, hop, missed, reaches_still
 from Rattle.arm64_order.specs.Lemmas.Kept use
     Cut, JoinsNext, Meets, NextTouches, Touches, cut_nothing, next_writes, one_more, reads_from, source_comes,
     then_written, was_written
@@ -45,21 +47,34 @@ search (suc limit) {P} test = elim (search limit test) [
   ]
 ]
 
+pub not_false : (b : Bool) → ¬ (b ≡ false) → b ≡ true
+not_false true _ = refl
+not_false false wrong = absurd (wrong refl)
+
 pub not_true : (b : Bool) → ¬ (b ≡ true) → b ≡ false
 not_true true wrong = absurd (wrong refl)
 not_true false _ = refl
 
 mod _ (code : Code) (first : (address : ℕ) → ℕ) where
-  -- One of the two is plain, or they are of other bytes. Atomic accesses of two sizes race too, as in MIR's `conflict`.
+  abbrev pub ReadsNothing : (s : State) (u j : ℕ) → Type 0
+  ReadsNothing s u j = (a : ℕ) → reads_at code first s u j a ≡ false
+
+  -- Which two accesses to a common byte, one of which writes it, count as a race when nothing joins them:
+  -- - one of the two is plain;
+  -- - or they are of other bytes, and one of the two reads nothing: an atomic store (STLR) against an atomic of another size.
+  -- Two atomics of the same bytes don't count, and neither do two atomics of different sizes that both read (a load or an
+  -- update against an update).
   abbrev pub Loose : (s : State) (u j v i : ℕ) → Type 0
   Loose s u j v i =
       (atomic_at code first s u j ≡ false) ⊎ (atomic_at code first s v i ≡ false)
-      ⊎ ((b : ℕ) × (¬ (covers_at code first s u j b ≡ covers_at code first s v i b)))
+      ⊎ (((b : ℕ) × (¬ (covers_at code first s u j b ≡ covers_at code first s v i b)))
+        × (ReadsNothing s u j ⊎ ReadsNothing s v i))
 
   turned : (s : State) (u j v i : ℕ) → Loose s u j v i → Loose s v i u j
   turned s u j v i (inl it) = inr (inl it)
   turned s u j v i (inr (inl it)) = inl it
-  turned s u j v i (inr (inr (b, wrong))) = inr (inr (b, λ same. wrong (sym same)))
+  turned s u j v i (inr (inr ((b, wrong), inl nothing))) = inr (inr ((b, λ same. wrong (sym same)), inr nothing))
+  turned s u j v i (inr (inr ((b, wrong), inr nothing))) = inr (inr ((b, λ same. wrong (sym same)), inl nothing))
 
   -- Two threads whose next accesses have a byte in common, where the first writes it.
   pub record Races (s : State) : Type 0 where
@@ -182,6 +197,17 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
             | no high ↦
                 not_true _ (λ it. absurd (omega only (high, covers_low u j b (s.gave u) it)))
                   ∙ sym (not_true _ (λ it. absurd (omega only (high, covers_low v i b (s.gave v) it))))
+          ])
+        ]
+
+    reads_some_or_nothing : (s : State) (v i : ℕ)
+        → ReadsNothing s v i ⊎ ((c : ℕ) × (reads_at code first s v i c ≡ true))
+    reads_some_or_nothing s v i =
+        elim (search limit (λ c. same_bool (reads_at code first s v i c) false)) [
+          | inr (c, _, wrong) ↦ inr (c, not_false _ wrong)
+          | inl low ↦ inl (λ c. elim (dec_lt c limit) [
+            | yes here ↦ low c here
+            | no high ↦ not_true _ (λ it. absurd (omega only (high, is_low v i c (s.gave v) it)))
           ])
         ]
 
@@ -399,9 +425,27 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
                     if_after_kept v i gone low
                       (paired u j v i done gone less (clash_later b n (inl reads) writes (inr (inl plain))))
                 go true too = elim (covered_the_same_in s u j v i) [
-                  | inr uneven ↦
-                      if_after_kept v i gone low
-                        (paired u j v i done gone less (clash_later b n (inl reads) writes (inr (inr uneven))))
+                  | inr uneven ↦ elim (reads_some_or_nothing s v i) [
+                    | inl nothing ↦
+                        if_after_kept v i gone low
+                          (paired u j v i done gone less (clash_later b n (inl reads) writes (inr (inr (uneven, inr nothing)))))
+                    -- Both read: `v i` wrote a byte that `u j` had read, so `u j` missed that write.
+                    | inr (c, reads_c) ↦
+                        if_after_kept v i gone low
+                          (inr (i, hop (omega) (missed (record {
+                            is_done = gone;
+                            before_done = done;
+                            later = less;
+                            writer_atomic = atomic;
+                            reader_atomic = too;
+                            source_writes = (a, s.memory a, x_writes);
+                            target_reads = (c, reads_c);
+                            address = b;
+                            was_read = reads;
+                            value = n;
+                            then_written = writes;
+                          })), omega))
+                  ]
                   | inl even ↦
                     elim (code.is_whole v i a (s.gave v) too
                       (sym (even a) ∙ code.writes_covered u j a (s.memory a) (s.gave u) x_writes)) [
@@ -470,11 +514,21 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
           x_covers : (b : ℕ) → covers_at code first r u (r.slot u) b ≡ covers_at code first s u j b
           x_covers = next_covers r u j (s.gave u) slot_u same_u zero_u
 
+          u_reads_nothing : ReadsNothing s u j → ReadsNothing r u (r.slot u)
+          u_reads_nothing nothing c = next_reads r u j (s.gave u) slot_u same_u zero_u c ∙ nothing c
+
+          t_reads_nothing : ReadsNothing s t (s.slot t) → ReadsNothing r t (r.slot t)
+          t_reads_nothing nothing c =
+              next_reads r t (s.slot t) (and_next code first t s) slot_t same_t zero_t c ∙ t_reads c ∙ nothing c
+
           still_loose : Loose s u j t (s.slot t) → Loose r u (r.slot u) t (r.slot t)
           still_loose (inl it) = inl (x_atomic ∙ it)
           still_loose (inr (inl it)) = inr (inl (t_plain it))
-          still_loose (inr (inr (b, wrong))) =
-              inr (inr (b, λ same. wrong (sym (x_covers b) ∙ same ∙ t_covers b)))
+          still_loose (inr (inr ((b, wrong), nothing))) =
+              inr (inr ((b, λ same. wrong (sym (x_covers b) ∙ same ∙ t_covers b)), elim nothing [
+                | inl it ↦ inl (u_reads_nothing it)
+                | inr it ↦ inr (t_reads_nothing it)
+              ]))
 
           meets : ((b : ℕ) (w : ℕ × ℕ) → reads_at code first s u j b ≡ true → s.from u j b ≡ some w → source b ≡ some w)
               → Meets code first s u j t → Goal
@@ -593,9 +647,13 @@ mod _ (code : Code) (first : (address : ℕ) → ℕ) where
         old_loose : (u j v i : ℕ) → j ≤ s.slot u → i ≤ s.slot v → Loose after u j v i → Loose s u j v i
         old_loose u j v i low low_too (inl it) = inl (old_atomic u j low false it)
         old_loose u j v i low low_too (inr (inl it)) = inr (inl (old_atomic v i low_too false it))
-        old_loose u j v i low low_too (inr (inr (b, wrong))) =
-            inr (inr (b, λ same.
-              wrong (covers_before code first thread s u j b low ∙ same ∙ sym (covers_before code first thread s v i b low_too))))
+        old_loose u j v i low low_too (inr (inr ((b, wrong), nothing))) =
+            inr (inr ((b, λ same.
+              wrong (covers_before code first thread s u j b low ∙ same ∙ sym (covers_before code first thread s v i b low_too))),
+              elim nothing [
+                | inl it ↦ inl (λ c. sym (reads_before code first thread s u j c low) ∙ it c)
+                | inr it ↦ inr (λ c. sym (reads_before code first thread s v i c low_too) ∙ it c)
+              ]))
 
         with_new : (u j : ℕ) → Done code first s u j → Clash after u j thread (s.slot thread)
             → Comes code first after u j thread (s.slot thread)
