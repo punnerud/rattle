@@ -16,8 +16,10 @@ from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters, bare, kept
 from Rattle.arm64_darwin.specs.Lemmas.Named use HasNamed
 from Rattle.arm64_darwin.specs.Lemmas.NamedExit use does_named_exit
 from Rattle.arm64_darwin.specs.Lemmas.NamedMoves use does_named_read, does_named_write, reading, writing
+from Rattle.arm64_darwin.specs.Lemmas.NamedReport use HasReport, does_report
 from Rattle.arm64_darwin.specs.Lemmas.NamedRows use does_covered_row
 from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Reporting use report_symbol
 from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, break_word, exits, symbol_of
 from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.assembler.specs.Lemmas.Running use processor_of
@@ -92,6 +94,17 @@ row_found name (first ∷ rest) its found =
         let (row, member, at, is, same) = row_found name rest its (sym (rw no refl) ∙ found) in
         (row, ◌∈◌.tail member, rw no at, is, same)
 
+-- Where `report` is, and that its words are there.
+pub abbrev HasReportFor : Image → (address_of : Name → ℕ) → Type 0
+HasReportFor image address_of =
+    (base : ℕ)
+    × (image.entry (Routine.system_call "report") ≡ some base)
+    × (base % 4 ≡ 0)
+    × (base + 4480 < 2 ^ 47)
+    × ((ram : ℕ → ℕ)
+        → Holds ram image.bytes
+        → HasReport image ram base (address_of report_symbol))
+
 -- No call of macOS's table asks what the run did before, so the refusals in its trace change no answer.
 abbrev pub IgnoresTrace : SystemCall → Type 0
 IgnoresTrace row = (a b : List Event) (it : Exchange) → row.allows a it ≡ row.allows b it
@@ -141,13 +154,16 @@ mod _ {quiet : Quiet} {interface : Interface}
     (assumed : IsAssumedBeyond (abi_for (darwin_chip quiet) interface) build.host.kernel
       address_of may_call)
     -- What is left out.
-    (no_report : called "report" ≡ false) (no_pread : called "pread" ≡ false)
+    (no_pread : called "pread" ≡ false)
     (no_listed : (row : Table.Row) → row ∈ Table.listing → called row.name ≡ false)
     (rows : (name : String) (row : Table.Row) → called name ≡ true → row_of name ≡ some row
       → HasRoutineFor quiet build.host.image address_of name (answer_of_row row)
           (symbol_of_row row))
     (exit : called "exit" ≡ true
       → HasRoutineFor quiet build.host.image address_of "exit" int_answer (symbol_of exits))
+    (reports : called "report" ≡ true → HasReportFor build.host.image address_of)
+    (report_room : (sp : ℕ) → MayCall quiet may_call sp → called "report" ≡ true
+      → may_call report_symbol sp ≡ true)
     (room : (sp : ℕ) → MayCall quiet may_call sp → (name : String) (row : Table.Row)
       → called name ≡ true → row_of name ≡ some row → may_call (symbol_of_row row) sp ≡ true) where
   -- What the thread promises of its registers: SP has room for libSystem.
@@ -240,14 +256,29 @@ mod _ {quiet : Quiet} {interface : Interface}
             (front_of operands values same) {base = base} entry aligned low
             code caller
 
+    by_report : called "report" ≡ true
+        → (operands values : List Value) → Follows operands values
+        → DoesNamed "report" operands values
+    by_report is_called operands values same =
+        let (base, entry, aligned, low, code) = reports is_called in
+        by_row "report" operands values report refl λ caller.
+          does_report {quiet = quiet} {interface = interface} build is_for_x86
+            build.host.kernel refl address_of may_call assumed region
+            (plain_known Good build known) (bare the_processor Good start)
+            (plain_region Good build is_region) start.registers.1.quietly
+            (report_room start.registers.0.sp start.registers.1 is_called) operands values
+            (front_of operands values same) {base = base} entry aligned low
+            code caller
+
     -- Any other name of the table that the program may call: a row that `Behaves` covers.
     by_other : (name : String) → called name ≡ true
+        → same_name name "report" ≡ false
         → same_name name "exit" ≡ false → same_name name "read" ≡ false
         → same_name name "write" ≡ false
         → (operands values : List Value) → Follows operands values
         → DoesNamed name operands values
-    by_other name is_called not_exit not_read not_write operands values same caller its found =
-        let unreported = not_named called name "report" is_called no_report in
+    by_other name is_called not_report not_exit not_read not_write operands values same caller its
+          found =
         let unread = not_named called name "pread" is_called no_pread in
         let off_1 = no_listed _ ◌∈◌.head in
         let off_2 = no_listed _ (◌∈◌.tail ◌∈◌.head) in
@@ -259,7 +290,7 @@ mod _ {quiet : Quiet} {interface : Interface}
         let asked : macos_calls name ≡ some its =
           ap (λ (calls : String → Option SystemCall). calls name) (sym of_macos) ∙ found in
         let among_rows : macos_calls name ≡ find_row name Table.rows =
-          rw (unreported, not_named called name "readv" is_called off_1,
+          rw (not_report, not_named called name "readv" is_called off_1,
             not_named called name "writev" is_called off_2,
             not_named called name "preadv" is_called off_3,
             not_named called name "pwritev" is_called off_4, not_exit,
@@ -325,7 +356,13 @@ mod _ {quiet : Quiet} {interface : Interface}
                   (λ is_it.
                     as_named "write" is_it λ called_it. by_writing called_it operands values same)
                   λ not_write.
-                    by_other name is_called not_exit not_read not_write operands values same
+                    by_test (same_name name "report")
+                      (λ is_it.
+                        as_named "report" is_it λ called_it.
+                          by_report called_it operands values same)
+                      λ not_report.
+                        by_other name is_called not_report not_exit not_read not_write operands
+                          values same
 
   -- All that the theorem about threads asks for besides compiled code, for a program that asks for no threads.
   pub has_named_stubs :
