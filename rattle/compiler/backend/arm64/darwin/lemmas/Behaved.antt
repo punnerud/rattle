@@ -18,7 +18,9 @@ from Rattle.arm64_darwin.specs.Called use calling
 from Rattle.arm64_darwin.specs.Chip use
     Silent, adds_zero, asks_error, closes_map, darwin_chip, detaches_itself, opens_map,
     silent_symbol, tells_id, tells_self, tells_task
+from Rattle.arm64_darwin.specs.LastError use error_number
 from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Reporting use IsReporting, report_service, report_symbol, reported
 from Rattle.arm64_darwin.specs.System use
     Call, IsDarwin, Returns, argument, break_word, exits, gives_way, maps_pages, on_stack,
     reads_file, reads_nothing, service_for, sets_action, symbol_of, unmaps_pages, waits_on,
@@ -63,8 +65,9 @@ silents = [ asks_error, adds_zero, tells_self, detaches_itself, tells_id, tells_
 abbrev assumed_names : List Name
 assumed_names = map symbol_of all_calls ++ map silent_symbol silents
 
+-- `report`'s function is neither one of `IsDarwin`'s nor a row's.
 abbrev all_names : List Name
-all_names = assumed_names ++ map symbol_of_row every_row
+all_names = assumed_names ++ (report_symbol ∷ map symbol_of_row every_row)
 
 abbrev every : {A : Type 0} → (A → Bool) → List A → Bool
 every _ [] = true
@@ -153,11 +156,29 @@ silent_named which =
       (mapped silent_symbol which silents (silent_in which))
 
 assumed_is_named : (name : Name) → name ∈ assumed_names → name ∈ all_names
-assumed_is_named name member = in_first name assumed_names (map symbol_of_row every_row) member
+assumed_is_named name member =
+    in_first name assumed_names (report_symbol ∷ map symbol_of_row every_row) member
 
 row_is_named : (row : Table.Row) → row ∈ every_row → symbol_of_row row ∈ all_names
 row_is_named row member =
-    in_second _ assumed_names (map symbol_of_row every_row) (mapped symbol_of_row row every_row member)
+    in_second _ assumed_names (report_symbol ∷ map symbol_of_row every_row)
+      (◌∈◌.tail (mapped symbol_of_row row every_row member))
+
+report_is_named : report_symbol ∈ all_names
+report_is_named = in_second _ assumed_names (report_symbol ∷ map symbol_of_row every_row) ◌∈◌.head
+
+report_is_alone : every (λ name. not (same_list report_symbol name)) assumed_names ≡ true
+report_is_alone = refl
+
+rows_are_not_report :
+    every (λ row. not (same_list (symbol_of_row row) report_symbol)) every_row ≡ true
+rows_are_not_report = refl
+
+report_is_outside : in_range example_image.code (address report_symbol) ≡ false
+report_is_outside = refl
+
+report_at_silent : every (λ which. not (same_list report_symbol (silent_symbol which))) silents ≡ true
+report_at_silent = refl
 
 abbrev is_call_of : Call → Call → Bool
 is_call_of a b = same_list (symbol_of a) (symbol_of b)
@@ -331,7 +352,13 @@ mod _ (abi : Running.Abi (darwin_chip (calling address (on_stack example_stack) 
 
   abbrev service_with : Option Table.Row → Registers → Option Service
   service_with (some row) registers = service_of_row row (argument registers)
-  service_with none registers = base.service_at registers
+  service_with none registers =
+      cond (eqb registers.pc (address report_symbol))
+        (report_service (argument registers)) (base.service_at registers)
+
+  -- What MIR is given for the function's answer.
+  abbrev given : Registers → ℤ → ℤ
+  given before own = cond (eqb before.pc (address report_symbol)) (reported own) own
 
   abbrev service_at : Registers → Option Service
   service_at registers = service_with (row_at registers) registers
@@ -342,7 +369,8 @@ mod _ (abi : Running.Abi (darwin_chip (calling address (on_stack example_stack) 
       RowReturns (record {
         name = row.name; symbol = symbol_of_row row; answer = answer_of_row row; kinds = [];
       }) before result after
-  Back none service before result after = Returns service before result after
+  Back none service before result after =
+      (own : ℤ) × Returns service before own after × (result ≡ given before own)
 
   abbrev pub kernel : Kernel (processor_of (darwin_chip (calling address (on_stack example_stack) [])) abi)
   kernel = record {
@@ -433,8 +461,36 @@ mod _ (abi : Running.Abi (darwin_chip (calling address (on_stack example_stack) 
           ∙ asks)
 
   is_base : (registers : Registers) → row_at registers ≡ none
+      → eqb registers.pc (address report_symbol) ≡ false
       → service_at registers ≡ base.service_at registers
-  is_base registers is = ap (λ row. service_with row registers) is
+  is_base registers is apart =
+      ap (λ row. service_with row registers) is
+      ∙ ap (λ there. cond there (report_service (argument registers)) (base.service_at registers))
+          apart
+
+  not_report : (registers : Registers) → ¬ (registers.pc ≡ address report_symbol)
+      → eqb registers.pc (address report_symbol) ≡ false
+  not_report registers apart =
+      by_case (eqb registers.pc (address report_symbol))
+        (λ is. absurd (apart (grind_qf only (is))))
+        λ isnt. isnt
+
+  code_is_not_report : (registers : Registers) → in_range example_image.code registers.pc ≡ true
+      → eqb registers.pc (address report_symbol) ≡ false
+  code_is_not_report registers inside =
+      not_report registers λ at.
+        false≢true (sym report_is_outside ∙ sym (ap (in_range example_image.code) at) ∙ inside)
+
+  name_is_not_report : (registers : Registers) (name : Name) → name ∈ assumed_names
+      → registers.pc ≡ address name
+      → eqb registers.pc (address report_symbol) ≡ false
+  name_is_not_report registers name among at =
+      not_report registers λ there.
+        let meets = meet _ _ report_is_named (assumed_is_named name among) (sym there ∙ at) in
+        let apart =
+          every_in (λ name. not (same_list report_symbol name)) name assumed_names among
+            report_is_alone in
+        false≢true (grind_qf only (apart, same_list_of _ _ meets))
 
   keeps_darwin : IsDarwin abi base example_image address (on_stack example_stack)
   keeps_darwin =
@@ -447,42 +503,58 @@ mod _ (abi : Running.Abi (darwin_chip (calling address (on_stack example_stack) 
     asks_room = keeps_darwin.asks_room;
     finds_error = keeps_darwin.finds_error;
     is_not_run = λ rights cpu may_run.
-        is_base cpu.registers (no_row cpu.registers λ row found.
-          let outside = (row_is_alone cpu.registers row found).0 in
-          let in_code = λ (is : in_range example_image.code cpu.registers.pc ≡ true).
-            false≢true (sym outside ∙ is) in
-          let silent = λ (which : Silent) (at : cpu.registers.pc ≡ address (silent_symbol which)).
-            none-ne-some row (sym (no_row_at_silent cpu.registers which at) ∙ found) in
-          elim may_run [
-            | inl here ↦ in_code (code_at here.2.0.has_word)
-            | inr (inl (_, _, inl (_, which))) ↦ elim which [
-                | inl at ↦ silent asks_error at
-                | inr (inl (at, _)) ↦ silent adds_zero at
-                | inr (inr computes) ↦ false≢true computes
-              ]
-            | inr (inl (_, _, inr (_, inl at))) ↦ silent tells_self at
-            | inr (inl (_, _, inr (_, inr (at, _)))) ↦ silent detaches_itself at
-            | inr (inr (inl (_, at, _))) ↦ silent tells_id at
-            | inr (inr (inr (_, inl (at, _, _)))) ↦ silent tells_task at
-            | inr (inr (inr (_, inr (inl (at, _, _, _))))) ↦ silent opens_map at
-            | inr (inr (inr (_, inr (inr (at, _))))) ↦ silent closes_map at
-          ])
+        let sorted : (Goal : Type 0)
+            → (in_range example_image.code cpu.registers.pc ≡ true → Goal)
+            → ((which : Silent) → cpu.registers.pc ≡ address (silent_symbol which) → Goal)
+            → Goal =
+          λ Goal in_code silent.
+            elim may_run [
+              | inl here ↦ in_code (code_at here.2.0.has_word)
+              | inr (inl (_, _, inl (_, which))) ↦ elim which [
+                  | inl at ↦ silent asks_error at
+                  | inr (inl (at, _)) ↦ silent adds_zero at
+                  | inr (inr computes) ↦ absurd (false≢true computes)
+                ]
+              | inr (inl (_, _, inr (_, inl at))) ↦ silent tells_self at
+              | inr (inl (_, _, inr (_, inr (at, _)))) ↦ silent detaches_itself at
+              | inr (inr (inl (_, at, _))) ↦ silent tells_id at
+              | inr (inr (inr (_, inl (at, _, _)))) ↦ silent tells_task at
+              | inr (inr (inr (_, inr (inl (at, _, _, _))))) ↦ silent opens_map at
+              | inr (inr (inr (_, inr (inr (at, _))))) ↦ silent closes_map at
+            ] in
+        is_base cpu.registers
+          (no_row cpu.registers λ row found.
+            let outside = (row_is_alone cpu.registers row found).0 in
+            sorted ⊥
+              (λ is. false≢true (sym outside ∙ is))
+              λ which at. none-ne-some row (sym (no_row_at_silent cpu.registers which at) ∙ found))
+          (sorted _
+            (λ is. code_is_not_report cpu.registers is)
+            λ which at. name_is_not_report cpu.registers _ (silent_named which) at)
         ∙ keeps_darwin.is_not_run rights cpu may_run;
     panics = λ registers has.
         is_base registers (no_row_in_code registers (code_at has))
+          (code_is_not_report registers (code_at has))
         ∙ keeps_darwin.panics registers has;
     overflows = λ registers has.
         is_base registers (no_row_in_code registers (code_at has))
+          (code_is_not_report registers (code_at has))
         ∙ keeps_darwin.overflows registers has;
     serves = λ registers call service at room asks.
         is_base registers (at_call registers call service at asks)
+          (name_is_not_report registers _ (call_named call) at)
         ∙ keeps_darwin.serves registers call service at room asks;
     resumes = λ before after call service result at asks has.
         let none_here = at_call before call service at asks in
-        let (own, served, back) = has in
+        let apart = name_is_not_report before _ (call_named call) at in
+        let (other, served, back) = has in
+        let (own, returns, is) =
+          subst (λ row. Back row other before result after) none_here back in
+        let same : result ≡ own =
+          is ∙ ap (λ there. cond there (reported own) own) apart in
         keeps_darwin.resumes before after call service result at asks
-          (own, sym (is_base before none_here) ∙ served,
-            subst (λ row. Back row own before result after) none_here back);
+          (other, sym (is_base before none_here apart) ∙ served,
+            subst (λ answer. Returns other before answer after) (sym same) returns);
     keeps_stack = λ before after result has. stays (row_at before) has.0 has.2;
     new_stack_has_room = λ _ _ never. absurd never;
   }
@@ -490,7 +562,9 @@ mod _ (abi : Running.Abi (darwin_chip (calling address (on_stack example_stack) 
       stays : {before after : Registers} {result : ℤ} (row : Option Table.Row) (service : Service)
           → Back row service before result after → after.sp ≡ before.sp
       stays (some _) _ back = back.keeps_stack
-      stays none _ back = back.keeps_stack
+      stays none _ back =
+          let (_, returns, _) = back in
+          returns.keeps_stack
 
   -- The row that is found is the one that was asked for: no two rows of one function allow the same registers.
   finds : (name : String) (row : Table.Row) → row_of name ≡ some row
@@ -531,6 +605,40 @@ mod _ (abi : Running.Abi (darwin_chip (calling address (on_stack example_stack) 
           ∙ ap some (one_row every_row functions_are_apart other row its_member member symbols
               (argument registers) its_asked asked)
 
+  no_row_at_report : (registers : Registers) → registers.pc ≡ address report_symbol
+      → row_at registers ≡ none
+  no_row_at_report registers at =
+      no_row registers λ row found.
+        let (member, holds) = found_row registers every_row row found in
+        let its : registers.pc ≡ address (symbol_of_row row) = grind_qf only (holds) in
+        let meets = meet _ _ (row_is_named row member) report_is_named (sym its ∙ at) in
+        let apart =
+          every_in (λ row. not (same_list (symbol_of_row row) report_symbol)) row every_row member
+            rows_are_not_report in
+        false≢true (grind_qf only (apart, same_list_of _ _ meets))
+
+  pub is_reporting : IsReporting abi kernel address (on_stack example_stack)
+  is_reporting = record {
+    serves = λ registers service at _ asks.
+        let is : eqb registers.pc (address report_symbol) ≡ true = grind_qf only (at) in
+        ap (λ found. service_with found registers) (no_row_at_report registers at)
+        ∙ ap (λ there. cond there (report_service (argument registers)) (base.service_at registers)) is
+        ∙ asks;
+    resumes = λ before after service result at asks has.
+        let none_here = no_row_at_report before at in
+        let is : eqb before.pc (address report_symbol) ≡ true = grind_qf only (at) in
+        let (other, served, back) = has in
+        let asked : service_at before ≡ some service =
+          ap (λ found. service_with found before) none_here
+          ∙ ap (λ there. cond there (report_service (argument before)) (base.service_at before)) is
+          ∙ asks in
+        let same : other ≡ service = some-injective _ _ (sym served ∙ asked) in
+        let (own, returns, gives) =
+          subst (λ row. Back row other before result after) none_here back in
+        (own, subst (λ one. Returns one before own after) same returns,
+          gives ∙ ap (λ there. cond there (reported own) own) is);
+  }
+
   pub behaves : Behaves (λ _. true) abi kernel address (on_stack example_stack)
   behaves = record {
     serves = λ name row _ named registers covered at _ service asks.
@@ -567,6 +675,16 @@ write_asks = registers_at (address (symbol_of writes_file)) 1 (2 ^ 32 + 2 ^ 14) 
 abbrev id_asks : Registers
 id_asks = registers_at (address [ 95, 103, 101, 116, 112, 105, 100 ]) 0 0 0
 
+abbrev report_asks : Registers
+report_asks = registers_at (address report_symbol) 2 (2 ^ 32 + 2 ^ 14) 4
+
+-- After a failure: -1, and the number where the routine finds it.
+abbrev refused : (before : Registers) → (number : ℕ) → Registers
+refused before number = record before {
+  pc = 0;
+  x = λ i. cond (eqb i 0) (2 ^ 64 - 1) (cond (eqb i error_number) number (before.x i));
+}
+
 mod _ (abi : Running.Abi (darwin_chip (calling address (on_stack example_stack) []))) where
   abbrev write_service : Service
   write_service =
@@ -581,18 +699,20 @@ mod _ (abi : Running.Abi (darwin_chip (calling address (on_stack example_stack) 
   writes =
       let none_here = at_call abi write_asks writes_file write_service refl write_is_asked in
       (write_service,
-        is_base abi write_asks none_here
+        is_base abi write_asks none_here refl
           ∙ (keeps_darwin abi).serves write_asks writes_file write_service refl refl write_is_asked,
         subst (λ row. Back abi row write_service write_asks (pos 4) (answered write_asks 4))
           (sym none_here)
-          record {
-            to_caller = refl;
-            gives = refl;
-            tells_error = tt;
-            keeps_stack = refl;
-            keeps = λ i is. grind_qf only is;
-            keeps_doubles = λ _ _ _. refl;
-          })
+          (pos 4,
+            record {
+              to_caller = refl;
+              gives = refl;
+              tells_error = tt;
+              keeps_stack = refl;
+              keeps = λ i is. grind_qf only is;
+              keeps_doubles = λ _ _ _. refl;
+            },
+            refl))
 
   abbrev answer_at : Registers → Option Answer
   answer_at registers =
@@ -627,3 +747,48 @@ mod _ (abi : Running.Abi (darwin_chip (calling address (on_stack example_stack) 
                   keeps = λ i is. grind_qf only is;
                   keeps_doubles = λ _ _ _. refl;
                 })
+
+  -- A report that succeeds, and one that fails with `EBADF` (9), of which MIR is told `EIO`.
+  abbrev report_asks_service : Service
+  report_asks_service =
+      elim (report_service (argument report_asks))
+        [ some service ↦ service | none ↦ yields ]
+
+  report_is_asked : report_service (argument report_asks) ≡ some report_asks_service
+  report_is_asked = refl
+
+  report_is_served : (kernel abi).service_at report_asks ≡ some report_asks_service
+  report_is_served =
+      (is_reporting abi).serves report_asks report_asks_service refl refl report_is_asked
+
+  pub reports : (kernel abi).Resumes report_asks (pos 4) (answered report_asks 4)
+  reports =
+      (report_asks_service, report_is_served,
+        subst (λ row. Back abi row report_asks_service report_asks (pos 4) (answered report_asks 4))
+          (sym (no_row_at_report abi report_asks refl))
+          (pos 4,
+            record {
+              to_caller = refl;
+              gives = refl;
+              tells_error = tt;
+              keeps_stack = refl;
+              keeps = λ i is. grind_qf only is;
+              keeps_doubles = λ _ _ _. refl;
+            },
+            refl))
+
+  pub fails_to_report : (kernel abi).Resumes report_asks (negsuc 4) (refused report_asks 9)
+  fails_to_report =
+      (report_asks_service, report_is_served,
+        subst (λ row. Back abi row report_asks_service report_asks (negsuc 4) (refused report_asks 9))
+          (sym (no_row_at_report abi report_asks refl))
+          (negsuc 8,
+            record {
+              to_caller = refl;
+              gives = refl;
+              tells_error = (refl, omega);
+              keeps_stack = refl;
+              keeps = λ i is. grind_qf only is;
+              keeps_doubles = λ _ _ _. refl;
+            },
+            refl))
