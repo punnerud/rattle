@@ -372,6 +372,15 @@ wrong |= {
     # There is room for the function of another row than the one that is called.
     "room for another function": (NS,
         "→ may_call (symbol_of_row row) sp ≡ true) where", "→ may_call (symbol_of_row reading) sp ≡ true) where", "by_other"),
+    # Of `write$NOCANCEL`'s success only what `IsDarwin` says of a transfer is taken: it is some count. The routine
+    # takes a word with its top bit set for a failure.
+    "a report whose success has no bound": ("lemmas/NamedReport.antt",
+        ("use Returns, argument", "Answered long_answer own (after.x 0)", "Answered long_answer own (now.registers.x 0)"),
+        ("use Returns, argument, moves_bytes", "moves_bytes own (after.x 0)", "moves_bytes own (now.registers.x 0)"),
+        "answers"),
+    # There is room for `_exit` where `write$NOCANCEL` is called.
+    "no room for report's function": (NS,
+        "→ may_call report_symbol sp ≡ true)", "→ may_call (symbol_of exits) sp ≡ true)", "by_report"),
 }
 W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"
 wrong |= {
