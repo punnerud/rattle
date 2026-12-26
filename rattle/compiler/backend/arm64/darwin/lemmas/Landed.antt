@@ -1,0 +1,184 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The process at `main`, as the theorem about threads takes it. `HasLanded` is what the start has made of the real
+-- process when it gets there. Its shadow (`Shadow.antt`) has the main stack claimed, nothing leaving, nothing asked for
+-- and no empty store waiting, and it is a start in the sense of `IsStartKept`, so the theorem about threads holds of
+-- every run of it. Every run of the real process from there is a run of the shadow.
+--
+-- What is left to the theorem about built programs: `placement`, `statics`, `is_initial` and `prepares`, and that the
+-- kernel has room for a call below `main`'s SP (`Good registers`).
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleFunction.Processor use Cpu, Image, Processor, Rights
+from RattleInstances.Behavior use Source, as_loaded
+from RattleInstances.Program use initial_memory
+from RattleLanguage.Bytes use Range, in_range
+from RattleLanguage.Options use any, is_some
+from RattleMachine.Statics use Placement
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+from RattleThreads.Buffers use Holds, Store, through
+from RattleThreads.Machine use Host, Process, absent, code_bytes, ready
+from RattleThreads.Runs use LooksLike, is_buffered
+from RattleThreads.Start use IsNew, Layouts, Prepares, no_pages
+from Rattle.arm64_darwin.specs.Lemmas.Kept use IsPreparedWith, IsStartKept
+from Rattle.arm64_darwin.specs.Lemmas.Shadow use
+    AllEmpty, Dressing, append_nil, down, dress, shown_status, up, up_down, wider
+from std.Bool use Bool, false, false≢true, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use get_or, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Stores that cover no address are empty.
+pub all_empty : (stores : List Store)
+    → ((address : ℕ) → any (λ (it : Store). is_some (it.patch address)) stores ≡ false)
+    → AllEmpty stores
+all_empty [] _ = tt
+all_empty (first ∷ rest) none_covers =
+    (λ address.
+      elim (first.patch address) as (λ found. is_some (first.patch address) ≡ is_some found
+            → first.patch address ≡ found → first.patch address ≡ none) [
+        | none ↦ λ _ is. is
+        | some _ ↦ λ covered _. absurd (false≢true (
+            sym (none_covers address) ∙ grind_qf only (covered)))
+      ] refl refl,
+    all_empty rest (λ address. grind_qf only (none_covers address)))
+
+mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Registers → Type 0)
+    (host : Host processor) where
+  -- The real process, at `main`'s first instruction.
+  pub record HasLanded (now : Process (wider extra)) (registers : processor.Registers)
+      (stack : Range) : Type 0 where
+    pub is_ready : now.tasks 0 ≡ ready registers
+    pub one_task : now.task_count ≡ 1
+    pub no_others : (n : ℕ) → now.tasks (suc n) ≡ absent
+    pub no_other_stores : (n : ℕ) → now.memory.buffers (suc n) ≡ []
+    pub no_waiting : (address : ℕ) → is_buffered now.memory 0 address ≡ false
+    pub is_running : now.ended ≡ none
+    pub no_trace : now.trace ≡ []
+    pub has_bytes : (address : ℕ) → now.memory.ram address < 256
+    pub has_code : Holds now.memory.ram (code_bytes host.image)
+    pub mapped_is : (address : ℕ) → now.mapped address ≡ in_range stack address
+    pub apart : (address : ℕ) → in_range stack address ≡ true → host.is_loaded address ≡ false
+
+  -- What is true of the program, not of where it is.
+  pub record IsPlainProgram : Type 0 where
+    pub code_is_fixed : (address : ℕ)
+        → is_some (code_bytes host.image address) ≡ true
+        → (host.is_loaded address ≡ true) × (host.is_loaded_writable address ≡ false)
+    pub writable_is_loaded :
+        (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true
+    pub requests_are_not_run : (rights : Rights) (cpu : Cpu processor.Registers)
+        → processor.MayRun host.image rights cpu
+        → host.kernel.service_at cpu.registers ≡ none
+
+  mod _ (now : Process (wider extra)) (registers : processor.Registers) (stack : Range)
+      (landed : HasLanded now registers stack) where
+    abbrev pub landed_shadow : Process processor
+    landed_shadow = record {
+      tasks = λ id. down extra host (now.tasks id);
+      task_count = now.task_count;
+      memory = record { ram = now.memory.ram; buffers = λ _. []; };
+      mapped = now.mapped;
+      leaving = λ _. false;
+      stable = now.stable;
+      trace = now.trace;
+      ledger = record {
+        asked = λ _. 0;
+        refused_maps = now.ledger.refused_maps;
+        refused_threads = now.ledger.refused_threads;
+      };
+      is_set_up = now.is_set_up;
+      has_stack = true;
+      main_stack = stack;
+      ended = now.ended;
+    }
+
+    emptied : (id : ℕ) → AllEmpty (now.memory.buffers id)
+    emptied zero = all_empty (now.memory.buffers 0) landed.no_waiting
+    emptied (suc n) = subst AllEmpty (sym (landed.no_other_stores n)) tt
+
+    abbrev pub landed_dressing : Dressing extra host
+    landed_dressing = record {
+      front = now.memory.buffers;
+      is_empty = emptied;
+      gone = now.leaving;
+      base = now.ledger.asked;
+      has_stack = now.has_stack;
+      main_stack = now.main_stack;
+    }
+
+    -- The real process is its shadow, dressed.
+    pub is_dressed : now ≡ dress extra host landed_dressing landed_shadow
+    is_dressed = λ i. record {
+      tasks = λ id. sym (up_down extra host (now.tasks id)) i;
+      task_count = now.task_count;
+      memory = record {
+        ram = now.memory.ram;
+        buffers = λ id. sym (append_nil (now.memory.buffers id)) i;
+      };
+      mapped = now.mapped;
+      leaving = λ address.
+          (grind_qf only : now.leaving address ≡ now.leaving address || false) i;
+      stable = now.stable;
+      trace = now.trace;
+      ledger = record {
+        asked = λ resource.
+            (omega only : now.ledger.asked resource ≡ now.ledger.asked resource + 0) i;
+        refused_maps = now.ledger.refused_maps;
+        refused_threads = now.ledger.refused_threads;
+      };
+      is_set_up = now.is_set_up;
+      has_stack = now.has_stack;
+      main_stack = now.main_stack;
+      ended = now.ended;
+    }
+
+    mod _ {Good : processor.Registers → Type 0} {source : Source} (layouts : Layouts host source)
+        where
+      -- The shadow is a start.
+      pub is_start : (program : IsPlainProgram) (good : Good registers)
+          → (placement : Placement source.program.declarations.target) (statics : Memory)
+          → initial_memory (as_loaded source.config source.program) placement ≡ done statics
+          → Prepares host (IsPreparedWith Good host layouts) (some stack)
+              (record { registers = registers; bytes = now.memory.ram })
+          → IsStartKept Good host layouts (some stack) landed_shadow
+      is_start program good placement statics is_initial prepares = record {
+        registers = registers;
+        is_good = good;
+        is_new = record {
+          one_task = landed.one_task;
+          no_others = λ n. ap (down extra host) (landed.no_others n);
+          no_other_stores = λ _. refl;
+          no_trace = landed.no_trace;
+          is_running = landed.is_running;
+          asks_nothing = λ _. refl;
+        };
+        is_ready = ap (down extra host) landed.is_ready;
+        no_stores = refl;
+        has_stack = refl;
+        has_pages = λ address _. (landed.mapped_is address, refl);
+        pages_are_apart = landed.apart;
+        none_leaving = λ _. refl;
+        has_bytes = landed.has_bytes;
+        has_code = landed.has_code;
+        code_is_fixed = program.code_is_fixed;
+        writable_is_loaded = program.writable_is_loaded;
+        requests_are_not_run = program.requests_are_not_run;
+        placement = placement;
+        statics = statics;
+        is_initial = is_initial;
+        prepares = prepares;
+      }
+
+  -- What the theorem says of the shadow is what the real process shows.
+  pub looks : {over : Dressing extra host} {state : Process processor} {seen : _}
+      → LooksLike state seen
+      → LooksLike (dress extra host over state) seen
+  looks {over = over} it = record {
+    status = shown_status extra host _ it.status;
+    trace = it.trace;
+    asked = λ resource. omega only (it.asked resource);
+    refused_maps = it.refused_maps;
+    refused_threads = it.refused_threads;
+  }

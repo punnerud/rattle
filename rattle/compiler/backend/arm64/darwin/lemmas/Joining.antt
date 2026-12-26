@@ -35,7 +35,8 @@ from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌/◌, ◌%◌, ◌+◌, ◌-◌, 
 from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
 from Rattle.arm64_darwin.specs.Lemmas.Asking use Points
 from Rattle.arm64_darwin.specs.Lemmas.Early use
-    Early, HasArrived, IsStarting, MayStart, Outcome, Within, cpu_in, view
+    Early, HasArrived, HasCode, IsStarting, Judged, MayStart, Outcome, Walked, Within, cpu_in,
+    starting, view, walks
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
 from Rattle.arm64_darwin.specs.Lemmas.Exiting use ends_with
 from Rattle.arm64_darwin.specs.Lemmas.Near use IsNear
@@ -77,6 +78,8 @@ from Rattle.arm64_darwin.specs.Lemmas.Routed use all_fit
 from Rattle.arm64_darwin.specs.Lemmas.Tying use words_at
 from Rattle.arm64_darwin.specs.MachO use File, Name
 from Rattle.arm64_darwin.specs.Lemmas.Reaching use ImageIsRead
+from Rattle.arm64_darwin.specs.Lemmas.Landed use HasLanded, IsPlainProgram, all_empty
+from Rattle.arm64_darwin.specs.Lemmas.Shadow use AllEmpty, append_nil, through_empty
 from Rattle.arm64_darwin.specs.StartCalls use
     IsStarted, count_symbol, ignore_symbol, leave_symbol, limits_symbol
 from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, Returns, argument, maps_pages, on_stack as has_library_room, service_for, symbol_of,
@@ -84,6 +87,12 @@ from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, Returns, argument, 
 from Rattle.arm64_darwin.specs.Threads use HasThreads, close_symbol, from_close
 from Rattle.arm64_darwin.specs.Turning use start_moves, starting_chip
 from RattleThreads.Proofs.Solo.Ranks use Bound
+from Arm64.Decode use Instr
+from Arm64.Execute use execute
+from Rattle.arm64_theory.specs.Chip use MayRunBut, machine_of
+from RattleThreads.Buffers use Store, through
+from RattleThreads.Machine use Label
+from RattleThreads.Runs use ProcessSteps
 from RattleThreads.Runs use is_buffered
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.arm64_theory.specs.Chip use HasWord
@@ -102,7 +111,7 @@ from Rattle.runtime.specs.Inputs use bounds_symbol
 from Rattle.runtime.specs.Made use IsStart
 from RattleBehavior.Behavior use exited
 from RattleDarwin.Exit use code_of
-from RattleFunction.Processor use Cpu, Image, plain
+from RattleFunction.Processor use Cpu, Image, Rights, plain
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 use RattleDarwin.Mmap
@@ -955,7 +964,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
                         (top_in_region new floor_size (ready.registers.x 4 % 2 ^ 64) address inside
                           (omega only (top, sizes), omega only (sizes), omega only (sizes))))
                     λ final end same_mapped_end seen_end clean entered regs bytes_end.
-                      Early.arrives clean (record {
+                      Judged.arrives clean (record {
                         floor = new;
                         size = floor_size;
                         ram = now_ram;
@@ -2428,8 +2437,10 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         pub no_others : (n : ℕ) → now.tasks (suc n) ≡ absent
         pub no_other_stores : (n : ℕ) → now.memory.buffers (suc n) ≡ []
         pub is_running : now.ended ≡ none
+        pub no_trace : now.trace ≡ []
         pub apart : (address : ℕ) → now.mapped address ≡ true → host.is_loaded address ≡ false
         pub no_waiting : (address : ℕ) → is_buffered now.memory 0 address ≡ false
+        pub has_code : HasCode host (view host now)
         pub at_main : AtMain now.mapped (cpu_in host now registers)
 
       -- The judgment arrives only where its own invariant holds, so both are there.
@@ -2438,7 +2449,7 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
           → IsStarting host may AtMain now bound
           → HasArrived host may AtMain now
           → HasBootedMac now
-      has_booted may holds (registers, is_ready, at_main, no_waiting) = record {
+      has_booted may holds (registers, is_ready, at_main, no_waiting, no_trace) = record {
         registers = registers;
         is_ready = is_ready;
         one_task = holds.one_task;
@@ -2447,5 +2458,127 @@ mod _ (quiet : Quiet) (main : Symbol) (linked : Linked) (base : ℕ) (start : Co
         is_running = holds.is_running;
         apart = holds.pages_are_apart;
         no_waiting = no_waiting;
+        no_trace = no_trace;
+        has_code = holds.has_code;
         at_main = at_main;
+      }
+
+      -- ## From the process's first instruction
+
+      code_byte : (address n : ℕ) → code_bytes host.image address ≡ some n
+          → host.image.bytes address ≡ some n
+      code_byte address n is =
+          by_test (in_range host.image.code address)
+            (λ inside.
+              sym (ap (λ (b : Bool). cond b (host.image.bytes address) none) inside) ∙ is)
+            (λ outside. absurd (none_is_not_some_of (
+                sym (ap (λ (b : Bool). cond b (host.image.bytes address) none) outside) ∙ is)))
+
+      -- Every run of the process that `dyld` left is on its way, or has passed `main`'s first instruction, where
+      -- `has_booted` says what it has made of it, or has given up.
+      pub runs_from_start : (may : MayStart host)
+          {first last : Process (processor_of (starting_chip moves quiet) abi)}
+          {labels : List Label}
+          → view host first ≡ process.bytes
+          → first.tasks 0 ≡ ready process.registers
+          → first.task_count ≡ 1
+          → ((n : ℕ) → first.tasks (suc n) ≡ absent)
+          → ((n : ℕ) → first.memory.buffers (suc n) ≡ [])
+          → first.memory.buffers 0 ≡ []
+          → first.ended ≡ none
+          → first.trace ≡ []
+          -- Chosen, as for `starts_main`.
+          → ((address : ℕ) → first.mapped address ≡ false)
+          → ProcessSteps host first labels last
+          → Walked host may AtMain first labels last
+      runs_from_start may {first = first} sees is_ready one others other_stores empty running silent
+            nothing steps =
+          walks host may AtMain steps
+            (starting host may AtMain first process.registers (starts_main first sees nothing)
+              silent one others other_stores empty running
+              (λ address is. absurd (false≢true (sym (nothing address) ∙ is)))
+              (subst (HasCode host) (sym sees) (are_bytes, λ address n is.
+                (image_is_there address n (code_byte address n is)).0))
+              is_ready)
+
+      -- ## The state there, as the theorem about threads takes it
+
+      -- `darwin_chip`'s abi with the start's fields: the theorem's processor is the start's without its moves of SP.
+      abbrev pub narrowed_abi : Running.Abi (darwin_chip quiet)
+      narrowed_abi = record {
+        Tables = abi.Tables;
+        Passes = abi.Passes;
+        Returns = abi.Returns;
+        frame_top = abi.frame_top;
+        is_lent = abi.is_lent;
+        cache = abi.cache;
+      }
+
+      abbrev pub start_extra : Image → Rights → Cpu Registers → Type 0
+      start_extra image rights cpu =
+          (i : Instr)
+          × MayRunBut image rights cpu i
+          × (moves cpu.registers.pc cpu.registers.sp (execute i (machine_of cpu)).registers.sp
+              ≡ true)
+
+      abbrev pub plain_host : Host (processor_of (darwin_chip quiet) narrowed_abi)
+      plain_host = record {
+        kernel = record {
+          service_at = host.kernel.service_at;
+          Resumes = host.kernel.Resumes;
+          Forks = host.kernel.Forks;
+        };
+        image = host.image;
+        system_calls = host.system_calls;
+        is_loaded = host.is_loaded;
+        is_loaded_writable = host.is_loaded_writable;
+        stack_limit = host.stack_limit;
+        stack_room = host.stack_room;
+        freed = host.freed;
+        freed_is_inside = host.freed_is_inside;
+        handed = host.handed;
+        guard = host.guard;
+        guard_is_pages = host.guard_is_pages;
+      }
+
+      abbrev pub stack_of : {mapped : (address : ℕ) → Bool} {cpu : Cpu Registers}
+          → AtMain mapped cpu → Range
+      stack_of it =
+          range (it.floor - it.size)
+            (it.size + copy_room (copy_bytes process.arguments process.environment))
+
+      pub has_landed : {now : Process (processor_of (starting_chip moves quiet) abi)}
+          → (booted : HasBootedMac now)
+          → HasLanded start_extra plain_host now booted.registers (stack_of booted.at_main)
+      has_landed {now = now} booted =
+          let empty : AllEmpty (now.memory.buffers 0) =
+            all_empty (now.memory.buffers 0) booted.no_waiting in
+          let as_ram : view host now ≡ now.memory.ram =
+            sym (ap (λ (buffer : List Store). through buffer now.memory.ram)
+                (append_nil (now.memory.buffers 0)))
+            ∙ through_empty (now.memory.buffers 0) empty [] now.memory.ram in
+          let code : HasCode host now.memory.ram =
+            subst (HasCode host) as_ram booted.has_code in
+          record {
+            is_ready = booted.is_ready;
+            one_task = booted.one_task;
+            no_others = booted.no_others;
+            no_other_stores = booted.no_other_stores;
+            no_waiting = booted.no_waiting;
+            is_running = booted.is_running;
+            no_trace = booted.no_trace;
+            has_bytes = code.0;
+            has_code = code.1;
+            mapped_is = booted.at_main.mapped_is;
+            apart = λ address inside.
+                booted.apart address (booted.at_main.mapped_is address ∙ inside);
+          }
+
+      -- What `IsStartKept` asks of the program, from what the start asked of it.
+      pub is_plain_program : MayStart host → IsPlainProgram start_extra plain_host
+      is_plain_program may = record {
+        code_is_fixed = may.code_is_fixed;
+        writable_is_loaded = may.writable_is_loaded;
+        requests_are_not_run = λ rights cpu runs.
+            may.requests_are_not_run rights cpu (inl runs);
       }
