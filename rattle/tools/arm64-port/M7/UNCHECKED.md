@@ -47,15 +47,16 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 The theorem about a whole program that calls by name (`named_program_follows`, `arm64/darwin/lemmas/NamedProgram.antt`)
 is proved for one thread, under premises that no theorem about a built program meets yet: the table at its head says who
-is to meet each. No std, and no run that reaches a panic with a message. Proved, for the routines that call by name:
-`read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
+is to meet each. That the runtime's `report` is the 37 words that are proved (`NamedReport.antt`) is read off a built
+program and not shown. Proved, for the routines that call by name: `report` (`NamedReport.antt`), where libSystem
+answers as `IsReporting` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
 as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
 as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
 (`program_follows`) is about a start and routines that the compiler doesn't build.
 
 Left out too:
 
-- The call `report`, which the runtime makes itself. The table has no row for it.
+- Which error a failed `report` had: MIR is told `EIO` for every one.
 - `readv`, `writev` and the other vectored calls, `sendmsg` and `recvmsg`: their memory is that of a list's buffers,
   which a row's kinds don't say.
 - `pread` of no bytes at offset 0: what is assumed of `_pread` there calls it a `read` with no room, so the row's

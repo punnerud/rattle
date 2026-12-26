@@ -350,10 +350,10 @@ up to the call of the row's function. The runtime doesn't emit it. What it takes
   numbers of errors would have to change.
 - That the other registers and memory come back as the calling convention and the row say (`RowReturns`).
 
-`specs/Reporting.antt` says what covering `core`'s panics with a message would take for granted: a call of
+`specs/Reporting.antt` says what covering `core`'s panics with a message takes for granted: a call of
 `write$NOCANCEL` with descriptor 2, which the runtime's `report` makes, is MIR's event `report`, and the trace has `EIO`
-for a failed report whatever macOS answered, so that it doesn't tell which error it was (a count stays that count). **No
-theorem uses it yet.** `Quiet.antt` still refuses such a program.
+for a failed report whatever macOS answered, so that it doesn't tell which error it was (a count stays that count). The
+theorem about calls by name uses it. `Quiet.antt`, for the hosted theorem, still refuses such a program.
 
 ### The routines that call libSystem
 
@@ -558,7 +558,7 @@ isn't covered. Neither is one with threads, a vectored call or a message.
 `lemmas/NamedProgram.antt` proves the theorem about a whole program that makes these calls
 (`named_program_follows`): the process does what the MIR says. It has the premises in a table at its head, and no
 theorem about a built program meets all of them yet. `core`, which every program links whole, calls `report` in its
-panics, so that no run reaches one is a premise of its own, shown program by program. `tests/witness` is the program
+panics, which `lemmas/NamedReport.antt` proves for the 37 words of the runtime's routine. `tests/witness` is the program
 that is to meet them all; `tests/witness/run.sh` builds it with no verdict and runs it.
 
 ## Checking
