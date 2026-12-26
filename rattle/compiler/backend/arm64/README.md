@@ -411,7 +411,9 @@ compiler's:
   proved for one thread at a time, whatever others do by the same rules. Joining the two needs a machine of several
   threads. [`Safe.antt`](theorems/lemmas/Safe.antt) uses the one in `refinement/threads`, with premises that no program is shown to meet
   [so far](order/README.md#threads-that-take-turns), and [`Sourced.antt`](darwin/lemmas/Sourced.antt) does so for threads that are started
-  as the run goes, on macOS, also with no program that meets every premise, and not yet as far as a compiled program's threads go. Neither is joined with the tables' proof. Our compiler relies on the acquire that found the
+  as the run goes, on macOS, also with no program that meets every premise, and not yet as far as a compiled program's threads go. Thread end, join and the
+  prefixes of a run that goes on for ever are open too. **It takes of macOS that when `munmap` or `mprotect` returns, the old translations are gone on all
+  processors** ([`Calls`](order/lemmas/Calls.antt) says why the rest follows). Neither is joined with the tables' proof. Our compiler relies on the acquire that found the
   table and on the `dmb ish` after each load off the stack (`emit_a64` in `abi/tables/src/line.rt`), so those barriers
   have to stay.
 - **Open point "loads after an access that orders" (M7.4).** The proof in `order/` takes as given that compiled code loads
