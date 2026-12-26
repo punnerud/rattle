@@ -20,8 +20,8 @@ from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use is_some
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use
-    Action, CanAct, Holds, IsPlain, IsWithin, Log, Permits, Replays, Store, assigned, lets_read,
-    lets_write, loads, locks, no_patch, patched, read_by, replayed, seen_by, stores, through,
+    Action, CanAct, Holds, IsLocked, IsPlain, IsWithin, Log, Permits, Replays, Store, assigned,
+    lets_read, lets_write, loads, locks, no_patch, patched, read_by, replayed, seen_by, stores, through,
     written_by
 from RattleThreads.Kernel use
     Service, advises, claims_stack, closes, discards, ends_process, ends_thread, finds_transfer,
@@ -161,9 +161,24 @@ mod _ {processor : Processor} (host : Host processor) where
         → Served registers service phase other result later
         → Served registers service phase now result later
 
+  abbrev pub IsUpdating : Rights → Type 0
+  IsUpdating (atomic (updates _)) = Unit
+  IsUpdating _ = ⊥
+
+  -- What can wait in the store buffer after an instruction with these rights, which `before` started.
+  pub record Waits (rights : Rights) (before after : Process processor) : Type 0 where
+    pub no_more : (address : ℕ)
+        → is_buffered after.memory 0 address ≡ true
+        → lets_write rights address ≡ true ⊎ is_buffered before.memory 0 address ≡ true
+    -- An update that orders waits until all have reached memory, and stores past the buffer.
+    pub none_if_updating : IsUpdating rights
+        → (address : ℕ)
+        → is_buffered after.memory 0 address ≡ false
+
   pub data Early (Arrived : (mapped : ℕ → Bool) → Cpu processor.Registers → Type 0)
       : (now : Process processor) → (registers : processor.Registers) → Type 0 where
     arrives : {now : Process processor} {registers : processor.Registers}
+        → ((address : ℕ) → is_buffered now.memory 0 address ≡ false)
         → Arrived now.mapped (cpu_in now registers)
         → Early Arrived now registers
     gives_up : {now : Process processor} {registers : processor.Registers}
@@ -176,6 +191,7 @@ mod _ {processor : Processor} (host : Host processor) where
             → processor.Step host.image rights (cpu_in now registers) after
             → (next : Process processor)
             → Keeps now.mapped next after.bytes
+            → Waits rights now next
             → Early Arrived next after.registers)
         → Early Arrived now registers
     -- What the kernel writes of its own accord has to be the program's to write. What the thread then sees is bytes,
@@ -206,7 +222,7 @@ mod _ {processor : Processor} (host : Host processor) where
   Outcome (stepping now rights registers) =
       (after : Cpu processor.Registers)
       × processor.Step host.image rights (cpu_in now registers) after
-      × (next : Process processor) × Keeps now.mapped next after.bytes
+      × (next : Process processor) × Keeps now.mapped next after.bytes × Waits rights now next
   Outcome (answering registers service now) =
       (result : ℤ) × (later : Process processor) × Served registers service entered now result later
       × (after : processor.Registers) × host.kernel.Resumes registers result after
@@ -234,11 +250,11 @@ mod _ {processor : Processor} (host : Host processor) where
     abbrev pub bound_of :
         {now : Process processor} {registers : processor.Registers} → Rest now registers
         → Bound Outcome
-    bound_of (arrives _) = least_bound
+    bound_of (arrives _ _) = least_bound
     bound_of (gives_up _) = above entering λ _. least_bound
     bound_of {now} {registers} (runs_one rights _ _ next) =
         above (stepping now rights registers) λ way.
-          bound_of (next way.0 way.1 way.2 way.3)
+          bound_of (next way.0 way.1 way.2 way.3 way.4)
     bound_of {now} {registers} (asks service _ _ _ next) = above entering
         λ _. above (answering registers (found_in (view now) service) now) λ way.
           bound_of (next way.0 way.1 way.2 way.3 way.4 way.5)
@@ -251,6 +267,9 @@ mod _ {processor : Processor} (host : Host processor) where
       pub is_bound : bound_of rest ≡ bound
       pub same_mapped : origin.mapped ≡ now.mapped
       pub same_view : view origin ≡ view now
+      pub waits : (address : ℕ)
+          → is_buffered now.memory 0 address ≡ true
+          → is_buffered origin.memory 0 address ≡ true
 
     -- Within an instruction, which `origin` started.
     pub record IsExecuting (bound : Bound Outcome) (now : Process processor)
@@ -263,15 +282,19 @@ mod _ {processor : Processor} (host : Host processor) where
           → processor.Step host.image rights (cpu_in origin registers) after
           → (following : Process processor)
           → Keeps origin.mapped following after.bytes
+          → Waits rights origin following
           → Rest following after.registers
       pub is_bound : above (stepping origin rights registers) (λ way.
-              bound_of (next way.0 way.1 way.2 way.3))
+              bound_of (next way.0 way.1 way.2 way.3 way.4))
           ≡ bound
       pub same_mapped : origin.mapped ≡ now.mapped
       pub had_code : HasCode (view origin)
       pub replays : Replays log (view origin)
       pub seen : replayed log (view origin) ≡ view now
       pub is_stable : (address : ℕ) → now.mapped address ≡ true → now.stable 0 address ≡ true
+      pub waits : (address : ℕ)
+          → is_buffered now.memory 0 address ≡ true
+          → lets_write rights address ≡ true ⊎ is_buffered origin.memory 0 address ≡ true
 
     abbrev pub IsServed :
         Bound Outcome → processor.Registers → Service → Phase → Process processor → Type 0
@@ -318,6 +341,7 @@ mod _ {processor : Processor} (host : Host processor) where
     HasArrived now =
         (registers : processor.Registers) × (now.tasks 0 ≡ ready registers)
         × Arrived now.mapped (cpu_in now registers)
+        × ((address : ℕ) → is_buffered now.memory 0 address ≡ false)
 
     pub data GoesOn (bound : Bound Outcome) (label : Label) (after : Process processor)
         : Type 0 where
@@ -358,6 +382,7 @@ mod _ {processor : Processor} (host : Host processor) where
                 is_bound = refl;
                 same_mapped = refl;
                 same_view = refl;
+                waits = λ _ is_in. is_in;
               });
         }
 
@@ -465,6 +490,36 @@ mod _ {processor : Processor} (host : Host processor) where
             replays = it.replays;
           }
 
+      none_at_origin : (origin : Process processor)
+          → ((address : ℕ) → is_buffered origin.memory 0 address ≡ false)
+          → ((address : ℕ)
+              → is_buffered now.memory 0 address ≡ true
+              → is_buffered origin.memory 0 address ≡ true)
+          → (address : ℕ)
+          → is_buffered now.memory 0 address ≡ false
+      none_at_origin _ none waits address =
+          by_test (is_buffered now.memory 0 address)
+            (λ is_in. absurd (false≢true (sym (none address) ∙ waits address is_in)))
+            λ is_out. is_out
+
+      updating_locks : (rights : Rights) (last : Action)
+          → IsUpdating rights
+          → Permits rights last
+          → IsLocked last
+      updating_locks (atomic (updates _)) (locks _ _) _ _ = tt
+      updating_locks (atomic (updates _)) (loads _) _ never = absurd never
+      updating_locks (atomic (updates _)) (stores _) _ never = absurd never
+      updating_locks (atomic (reads _)) _ never _ = absurd never
+      updating_locks (atomic (writes _)) _ never _ = absurd never
+      updating_locks (plain _ _) _ never _ = absurd never
+
+      locked_buffers : (action : Action)
+          → IsLocked action
+          → (with_action now 0 action).memory.buffers 0 ≡ now.memory.buffers 0
+      locked_buffers (locks _ _) _ = refl
+      locked_buffers (loads _) never = absurd never
+      locked_buffers (stores _) never = absurd never
+
       on_user_step : {task : Task processor} {label : Label} {after : Process processor}
           → UserStep host now 0 task label after
           → now.tasks 0 ≡ task
@@ -479,11 +534,12 @@ mod _ {processor : Processor} (host : Host processor) where
                   (record (with_task now 0 (executing start [])) {
                     stable = assigned now.stable 0 now.mapped;
                   })
-          by_rest (arrives there) _ = inl (start, is_task, subst (λ (cpu : Cpu processor.Registers).
+          by_rest (arrives none there) _ = inl (start, is_task, subst (λ (cpu : Cpu processor.Registers).
                 Arrived now.mapped cpu)
               (ap (λ (bytes : ℕ → ℕ). record { registers = start; bytes = bytes }) it.same_view)
               (subst (λ (pages : ℕ → Bool). Arrived pages (cpu_in it.origin start)) it.same_mapped
-                there))
+                there),
+              none_at_origin it.origin none it.waits)
           by_rest (gives_up is_service) _ =
               absurd (none-ne-some _ (sym no_service ∙ is_service))
           by_rest (asks _ is_service _ _ _) _ =
@@ -502,6 +558,7 @@ mod _ {processor : Processor} (host : Host processor) where
                   replays = tt;
                   seen = it.same_view;
                   is_stable = λ _ is_mapped. is_mapped;
+                  waits = λ address is_in. inr (it.waits address is_in);
                 })))
       on_user_step (acts {start} {log} action can explained) _ it =
           let allowed = (explained _ (view it.origin) (alone start log it)).1 in
@@ -525,6 +582,11 @@ mod _ {processor : Processor} (host : Host processor) where
               replays = (finds, it.replays);
               seen = ap (patched (written_by action)) it.seen ∙ sym (acted action can writable).0;
               is_stable = it.is_stable;
+              waits = λ address is_in. elim (buffered_after now.memory action address is_in) [
+                | inl was_in ↦ it.waits address was_in
+                | inr is_written ↦
+                    inl (permits_writes it.rights action allowed address is_written)
+              ];
             })))
       on_user_step (retires {start} {log} last registers can explained) _ it =
           let went = explained it.rights (view it.origin) (alone start log it) in
@@ -548,16 +610,27 @@ mod _ {processor : Processor} (host : Host processor) where
                 ap (λ (pages : ℕ → Bool). Writable pages address) it.same_mapped
                 ∙ did.2 address is_in;
           } in
-          let rest = it.next after stepped following keeps in
+          let waited : Waits it.rights it.origin following = record {
+            no_more = λ address is_in. elim (buffered_after now.memory last address is_in) [
+              | inl was_in ↦ it.waits address was_in
+              | inr is_written ↦ inl (permits_writes it.rights last went.0 address is_written)
+            ];
+            none_if_updating = λ updating address.
+                let locked = updating_locks it.rights last updating went.0 in
+                ap (λ buffer. covers buffer address)
+                  (locked_buffers last locked ∙ can.is_drained locked);
+          } in
+          let rest = it.next after stepped following keeps waited in
           inr (is_closer (bound_of rest)
             (subst (IsUnder Outcome (bound_of rest)) it.is_bound
-              ((after, stepped, following, keeps), inl refl))
+              ((after, stepped, following, keeps, waited), inl refl))
             (after_action_of last (ready registers) (bound_of rest) can writable (record {
               origin = following;
               rest = rest;
               is_bound = refl;
               same_mapped = refl;
               same_view = refl;
+              waits = λ _ is_in. is_in;
             })))
       on_user_step (enters {registers} {service} is_service) is_task it =
           by_rest it.rest it.is_bound
@@ -569,11 +642,12 @@ mod _ {processor : Processor} (host : Host processor) where
               → HasArrived now
                 ⊎ GoesOn bound (advancing 0)
                   (with_task now 0 (in_kernel registers (found_in (view now) service) entered))
-          by_rest (arrives there) _ = inl (registers, is_task, subst
+          by_rest (arrives none there) _ = inl (registers, is_task, subst
               (λ (cpu : Cpu processor.Registers). Arrived now.mapped cpu)
               (ap (λ (bytes : ℕ → ℕ). record { registers = registers; bytes = bytes }) it.same_view)
               (subst (λ (pages : ℕ → Bool). Arrived pages (cpu_in it.origin registers))
-                it.same_mapped there))
+                it.same_mapped there),
+              none_at_origin it.origin none it.waits)
           by_rest (runs_one _ _ may_run _) _ =
               absurd (none-ne-some service
                 (sym (may.requests_are_not_run _ _ may_run) ∙ is_service))
@@ -641,6 +715,7 @@ mod _ {processor : Processor} (host : Host processor) where
                     is_bound = refl;
                     same_mapped = refl;
                     same_view = refl;
+                    waits = λ _ is_in. is_in;
                   })))
             | inr (_, never) ↦ absurd (cc only never)
           ]
@@ -935,15 +1010,19 @@ mod _ {processor : Processor} (host : Host processor) where
           → (task : Task processor)
           → IsDoing bound now task
           → ((address : ℕ) → other.stable 0 address ≡ now.stable 0 address)
+          → ((address : ℕ)
+              → is_buffered other.memory 0 address ≡ true
+              → is_buffered now.memory 0 address ≡ true)
           → IsDoing bound other task
-      still other keeps (ready _) it _ = record {
+      still other keeps (ready _) it _ fewer = record {
         origin = it.origin;
         rest = it.rest;
         is_bound = it.is_bound;
         same_mapped = it.same_mapped ∙ sym keeps.same_mapped;
         same_view = it.same_view ∙ sym keeps.sees;
+        waits = λ address is_in. it.waits address (fewer address is_in);
       }
-      still other keeps (executing _ _) it stays = record {
+      still other keeps (executing _ _) it stays fewer = record {
         origin = it.origin;
         rights = it.rights;
         within = it.within;
@@ -958,15 +1037,16 @@ mod _ {processor : Processor} (host : Host processor) where
             stays address
             ∙ it.is_stable address
               (sym (ap (λ (pages : ℕ → Bool). pages address) keeps.same_mapped) ∙ is_mapped);
+        waits = λ address is_in. it.waits address (fewer address is_in);
       }
-      still other keeps (in_kernel _ _ _) (inl (returns, reachable, may_write, serves)) _ = inl (returns,
+      still other keeps (in_kernel _ _ _) (inl (returns, reachable, may_write, serves)) _ _ = inl (returns,
           reachable,
           λ address is_written.
             ap (λ (pages : ℕ → Bool). Writable pages address) keeps.same_mapped
             ∙ may_write address is_written,
           λ result later path. serves result later (drains keeps path))
-      still _ _ (in_kernel _ _ _) (inr it) _ = inr it
-      still _ _ absent never _ = absurd never
+      still _ _ (in_kernel _ _ _) (inr it) _ _ = inr it
+      still _ _ absent never _ _ = absurd never
 
       -- A store reaches memory, which changes nothing that the thread sees.
       with_same_view : (ram : ℕ → ℕ) (buffer : List Store)
@@ -999,7 +1079,7 @@ mod _ {processor : Processor} (host : Host processor) where
             pages_are_apart = holds.pages_are_apart;
             has_code = subst HasCode (sym same) holds.has_code;
             stores_fit = fit;
-            is_doing = still flushed keeps (now.tasks 0) holds.is_doing λ _. refl;
+            is_doing = still flushed keeps (now.tasks 0) holds.is_doing (λ _. refl) fewer;
           }
 
       pub on_main_step : {label : Label} {after : Process processor}
