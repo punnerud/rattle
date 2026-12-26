@@ -75,7 +75,7 @@ headless Google Chrome, without network access:
 The example's page showed the expected output in Chrome. It hasn't been tried in Safari or Firefox.
 
 The workflow `rattle-wasm.yml` runs the same test on x86-64 Linux, without `--mac`, with the `stage2` compiler that
-other workflows start from. **It hasn't been run yet.**
+other workflows start from. Its first run, on 2026-12-26, gave the same table.
 
 ```sh
 python3 test.py --mac          # everything, on a Mac
