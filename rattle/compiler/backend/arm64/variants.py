@@ -24,8 +24,21 @@ LEAVES = "leaving/src/lib.rt"
 OBJECT = ["object contracts", "object theorem"]
 FITS = "../object/src/fits.rt"
 
+CALLS = "order/lemmas/Calls.antt"
+TO_MOVES = ["arm64_order contracts", "arm64_theorems contracts"]
+TO_MOVED = TO_MOVES + ["arm64_darwin contracts"]
+
 # (name, the lemma or function that has to refuse it, the steps, what to change)
 REFUSED = [
+    # The words of `write` and `read` (`order/lemmas/Calls.antt`) load and store the buffer, and nothing else.
+    ("a call of `write` that loads one byte too few", "moves_all", TO_MOVES, [
+        (CALLS, "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
+         "accesses_of sends s = some (reads (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 - 1))")]),
+    ("a call of `read` that stores one byte past its buffer", "moves_touches", TO_MOVES, [
+        (CALLS, "accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64))",
+         "accesses_of fills s = some (writes (s.x 1 % 2 ^ 64) (s.x 2 % 2 ^ 64 + 1))")]),
+    ("errno left as before by `read` and `write`", "tells_it", TO_MOVED, [
+        (CALLS, "cond (eqb n 32) (answer s 80) ((returned_from_others s).x n)", "cond (eqb n 32) (s.x n) ((returned_from_others s).x n)")]),
     ("any word will do where a `b` or `bl` is filled in", "is_branch", OBJECT, [
         (FITS, "word / 0x400_0000 % 32 == 5", "word / 0x400_0000 % 32 == 5 || word != 0")]),
     ("a page offset may be filled into a word of another kind", "fits", OBJECT, [
