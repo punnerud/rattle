@@ -22,7 +22,7 @@ from RattleBehavior.Budget use Resource, bytes_for
 from RattleDenotation.Platform use replied, requested
 from RattleFunction.Processor use Cpu, Image, Processor, Rights
 from RattleIntegers.Integer use pos
-from RattleLanguage.Bytes use Range, range
+from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use any, is_some
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use
@@ -30,7 +30,7 @@ from RattleThreads.Buffers use
     locks, moved_memory, moved_store, no_patch, patched, seen_by, stores, through
 from RattleThreads.Kernel use
     Kernel, Service, Size, advises, claims_stack, closes, discards, ends_process, ends_thread,
-    filled_with, found_in, maps, memory_size, reads_size, remaps, request_for, sent_from, sets_up,
+    filled_with, finds_transfer, found_in, maps, memory_size, reads_size, remaps, request_for, sent_from, sets_up,
     stack_limit, starts_thread, transfers, unmaps, waits, wakes, whole_pages, yields
 from RattleThreads.Machine use
     Host, IsAnswer, KernelStep, Label, MayBeAlone, Phase, Process, ProcessStep, Task, UserStep,
@@ -90,13 +90,13 @@ through_empty (first ∷ rest) empty back ram =
     through_empty rest empty.1 back (patched first.patch ram)
     ∙ ap (through back) (patched_empty first.patch empty.0 ram)
 
-empty_middle : (older : List Store) (it : Store) (newer : List Store)
+abbrev empty_middle : (older : List Store) (it : Store) (newer : List Store)
     → AllEmpty (older ++ it ∷ newer)
     → (address : ℕ) → it.patch address ≡ none
 empty_middle [] _ _ empty = empty.0
 empty_middle (_ ∷ older) it newer empty = empty_middle older it newer empty.1
 
-empty_replaced : (older : List Store) (it other : Store) (newer : List Store)
+abbrev empty_replaced : (older : List Store) (it other : Store) (newer : List Store)
     → ((address : ℕ) → other.patch address ≡ none)
     → AllEmpty (older ++ it ∷ newer)
     → AllEmpty (older ++ other ∷ newer)
@@ -115,11 +115,11 @@ Split front back older it newer =
     ((rest : List Store) × (front ≡ older ++ it ∷ rest) × (newer ≡ rest ++ back))
     ⊎ ((rest : List Store) × (older ≡ front ++ rest) × (back ≡ rest ++ it ∷ newer))
 
-head_of : Store → List Store → Store
+abbrev head_of : Store → List Store → Store
 head_of other [] = other
 head_of _ (first ∷ _) = first
 
-tail_of : List Store → List Store
+abbrev tail_of : List Store → List Store
 tail_of [] = []
 tail_of (_ ∷ rest) = rest
 
@@ -148,9 +148,9 @@ any_past : (test : Store → Bool) (front back : List Store)
     → AllEmpty front
     → any test (front ++ back) ≡ any test back
 any_past _ [] _ _ _ = refl
-any_past test (first ∷ front) back no empty =
-    ap (λ (x : Bool). x || any test (front ++ back)) (no first empty.0)
-    ∙ any_past test front back no empty.1
+any_past test (first ∷ front) back blank_fails empty =
+    ap (λ (x : Bool). x || any test (front ++ back)) (blank_fails first empty.0)
+    ∙ any_past test front back blank_fails empty.1
 
 same_both : {A : Type 0} (test : Bool) (value : A) → cond test value value ≡ value
 same_both true _ = refl
@@ -165,7 +165,14 @@ moved_empty old new it empty address =
     ∙ moved_nothing
   where
     moved_nothing : after_move old new none no_patch address ≡ none
-    moved_nothing = grind_qf only [after_move, no_patch]
+    moved_nothing =
+        let value : Option ℕ = none in
+        ap (λ (x : Option ℕ). cond (in_range new address) x
+              (cond (in_range old address) value value))
+          (same_both (ltb (address - new.start) old.size) value)
+        ∙ ap (λ (x : Option ℕ). cond (in_range new address) value x)
+          (same_both (in_range old address) value)
+        ∙ same_both (in_range new address) value
 
 all_moved : (old new : Range) (front : List Store) → AllEmpty front
     → AllEmpty (map (moved_store old new) front)
@@ -184,6 +191,9 @@ map_append : (old new : Range) (a b : List Store)
 map_append _ _ [] _ = refl
 map_append old new (first ∷ rest) b =
     ap (λ (it : List Store). moved_store old new first ∷ it) (map_append old new rest b)
+
+added : (a b c : ℕ) → a + b + c ≡ a + (b + c)
+added _ _ _ = omega only
 
 -- ## The shadow
 
@@ -314,13 +324,12 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
       tasks_after : (task : Task wider)
           → assigned (λ other. up (now.tasks other)) id task
             ≡ (λ other. up (assigned now.tasks id (down task) other))
-      tasks_after task = λ i other.
-        choose (eqb other id) i
-      where
-        choose : (test : Bool)
-            → cond test task (up (now.tasks _)) ≡ up (cond test (down task) (now.tasks _))
-        choose true = sym (up_down task)
-        choose false = refl
+      tasks_after task = λ i other. choose (eqb other id) other i
+        where
+          choose : (test : Bool) → (other : ThreadId)
+              → cond test task (up (now.tasks other)) ≡ up (cond test (down task) (now.tasks other))
+          choose true _ = sym (up_down task)
+          choose false _ = refl
 
       seen : through (over.front id ++ now.memory.buffers id) now.memory.ram
           ≡ through (now.memory.buffers id) now.memory.ram
@@ -344,17 +353,17 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
       acted (stores piece) _ _ =
           λ i. record {
             ram = now.memory.ram;
-            buffers = λ other. buffer (eqb other id) other (λ is. is) i;
+            buffers = λ other. buffer (eqb other id) other refl i;
           }
         where
-          buffer : (test : Bool) (other : ThreadId) → (eqb other id ≡ test → eqb other id ≡ test)
+          buffer : (test : Bool) (other : ThreadId) → eqb other id ≡ test
               → cond test ((over.front id ++ now.memory.buffers id) ++ [ piece ])
                   (over.front other ++ now.memory.buffers other)
                 ≡ over.front other
                   ++ cond test (now.memory.buffers id ++ [ piece ]) (now.memory.buffers other)
           buffer false _ _ = refl
           buffer true other same =
-              let is_id : other ≡ id = grind_qf only (same refl) in
+              let is_id : other ≡ id = grind_qf only (same) in
               append_assoc (over.front id) (now.memory.buffers id) [ piece ]
               ∙ ap (λ (at : ThreadId). over.front at ++ (now.memory.buffers id ++ [ piece ]))
                   (sym is_id)
@@ -556,6 +565,16 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
     answer stack_limit it = it
     answer memory_size it = it
 
+    tasks_on : (other : Process processor) (id : ThreadId) (task : Task wider)
+        → assigned (λ at. up (other.tasks at)) id task
+          ≡ (λ at. up (assigned other.tasks id (down task) at))
+    tasks_on other id task = λ i at. choose (eqb at id) at i
+      where
+        choose : (test : Bool) → (at : ThreadId)
+            → cond test task (up (other.tasks at)) ≡ up (cond test (down task) (other.tasks at))
+        choose true _ = sym (up_down task)
+        choose false _ = refl
+
     -- What a step of a service changes, but for the task that asked: `over` and `now` after it.
     mod _ (over : Dressing) (now : Process processor) (id : ThreadId)
         (registers : processor.Registers) (service : Service) (phase : Phase)
@@ -582,26 +601,13 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
         kept = steps (by_kernel is_task step);
       }
 
-    tasks_on : (other : Process processor) (id : ThreadId) (task : Task wider)
-        → assigned (λ at. up (other.tasks at)) id task
-          ≡ (λ at. up (assigned other.tasks id (down task) at))
-    tasks_on other id task = λ i at.
-        choose (eqb at id) i
-      where
-        choose : (test : Bool)
-            → cond test task (up (other.tasks _)) ≡ up (cond test (down task) (other.tasks _))
-        choose true = sym (up_down task)
-        choose false = refl
-
     mod _ (over : Dressing) (now : Process processor) where
       charge : (service : Service)
           → charged (dress over now).ledger service
             ≡ (dress over (record now { ledger = charged now.ledger service })).ledger
       charge service = λ i. record {
         asked = λ resource.
-            (omega only :
-              over.base resource + now.ledger.asked resource + cost service resource
-              ≡ over.base resource + (now.ledger.asked resource + cost service resource)) i;
+            added (over.base resource) (now.ledger.asked resource) (cost service resource) i;
         refused_maps = now.ledger.refused_maps;
         refused_threads = now.ledger.refused_threads;
       }
@@ -648,34 +654,34 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
           → {next : Phase} {real : Process wider}
           → KernelStep widened (dress over now) id registers service phase next real
           → Shadowed over now id other_step (with_task real id (in_kernel registers service next))
-      kernel registers _ _ is_task (reserves_pages {size}) =
-          same over now id registers (maps size) entered is_task
-            (record now { ledger = charged now.ledger (maps size) })
-            (λ i. record (dress over now) { ledger = charge over now (maps size) i; })
+      kernel registers _ _ is_task (reserves_pages {size = amount}) =
+          same registers (maps amount) entered is_task
+            (record now { ledger = charged now.ledger (maps amount) })
+            (λ i. record (dress over now) { ledger = charge over now (maps amount) i; })
             (reserves_pages)
-      kernel registers _ _ is_task (grants_pages {size} start aligned low high fresh) =
-          same over now id registers (maps size) working is_task
+      kernel registers _ _ is_task (grants_pages {size = amount} start aligned low high fresh) =
+          same registers (maps amount) working is_task
             (record now {
               mapped = λ address.
-                  in_range (whole_pages (range start size)) address || now.mapped address;
+                  in_range (whole_pages (range start amount)) address || now.mapped address;
               memory.ram = λ address.
-                  cond (in_range (whole_pages (range start size)) address) 0 (now.memory.ram address);
+                  cond (in_range (whole_pages (range start amount)) address) 0 (now.memory.ram address);
             })
             refl
             (grants_pages start aligned low high
               (λ address inside.
                 not_leaving (host.is_loaded address) (now.mapped address) (over.gone address)
                   (now.leaving address) (fresh address inside)))
-      kernel registers _ _ is_task (refuses_pages {size} error) =
-          let ledger = record (charged now.ledger (maps size)) {
+      kernel registers _ _ is_task (refuses_pages {size = amount} error) =
+          let ledger = record (charged now.ledger (maps amount)) {
                 refused_maps = λ has_size.
                     now.ledger.refused_maps has_size
-                    + cond (ltb 0 (bytes_for size) && has_size (bytes_for size)) 1 0;
+                    + cond (ltb 0 (bytes_for amount) && has_size (bytes_for amount)) 1 0;
               } in
-          same over now id registers (maps size) entered is_task (record now { ledger = ledger })
+          same registers (maps amount) entered is_task (record now { ledger = ledger })
             (λ i. record (dress over now) {
               ledger = record {
-                asked = (charge over now (maps size) i).asked;
+                asked = (charge over now (maps amount) i).asked;
                 refused_maps = ledger.refused_maps;
                 refused_threads = now.ledger.refused_threads;
               };
@@ -703,22 +709,22 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
             (removes_pages result (drained over now id is_drained))
             (same_length over now id)
       kernel registers _ _ is_task (keeps_pages {part} result is_drained) =
-          same over now id registers (unmaps part) entered is_task
+          same registers (unmaps part) entered is_task
             (record now { ledger = charged now.ledger (unmaps part) })
             (λ i. record (dress over now) { ledger = charge over now (unmaps part) i; })
             (keeps_pages result (drained over now id is_drained))
-      kernel registers _ _ is_task (moves_pages {part} {size} start aligned low high fresh) =
+      kernel registers _ _ is_task (moves_pages {part = part} {size = amount} start aligned low high fresh) =
           let old = whole_pages part in
-          let new = whole_pages (range start size) in
+          let new = whole_pages (range start amount) in
           let other = record now {
-                ledger = charged now.ledger (remaps part size);
+                ledger = charged now.ledger (remaps part amount);
                 mapped = λ address.
                     in_range new address || not (in_range old address) && now.mapped address;
                 stable = λ at address.
                     not (in_range old address && not (in_range new address)) && now.stable at address;
                 memory = moved_memory old new now.memory;
               } in
-          let dressing = record {
+          let dressing : Dressing = record {
                 front = λ at. map (moved_store old new) (over.front at);
                 is_empty = λ at. all_moved old new (over.front at) (over.is_empty at);
                 gone = over.gone;
@@ -726,9 +732,9 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
                 has_stack = over.has_stack;
                 main_stack = over.main_stack;
               } in
-          went over now id registers (remaps part size) entered is_task other dressing refl
+          went over now id registers (remaps part amount) entered is_task other dressing refl
             (λ i. record (dress over now) {
-              ledger = charge over now (remaps part size) i;
+              ledger = charge over now (remaps part amount) i;
               mapped = other.mapped;
               stable = other.stable;
               memory = record {
@@ -743,18 +749,18 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
                   (now.leaving address) (fresh address inside)))
             (λ at. subst (λ (it : ℕ). it ≤ size (over.front at))
               (sym (size_moved old new (over.front at))) (same_length over now id at))
-      kernel registers _ _ is_task (refuses_move {part} {size} error) =
-          same over now id registers (remaps part size) entered is_task
-            (record now { ledger = charged now.ledger (remaps part size) })
-            (λ i. record (dress over now) { ledger = charge over now (remaps part size) i; })
+      kernel registers _ _ is_task (refuses_move {part = part} {size = amount} error) =
+          same registers (remaps part amount) entered is_task
+            (record now { ledger = charged now.ledger (remaps part amount) })
+            (λ i. record (dress over now) { ledger = charge over now (remaps part amount) i; })
             (refuses_move error)
       kernel registers _ _ is_task (takes_advice {part}) =
-          same over now id registers (advises part) entered is_task
+          same registers (advises part) entered is_task
             (record now { ledger = charged now.ledger (advises part) })
             (λ i. record (dress over now) { ledger = charge over now (advises part) i; })
             takes_advice
       kernel registers _ _ is_task (has_advised {part} result) =
-          same over now id registers (advises part) working is_task
+          same registers (advises part) working is_task
             now
             refl
             (has_advised result)
@@ -765,7 +771,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
                 leaving = λ address. in_range pages address || now.leaving address;
                 stable = λ at address. not (in_range pages address) && now.stable at address;
               } in
-          same over now id registers (discards part) entered is_task other
+          same registers (discards part) entered is_task other
             (λ i. record (dress over now) {
               mapped = other.mapped;
               leaving = λ address.
@@ -774,7 +780,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
             })
             (starts_discard (drained over now id is_drained))
       kernel registers _ _ is_task (has_discarded {part} result) =
-          same over now id registers (discards part) working is_task
+          same registers (discards part) working is_task
             now
             refl
             (has_discarded result)
@@ -785,7 +791,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
                 leaving = λ address. in_range pages address || now.leaving address;
                 stable = λ at address. not (in_range pages address) && now.stable at address;
               } in
-          same over now id registers (closes part) entered is_task other
+          same registers (closes part) entered is_task other
             (λ i. record (dress over now) {
               mapped = other.mapped;
               leaving = λ address.
@@ -794,12 +800,12 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
             })
             (starts_closing (drained over now id is_drained))
       kernel registers _ _ is_task (has_closed {part} number) =
-          same over now id registers (closes part) working is_task
+          same registers (closes part) working is_task
             now
             refl
             (has_closed number)
       kernel registers _ _ is_task (refuses_closing {part} error) =
-          same over now id registers (closes part) working is_task
+          same registers (closes part) working is_task
             (record now { ledger.refused_threads = suc now.ledger.refused_threads; })
             refl
             (refuses_closing error)
@@ -808,7 +814,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
                 task_count = suc now.task_count;
                 ledger = charged now.ledger starts_thread;
               } in
-          same over now id registers starts_thread entered is_task other
+          same registers starts_thread entered is_task other
             (λ i. record (dress over now) {
               tasks = tasks_on now now.task_count (ready child) i;
               task_count = suc now.task_count;
@@ -819,7 +825,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
           let ledger = record (charged now.ledger starts_thread) {
                 refused_threads = suc now.ledger.refused_threads;
               } in
-          same over now id registers starts_thread entered is_task (record now { ledger = ledger })
+          same registers starts_thread entered is_task (record now { ledger = ledger })
             (λ i. record (dress over now) {
               ledger = record {
                 asked = (charge over now starts_thread i).asked;
@@ -829,22 +835,22 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
             })
             (refuses_thread error)
       kernel registers _ _ is_task (set_up {settings}) =
-          same over now id registers (sets_up settings) entered is_task
+          same registers (sets_up settings) entered is_task
             (record now { is_set_up = true })
             refl
             (set_up)
       kernel registers _ _ is_task (has_set_up {settings} is_drained) =
-          same over now id registers (sets_up settings) working is_task
+          same registers (sets_up settings) working is_task
             now
             refl
             (has_set_up (drained over now id is_drained))
-      kernel registers _ _ is_task (tells_size {size_asked} {place} wanted is_answer) =
-          same over now id registers (reads_size size_asked place) entered is_task
+      kernel registers _ _ is_task (tells_size {size = size_asked} {place = place} wanted is_answer) =
+          same registers (reads_size size_asked place) entered is_task
             now
             refl
             (tells_size wanted (answer size_asked is_answer))
-      kernel registers _ _ is_task (has_told {size_asked} {place} {wanted} {result} is_answer) =
-          same over now id registers (reads_size size_asked place) (copying wanted result) is_task
+      kernel registers _ _ is_task (has_told {size = size_asked} {place = place} {wanted = wanted} {result = result} is_answer) =
+          same registers (reads_size size_asked place) (copying wanted result) is_task
             now
             refl
             (has_told (subst (IsAnswer host size_asked place) (seen over now id) (answer size_asked is_answer)))
@@ -862,42 +868,42 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
             (grants_stack bytes are_free)
             (same_length over now id)
       kernel registers _ _ is_task (refuses_stack {probe}) =
-          same over now id registers (claims_stack probe) entered is_task
+          same registers (claims_stack probe) entered is_task
             now
             refl
             (refuses_stack)
       kernel registers _ _ is_task (ends {status}) =
-          same over now id registers (ends_process status) entered is_task
+          same registers (ends_process status) entered is_task
             (record now { ended = some status })
             refl
             (ends)
       kernel registers _ _ is_task (sleeps {address} {expected} {timeout} is_drained is_there) =
-          same over now id registers (waits address expected timeout) entered is_task
+          same registers (waits address expected timeout) entered is_task
             now
             refl
             (sleeps (drained over now id is_drained) is_there)
-      kernel registers _ _ is_task (retries {service_asked}) =
-          same over now id registers service_asked (asleep true) is_task
+      kernel registers _ _ is_task (retries {service = service_asked}) =
+          same registers service_asked (asleep true) is_task
             now
             refl
             (retries)
-      kernel registers _ _ is_task (settles {service_asked}) =
-          same over now id registers service_asked (asleep true) is_task
+      kernel registers _ _ is_task (settles {service = service_asked}) =
+          same registers service_asked (asleep true) is_task
             now
             refl
             (settles)
       kernel registers _ _ is_task (skips_sleep {address} {expected} {timeout} result) =
-          same over now id registers (waits address expected timeout) entered is_task
+          same registers (waits address expected timeout) entered is_task
             now
             refl
             (skips_sleep result)
-      kernel registers _ _ is_task (stops_sleeping {service_asked} {may_retry} result) =
-          same over now id registers service_asked (asleep may_retry) is_task
+      kernel registers _ _ is_task (stops_sleeping {service = service_asked} {may_retry} result) =
+          same registers service_asked (asleep may_retry) is_task
             now
             refl
             (stops_sleeping result)
       kernel registers _ _ is_task (has_yielded result) =
-          same over now id registers yields entered is_task
+          same registers yields entered is_task
             now
             refl
             (has_yielded result)
@@ -910,7 +916,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
               → cond (is_woken at) (woken_up (up (now.tasks at))) (up (now.tasks at))
                 ≡ up (other.tasks at) =
             λ at. woken_task (is_woken at) (now.tasks at) in
-          same over now id registers (wakes address count) entered is_task other
+          same registers (wakes address count) entered is_task other
             (λ i. record (dress over now) { tasks = λ at. woken at i; })
             (wakes_some is_woken result
               (λ aligned low. drained over now id (is_drained aligned low))
@@ -927,14 +933,14 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
             gathers
             (same_length over now id)
       kernel registers _ _ is_task (uses_stack {it} {sent} piece able within) =
-          same over now id registers (transfers it) (holding sent) is_task
+          same registers (transfers it) (holding sent) is_task
             (record now { memory = after_action now.memory id (stores piece) })
             (λ i. record (dress over now) {
               memory = acted over now id (stores piece) (can over now id (stores piece) able) able i;
             })
             (uses_stack piece (can over now id (stores piece) able) within)
       kernel registers _ _ is_task (sends {it} {sent}) =
-          same over now id registers (transfers it) (holding sent) is_task
+          same registers (transfers it) (holding sent) is_task
             (record now { trace = now.trace ++ [ requested id (request_for it sent) ] })
             refl
             (sends)
@@ -947,37 +953,37 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
             refl
             (replies row received result event is_event found allows fit fit_buffers)
             (same_length over now id)
-      kernel registers _ _ is_task (copies {service_asked} {wanted} {result} piece able within) =
-          same over now id registers service_asked (copying wanted result) is_task
+      kernel registers _ _ is_task (copies {service = service_asked} {wanted} {result} piece able within) =
+          same registers service_asked (copying wanted result) is_task
             (record now { memory = after_action now.memory id (stores piece) })
             (λ i. record (dress over now) {
               memory = acted over now id (stores piece) (can over now id (stores piece) able) able i;
             })
             (copies piece (can over now id (stores piece) able) within)
-      kernel registers _ _ is_task (has_copied {service_asked} {wanted} {result} is_same) =
-          same over now id registers service_asked (copying wanted result) is_task now refl
+      kernel registers _ _ is_task (has_copied {service = service_asked} {wanted} {result} is_same) =
+          same registers service_asked (copying wanted result) is_task now refl
             (has_copied (λ address filled.
               sym (ap (λ (bytes : ℕ → ℕ). bytes address) (seen over now id))
               ∙ is_same address filled))
-      kernel registers _ _ is_task (abandons {service_asked} {sent}) =
-          same over now id registers service_asked (asking sent) is_task
+      kernel registers _ _ is_task (abandons {service = service_asked} {sent}) =
+          same registers service_asked (asking sent) is_task
             now
             refl
             (abandons)
-      kernel registers _ _ is_task (clobbers {service_asked} piece able within) =
-          same over now id registers service_asked abandoned is_task
+      kernel registers _ _ is_task (clobbers {service = service_asked} piece able within) =
+          same registers service_asked abandoned is_task
             (record now { memory = after_action now.memory id (stores piece) })
             (λ i. record (dress over now) {
               memory = acted over now id (stores piece) (can over now id (stores piece) able) able i;
             })
             (clobbers piece (can over now id (stores piece) able) within)
-      kernel registers _ _ is_task (withdraws {service_asked} {sent}) =
-          same over now id registers service_asked (holding sent) is_task
+      kernel registers _ _ is_task (withdraws {service = service_asked} {sent}) =
+          same registers service_asked (holding sent) is_task
             now
             refl
             (withdraws)
-      kernel registers _ _ is_task (clobbers_early {service_asked} piece able within) =
-          same over now id registers service_asked withdrawn is_task
+      kernel registers _ _ is_task (clobbers_early {service = service_asked} piece able within) =
+          same registers service_asked withdrawn is_task
             (record now { memory = after_action now.memory id (stores piece) })
             (λ i. record (dress over now) {
               memory = acted over now id (stores piece) (can over now id (stores piece) able) able i;
@@ -1030,7 +1036,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
               subst (λ (it : ThreadId). size front ≤ size (over.front it)) (sym same) fewer
           choose false _ = omega only
 
-      dressed_with : (front : List Store) → AllEmpty front → Dressing
+      abbrev dressed_with : (front : List Store) → AllEmpty front → Dressing
       dressed_with front empty = record over {
         front = assigned over.front id front;
         is_empty = empty_put front empty;
@@ -1109,13 +1115,13 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
               (subst (λ (it : List Store). size front ≤ size it) (sym front_is) (omega only));
             kept = stutters refl (λ _. refl)
               (λ other landed.
-                let is_id : other ≡ id = grind_qf only [is_landing_of] (landed) in
+                let is_id : other ≡ id = grind_qf only (is_landing_of, landed) in
                 subst (λ (it : ThreadId).
                     size (assigned over.front id front it) < size (over.front it))
                   (sym is_id) (shortened front front_is));
           }
 
-      both_blank : (stays : Bool) {patch : Patch} {address : ℕ}
+      abbrev both_blank : (stays : Bool) {patch : Patch} {address : ℕ}
           → patch address ≡ none
           → cond stays patch no_patch address ≡ none
       both_blank true is = is
@@ -1134,10 +1140,10 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
                   ++ record { patch = cond stays patch no_patch; is_unordered = true } ∷ newer);
             };
           })
-      early older patch newer stays is within =
+      early older patch newer keeps_it is within =
           let it : Store = record { patch = patch; is_unordered = true } in
           let left : Store =
-            record { patch = cond stays patch no_patch; is_unordered = true } in
+            record { patch = cond keeps_it patch no_patch; is_unordered = true } in
           elim (splits (over.front id) (now.memory.buffers id) older it newer is) [
             | inl (rest, front_is, newer_is) ↦
                 let empty : AllEmpty (older ++ it ∷ rest) =
@@ -1145,7 +1151,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
                 let blank : (address : ℕ) → patch address ≡ none =
                   empty_middle older it rest empty in
                 let left_blank : (address : ℕ) → left.patch address ≡ none =
-                  λ address. both_blank stays (blank address) in
+                  λ address. both_blank keeps_it (blank address) in
                 let front = older ++ left ∷ rest in
                 let value : older ++ left ∷ newer ≡ front ++ now.memory.buffers id =
                   ap (λ (x : List Store). older ++ left ∷ x) newer_is
@@ -1200,7 +1206,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
                     };
                   };
                   shorter = size_put (over.front id) (omega only);
-                  kept = steps (flushes_early rest patch newer stays own_is within_own);
+                  kept = steps (flushes_early rest patch newer keeps_it own_is within_own);
                 }
           ]
 
@@ -1215,14 +1221,14 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
             (sym (down_up _) ∙ ap down is_task) step
       shadowed (flushes oldest rest is_buffer) =
           flushed oldest rest (over.front id) refl is_buffer
-      shadowed (flushes_early older patch newer stays is_buffer within) =
-          early older patch newer stays is_buffer within
+      shadowed (flushes_early older patch newer keeps_it is_buffer within) =
+          early older patch newer keeps_it is_buffer within
 
     -- ## Runs
 
     split_or : {A : Type 0} (test : Bool) → (test ≡ true → A) → (test ≡ false → A) → A
-    split_or true yes _ = yes refl
-    split_or false _ no = no refl
+    split_or true then_case _ = then_case refl
+    split_or false _ otherwise = otherwise refl
 
     pub record Ran (over : Dressing) (now : Process processor) (labels : List Label)
         (real : Process wider) : Type 0 where
@@ -1252,7 +1258,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
       landed = λ _ never. absurd (false≢true never);
     }
     ran {start = start} {last = last} (then_steps {next = middle} {label = label} {labels = labels}
-          id running step rest) over now is =
+          id not_ended step rest) over now is =
         let first = shadowed over now id
               (subst (λ (it : Process wider). ProcessStep widened it id label middle) is step) in
         let after = ran rest first.dressing first.next first.is_dressed in
@@ -1265,7 +1271,7 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
               own = label ∷ after.own;
               is_dressed = after.is_dressed;
               steps = then_steps id
-                (sym (ap (λ (it : Process wider). it.ended) is) ∙ running) taken after.steps;
+                (sym (ap (λ (it : Process wider). it.ended) is) ∙ not_ended) taken after.steps;
               shorter = shorter;
               advances = λ other.
                   ap (λ (x : Bool). is_advance_of other label || x) (after.advances other);
@@ -1317,11 +1323,11 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
         state : Process processor
         is_dressed : run.state time ≡ dress dressing state
 
-      stepped : (time : ℕ) → (now : At time)
+      abbrev stepped : (time : ℕ) → (now : At time)
           → Ran now.dressing now.state (run.labels time) (run.state (suc time))
       stepped time now = ran (run.steps time) now.dressing now.state now.is_dressed
 
-      at : (time : ℕ) → At time
+      abbrev at : (time : ℕ) → At time
       at zero = record { dressing = over; state = first; is_dressed = starts; }
       at (suc time) =
           let it = stepped time (at time) in
@@ -1348,13 +1354,13 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
 
       fronts_later : (time more : ℕ) (id : ThreadId) → fronts (time + more) id ≤ fronts time id
       fronts_later time zero id =
-          subst (λ (it : ℕ). fronts it id ≤ fronts time id) {x = time}
-            (omega only : time ≡ time + 0) (omega only)
+          let none_more : time ≡ time + 0 = omega only in
+          subst (λ (it : ℕ). fronts it id ≤ fronts time id) none_more (omega only)
       fronts_later time (suc more) id =
           let one : fronts (suc (time + more)) id ≤ fronts (time + more) id =
             (stepped (time + more) (at (time + more))).shorter id in
-          subst (λ (it : ℕ). fronts it id ≤ fronts time id) {x = suc (time + more)}
-            (omega only : suc (time + more) ≡ time + suc more)
+          let moved : suc (time + more) ≡ time + suc more = omega only in
+          subst (λ (it : ℕ). fronts it id ≤ fronts time id) moved
             (omega only (one, fronts_later time more id))
 
       to_threads : (id : ThreadId) (now : ℕ)
@@ -1395,8 +1401,10 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
       empty_after (_ ∷ _) _ is = absurd (false≢true (grind_qf only (is)))
 
       -- Each store that lands from the front leaves fewer there, so sooner or later the shadow's own do.
-      drains : (bound : ℕ) (id : ThreadId) (now : ℕ) → fronts now id ≤ bound → Drains id now
-      drains bound id now small =
+      drains_step : (bound : ℕ) (id : ThreadId)
+          → ((first : ℕ) → fronts first id < bound → Drains id first)
+          → (now : ℕ) → fronts now id ≤ bound → Drains id now
+      drains_step bound id recur now small =
           let (later, after, holds) = run.to_stores id now in
           split_or (is_some (shadow_state later).ended)
             (λ over_now. (later, after,
@@ -1417,11 +1425,14 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
                           own
                         ∙ or_middle (is_some (shadow_state later).ended) _)
                     | inr fewer ↦
+                        let there : now + (later - now) ≡ later = omega only (after) in
                         let no_more : fronts later id ≤ fronts now id =
-                          subst (λ (it : ℕ). fronts it id ≤ fronts now id) {x = now + (later - now)}
-                            (omega only (after) : now + (later - now) ≡ later)
+                          subst (λ (it : ℕ). fronts it id ≤ fronts now id) there
                             (fronts_later now (later - now) id) in
-                        again bound small no_more fewer
+                        let below : fronts (suc later) id < bound =
+                          omega only (small, no_more, fewer) in
+                        let (last, past, holds_then) = recur (suc later) below in
+                        (last, omega only (past, after), holds_then)
                   ])
                 λ none_landed.
                   let empty : eqb (length ((run.state later).memory.buffers id)) 0 ≡ true =
@@ -1452,16 +1463,12 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
           or_last false true = refl
           or_last false false = refl
 
-          again : (limit : ℕ) → fronts now id ≤ limit
-              → {later : ℕ} {first : ℕ}
-              → fronts first id ≤ fronts now id
-              → fronts (suc first) id < fronts first id
-              → Drains id now
-          again zero small no_more fewer = absurd (omega only (small, no_more, fewer))
-          again (suc limit) small {first = first} no_more fewer =
-              let (last, past, holds) =
-                drains limit id (suc first) (omega only (small, no_more, fewer)) in
-              (last, omega only (past), holds)
+      drains : (bound : ℕ) (id : ThreadId) (now : ℕ) → fronts now id ≤ bound → Drains id now
+      drains zero id now small =
+          drains_step zero id (λ _ less. absurd (omega only (less))) now small
+      drains (suc limit) id now small =
+          drains_step (suc limit) id
+            (λ first less. drains limit id first (omega only (less))) now small
 
       -- The shadow's run, and what each of its states shows of the real one.
       pub shadow_run : FairRun host may_hang
@@ -1474,10 +1481,12 @@ mod _ {processor : Processor} (extra : Image → Rights → Cpu processor.Regist
       }
 
       pub starts_shadow : shadow_run.state 0 ≡ first
+      unfolding shadow_run
       starts_shadow = refl
 
       -- The two show the same: the status, what was sent and got, and what was refused. The real one has asked for
       -- `base` more.
       pub shown : (time : ℕ) → (dressing : Dressing)
           × (run.state time ≡ dress dressing (shadow_run.state time))
+      unfolding shadow_run
       shown time = ((at time).dressing, (at time).is_dressed)
