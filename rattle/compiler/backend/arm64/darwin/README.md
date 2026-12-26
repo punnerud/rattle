@@ -305,6 +305,14 @@ theorem above.
 - The two calls after a failure are steps of the processor here (`darwin_chip` in `specs/Chip.antt`), since they ask the
   kernel for nothing and MIR allows no second request. Such a step is possible only outside the program's image.
 
+## A start that refuses
+
+If SIGPIPE can't be ignored, `RATTLE_STACK_BYTES` isn't a number, or macOS refuses the program its stack, the program
+writes a line about it to file 2 and ends before `main`, out of stack. That differs from the original's model of how a
+process starts (`Prepares` in `refinement/threads/src/Start.antt`), where a start that gives up sends nothing. The
+message is kept. No theorem yet says what such a run has shown: `lemmas/Joining.antt`'s `from_start` says that it
+ended as `overflowed` or hasn't ended, and nothing about its trace.
+
 ## What the theorems leave open
 
 - `macho_image` writes the file, and `cli` doesn't use it yet. Its README lists what ordinary programs still need.
