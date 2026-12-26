@@ -52,6 +52,10 @@ The Homebrew package has both tools as [`rattle-live` and `rattle-trace`](rattle
 arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with
 the answers compared. The package `rattle-native` is experimental, and proves nothing unless you ask for it.
 
+**[Build for WebAssembly](rattle/tools/rattle-wasm/README.md)** · `rattle-wasm` builds a Rattle program as a module that runs
+under Node or in a browser page. Experimental, not verified. No threads or sockets. The generator comes from
+[RattleForge](https://github.com/raysaeed/RattleForge).
+
 **[Notice flipped bits](rattle/library/redundant/README.md)** · Run a computation two or three times with the
 [`redundant`](rattle/library/redundant/README.md) library and compare the answers. The page lists what it can't catch.
 
