@@ -357,6 +357,56 @@ wrong |= {
     "a row of pread beside IsDarwin's word": (BH, '\n    && not (same_name row.name "pread" && Pread.asks (word 2) (word 3))', "", "at_call"),
     "proc_pidpath answers as an int": (BH, "| true ↦ zero_answer", "| true ↦ int_answer", "every_function_is_named"),
 }
+# The two halves of calls by name, `lemmas/Matching.antt` and `runs_row` of `lemmas/Named.antt`.
+MT = "lemmas/Matching.antt"
+wrong |= {
+    # MIR's call is taken to be any that the row without its test allows.
+    "a row asked without its test": (MT, "→ (meaning row).footprint header listed operands ≡ some footprint",
+        "→ (meaning (record row {test = Table.anything})).footprint header listed operands ≡ some footprint", "is_matched"),
+    "a routine that calls another row's function": ("lemmas/Named.antt",
+        ("pub runs_row : (row : Table.Row) (name", "    runs_row row name called",
+         "                (address_of (Assumed.symbol_of_row row)) quiet.finds_error quiet.adds)\n        → Requests"),
+        ("pub runs_row : (row other : Table.Row) (name", "    runs_row row other name called",
+         "                (address_of (Assumed.symbol_of_row other)) quiet.finds_error quiet.adds)\n        → Requests"),
+        "runs_row"),
+}
+
+# The calls by name: what a whole call says of MIR's.
+wrong |= {
+    # MIR's `read` is said to be answered as its `write`.
+    "a call answered by another row": ("lemmas/NamedMoves.antt",
+        "values start \"read\" operands\n          (meaning reading)",
+        "values start \"read\" operands\n          (meaning writing)", "does_named_read"),
+    # A failure's number is said to reach MIR as it stands, a positive result, as if nothing had failed.
+    "a failure's number given as it stands": ("lemmas/Named.antt",
+        "× Result parameters (negsuc less) last)", "× Result parameters (pos number) last)", "gives_error"),
+    # The process ends, but with another status than MIR's call gives.
+    "an exit with no status": ("lemmas/NamedExit.antt",
+        "(ends_process (exited (Exit.code_of (start.registers.x 7 % 2 ^ 64))))",
+        "(ends_process (exited (Exit.code_of 0)))", "ends_by_name"),
+}
+# T (`lemmas/NamedProgram.antt`): what its routines are put together from.
+NS = "lemmas/NamedServing.antt"
+wrong |= {
+    # A program that may start threads and map pages is taken for one that may not ask.
+    "a program of threads with no routines for them": (NS,
+        "asks = false }) (inl o)", "asks = true }) (inl o)", "serves"),
+    # MIR's `read` is said to be what the table's `write` allows.
+    "a read taken for a write": (NS,
+        'by_row "read" operands values (meaning reading)', 'by_row "read" operands values (meaning writing)', "by_reading"),
+    # There is room for the function of another row than the one that is called.
+    "room for another function": (NS,
+        "→ may_call (symbol_of_row row) sp ≡ true) where", "→ may_call (symbol_of_row reading) sp ≡ true) where", "by_other"),
+    # Of `write$NOCANCEL`'s success only what `IsDarwin` says of a transfer is taken: it is some count. The routine
+    # takes a word with its top bit set for a failure.
+    "a report whose success has no bound": ("lemmas/NamedReport.antt",
+        ("use Returns, argument", "Answered long_answer own (after.x 0)", "Answered long_answer own (now.registers.x 0)"),
+        ("use Returns, argument, moves_bytes", "moves_bytes own (after.x 0)", "moves_bytes own (now.registers.x 0)"),
+        "answers"),
+    # There is room for `_exit` where `write$NOCANCEL` is called.
+    "no room for report's function": (NS,
+        "→ may_call report_symbol sp ≡ true)", "→ may_call (symbol_of exits) sp ≡ true)", "by_report"),
+}
 W2, LU2 = "lemmas/ThreadedWhole.antt", "lemmas/Unmapping.antt"
 wrong |= {
     # `ADD SP, SP, #0` for the first barrier. SP has the same value after it, but the instruction writes it.

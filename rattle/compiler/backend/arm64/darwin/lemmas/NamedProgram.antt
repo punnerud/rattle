@@ -1,0 +1,232 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **T**: a verified program of one thread that makes macOS's calls by name, as the compiler builds it, does what its
+-- MIR says, given the premises below. Most of them are not yet met by any theorem about a built program.
+--
+-- **What it leaves out.** A program with threads, one that calls `pread`, a vectored call, `sendmsg` or `recvmsg`. And
+-- nothing is said of what runs before `first`: the start code, `dyld`, the link. A panic with a message of `core`'s
+-- (`report`) is covered, and of a failed report the trace has `EIO` (`Reporting.reported`).
+--
+-- **`keeps` is a fact about the program's functions**, `core`'s among them, which every program links whole: with
+-- `report` in `called`, `Quiet.asks_for_no_more` gives it from a check over all of them (`keeps_by_check` below).
+--
+-- | Premise | Who meets it | State |
+-- | --- | --- | --- |
+-- | `implements`: each function's code does what its MIR says, on the chip that lets SP be anywhere | codegen's theorem (`is_compiled_for`), as `Correct.antt` uses it | proved for any table of calls; not yet put together for this image |
+-- | `laid_out`, `region_fits` | the link's theorem about the Mac file (`macho_object`) | being proved |
+-- | `is_x86`: the program's target | every verdict is for `x86_64`, for macOS too (`IsMacProgramOf`) | holds by construction |
+-- | `same_calls` with `of_macos`: host and program have macOS's table | the program's verdict and the host's definition | holds by definition once both are built so |
+-- | `traps`: the two traps are linked and are the words they must be | `IsMacRuntime.overflow`, `.panic` and the link | being proved |
+-- | `routines`: at each called name's entry are the words of the routine that calls by name, or of `report`'s, with the addresses bound | `IsMacRuntime.calls`, `.exit` and `.report` (`runtime/specs/Made.antt`), and the link | that the runtime's routines are these words is to be shown; addresses being proved by the link |
+-- | `keeps`: no run asks for another call, or for threads or pages | shown of a given program | by the check, to be run |
+-- | `room`: where there is room for `Call`'s functions there is room for the functions of the program's rows and for `write$NOCANCEL` | how `may_call` is chosen | holds of `System.on_stack`, which ignores the name |
+-- | `darwin : IsDarwin` | macOS | assumed |
+-- | `behaves : Behaves` | macOS | assumed |
+-- | `assumed : IsAssumedBeyond` (`read_answers`, `write_answers`, `reporting`) | macOS | assumed |
+-- | `somewhere`, `starts : IsStartKept`: a place; the process as `dyld` leaves it, which the start prepares for `main`, with room below its SP (`MayCall`) | the start's theorem; the room is its premise `may` | being proved, named parameters here |
+-- | `safe : IsSafe source` | the program's verdict | proved program by program |
+--
+-- **The program that is to meet them all** is `tests/witness/main.rt`, without std: a static of three bytes, and a
+-- `main` that asks `getpid` (a row's call), writes the bytes to descriptor 1 (`write`) and returns 0. It calls no Rattle
+-- function, so `called` is those two names and there is no `exit`: the start's `finishes` ends the process. Built by the
+-- compiler for `aarch64-macos` with no verdict (`tests/witness/run.sh`), it runs on a Mac and does that.
+--
+-- **What the proof is made of**: `NamedServing.has_named_stubs` puts the routines together by a name's kind, and
+-- `Kept.follows_with_promise` carries SP's room through the theorem about threads.
+--
+-- **At which SP the room is asked, and for how long.** At the SP of the process's first state, which is `dyld`'s. No
+-- instruction of the run writes SP (`Promise.step_keeps_sp`, the routines that call by name among them; the program's
+-- own stack is at X4), and libSystem gives it back (`IsDarwin.keeps_stack`). So room there is room at every call that
+-- this thread makes, however deep the program's own stack is.
+--
+-- **One kernel.** `darwin`, `behaves` and `assumed` are said of each place's build, whose kernel is the host's
+-- (`Layouts.has_host`): one macOS. They are said once a place because the builds differ in the functions' cache, where
+-- their tables lie, which is part of the type `abi_at`; none of the three reads it.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond
+from Rattle.arm64_darwin.specs.Behaves use Behaves, answer_of_row, row_of, symbol_of_row
+from Rattle.arm64_darwin.specs.ByName use Answer, int_answer
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip, loose_chip, tightens
+from Rattle.arm64_darwin.specs.Lemmas.Kept use IsStartKept, follows_with_promise
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use Keeps
+from Rattle.arm64_darwin.specs.Lemmas.Promise use keeps_of_sp
+from Rattle.arm64_darwin.specs.Lemmas.NamedServing use HasReportFor, HasRoutineFor, has_named_stubs, macos_ignore_trace
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Reporting use report_symbol
+from Rattle.arm64_darwin.specs.Lemmas.Quiet use AreAll, asks_for_no_more, keeps_to
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, break_word, exits, symbol_of
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from RattleBehavior.Budget use bytes_for, thread_size
+from RattleDenotation.Operations use Builtin
+from RattleDenotation.Platform use SystemCall, calls_in
+from RattleFunction.Function use Implements
+from RattleFunction.Processor use overflow, panic
+from RattleInstances.Behavior use IsSafe, MayReach, Source
+from RattleInstances.Proofs.Calls.Trees use ForeignAsks, may_perform
+from RattleLanguage.Bytes use Range
+from RattleLanguage.Syntax use Function, FunctionId
+from RattleLanguage.Target use x86_64
+use RattleMacos.Calls as Table
+from RattleMacos.SystemCalls use macos_calls
+from RattleThreads.Build use Build, IsRegion, IsRegionSize, Region, guarded_size, setting_of
+from RattleThreads.Loaded use IsLaidOut
+from RattleThreads.Machine use Host, Process
+from RattleThreads.Runs use FollowsSource
+from RattleThreads.Start use Layouts, with_cache
+from X86.Std.List use ◌∈◌
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Logic use inl
+from std.Option use Option, some
+from std.Path use ap, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (host : Host (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (source : Source) (layouts : Layouts host source) where
+  -- What the functions of `abi` see at one place: its cache is the layout's. Nothing that is assumed of macOS reads it.
+  abbrev pub interface_at : layouts.Place → Interface
+  interface_at place = record interface { cache = layouts.cache place }
+
+  abbrev pub abi_at : (place : layouts.Place) → Abi (darwin_chip quiet)
+  abi_at place = abi_for (darwin_chip quiet) (interface_at place)
+
+  -- What `IsLinked` of the threads' theorem asks of each build, but for `stubs`. **The stubs are what T is about**: the
+  -- proof has to make them from `routines`, `traps`, `keeps` and the assumptions.
+  pub record IsBuilt (place : layouts.Place) : Type 1 where
+    pub implements : (region : Region)
+        → IsRegion (layouts.build place) region
+        → (f : FunctionId)
+        -- Code is proved on the chip that lets SP be anywhere (`loose_chip`); the thread keeps the room.
+        → Implements
+            (record (processor_of (darwin_chip quiet) (abi_at place))
+              { MayRun = (loose_chip quiet).MayRun })
+            (setting_of (layouts.build place) region) f
+    pub is_laid_out : IsLaidOut (layouts.build place)
+    pub region_fits : (asked : ℕ)
+        → IsRegionSize (layouts.build place) ((layouts.build place).region_size asked)
+          × bytes_for (guarded_size (layouts.build place) ((layouts.build place).region_size asked))
+              ≤ thread_size (layouts.build place).source.config asked
+          × (bytes_for (guarded_size (layouts.build place) ((layouts.build place).region_size asked)) ≡ 0
+              → bytes_for (asked + (layouts.build place).source.config.thread_overhead) ≡ 0)
+    pub is_x86 : (layouts.build place).source.program.declarations.target ≡ x86_64
+    pub same_calls : (name : String)
+        → (layouts.build place).host.system_calls name
+          ≡ (layouts.build place).source.program.system_calls name
+  -- `keeps` from a check of every function, for a `called` that has all their names.
+  pub keeps_by_check : (called : String → Bool) (functions : List Function)
+      → AreAll source.program.functions functions
+      → ForeignAsks (record { calls = called; asks = false }) source.program.foreign
+      → keeps_to (record { calls = called; asks = false }) functions ≡ true
+      → (operation : Builtin) → MayReach source operation
+      → may_perform (record { calls = called; asks = false }) (inl operation) ≡ true
+  keeps_by_check called functions has_all foreign keeps _ reached =
+      asks_for_no_more (record { calls = called; asks = false }) source functions has_all foreign
+        keeps reached
+
+  -- **T.**
+  pub named_program_follows : (given : Option Range)
+      (first : Process (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+      (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : String → Bool)
+      → ((place : layouts.Place) → IsBuilt place)
+      → (of_macos : source.program.system_calls ≡ macos_calls)
+      -- What it leaves out.
+      → called "pread" ≡ false
+      -- The vectored calls and the messages: the names of `Table.listing`.
+      → ((row : Table.Row) → row ∈ Table.listing → called row.name ≡ false)
+      -- `keeps`: no run asks for another call, nor for threads or pages.
+      → ((operation : Builtin) → MayReach source operation
+          → may_perform (record { calls = called; asks = false }) (inl operation) ≡ true)
+      -- `traps`.
+      → ((place : layouts.Place) (pc : ℕ)
+          → (layouts.build place).host.image.entry overflow ≡ some pc
+          → HasWord (layouts.build place).host.image pc break_word)
+      → ((place : layouts.Place) (pc : ℕ)
+          → (layouts.build place).host.image.entry panic ≡ some pc
+          → HasWord (layouts.build place).host.image pc 0)
+      -- `routines`: of a row's name, `read` and `write` among them, and of `exit`, which has no row.
+      → ((place : layouts.Place) (name : String) (row : Table.Row) → called name ≡ true
+          → row_of name ≡ some row
+          → HasRoutineFor quiet (layouts.build place).host.image address_of name (answer_of_row row) (symbol_of_row row))
+      → ((place : layouts.Place) → called "exit" ≡ true
+          → HasRoutineFor quiet (layouts.build place).host.image address_of "exit" int_answer (symbol_of exits))
+      -- And of `report`, which the runtime makes itself, as `exit`.
+      → ((place : layouts.Place) → called "report" ≡ true
+          → HasReportFor (layouts.build place).host.image address_of)
+      → ((sp : ℕ) → MayCall quiet may_call sp → called "report" ≡ true
+          → may_call report_symbol sp ≡ true)
+      -- `room`: where there is room for `Call`'s functions there is room for the functions of the program's rows.
+      → ((sp : ℕ) → MayCall quiet may_call sp → (name : String) (row : Table.Row) → called name ≡ true
+          → row_of name ≡ some row → may_call (symbol_of_row row) sp ≡ true)
+      -- macOS.
+      → (darwin : (place : layouts.Place)
+          → IsDarwin (abi_at place) (layouts.build place).host.kernel
+              (layouts.build place).host.image address_of may_call)
+      → ((place : layouts.Place)
+          → Behaves called {quiet = quiet} (abi_at place) (layouts.build place).host.kernel
+              address_of may_call)
+      → ((place : layouts.Place)
+          → IsAssumedBeyond (abi_at place) (layouts.build place).host.kernel address_of may_call)
+      -- The state at `main`, with SP's room: a named parameter, which the start's theorem is to give, with a place.
+      → (somewhere : layouts.Place)
+      → IsStartKept (λ (registers : Registers). MayCall quiet may_call registers.sp) host layouts
+          given first
+      → IsSafe source
+      → FollowsSource host source first
+  named_program_follows given first address_of may_call called built of_macos no_pread
+        no_listed keeps overflows panics rows exit reports report_room room darwin behaves assumed
+        somewhere starts safe =
+      let kernel_at = layouts.has_host somewhere in
+      let keeps_sp : Keeps (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+          (λ registers. MayCall quiet may_call registers.sp) host =
+        keeps_of_sp (MayCall quiet may_call) host
+          (λ before after result resumes.
+            (darwin somewhere).keeps_stack before after result
+              (subst⁻¹
+                (λ (it : Host (with_cache
+                    (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+                    (layouts.cache somewhere))). it.kernel.Resumes before result after)
+                kernel_at resumes))
+          λ parent child forks.
+            (darwin somewhere).new_stack_has_room parent child
+              (subst⁻¹
+                (λ (it : Host (with_cache
+                    (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface))
+                    (layouts.cache somewhere))). it.kernel.Forks parent child)
+                kernel_at forks) in
+      follows_with_promise (λ (registers : Registers). MayCall quiet may_call registers.sp) host
+        layouts keeps_sp starts
+        (λ place.
+          let it = built place in
+          record {
+            MayRunMore = (loose_chip quiet).MayRun;
+            tightens = λ may good. tightens {quiet = quiet} may good.quietly;
+            implements = it.implements;
+            is_laid_out = it.is_laid_out;
+            region_fits = it.region_fits;
+            is_x86 = it.is_x86;
+            same_calls = it.same_calls;
+            ignores_refusals =
+                λ name row trace other found.
+                  macos_ignore_trace name row
+                    (ap (λ (calls : String → Option SystemCall). calls name) (sym of_macos)
+                      ∙ ap (λ (it : Source). it.program.system_calls name)
+                        (sym (layouts.has_source place))
+                      ∙ sym ((built place).same_calls name) ∙ found)
+                    trace (calls_in trace) other;
+          })
+        (λ place.
+          has_named_stubs {quiet = quiet} {interface = interface_at place} (layouts.build place)
+            (built place).is_x86
+            (ap (λ (it : Source). it.program.system_calls) (layouts.has_source place) ∙ of_macos)
+            address_of may_call called (darwin place) (behaves place) (assumed place) no_pread
+            no_listed (rows place) (exit place) (reports place) report_room room (overflows place)
+            (panics place)
+            (λ operation reached.
+              keeps operation
+                (subst (λ (it : Source). MayReach it operation) (layouts.has_source place) reached)))
+        safe
