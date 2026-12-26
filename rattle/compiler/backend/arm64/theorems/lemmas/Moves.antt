@@ -1,0 +1,154 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What a call that moves bytes does to the process**: `read` and `write`. The process's kernel takes the call, gathers what is sent, records the request
+-- and the reply, and then stores what is filled, a piece at a time. The thread stays in the call until the last piece, so that no other thread may
+-- write what is sent, or touch what is filled, meanwhile (`IsSound` in the original).
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.arm64_theorems.specs.Lemmas.Freed use HasMoved
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, HasActed, IsGone, IsLanded, can_act, goes_twice, lands, one_step, still_awake
+from RattleDenotation.Platform use Event, Exchange, SystemCall, replied, requested
+from RattleFunction.Processor use Processor
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Syntax use i64
+from RattleLanguage.Value use fits
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use IsWithin, Store, seen_by, stores, through
+from RattleThreads.Kernel use LentStack, Transfer, filled_with, in_lent, finds_transfer, fits_buffers, found_in, in_ranges, kernel_fills, kernel_writes, request_for, sent_from, transfers, IsFound
+from RattleThreads.Machine use
+    Host, KernelStep, Process, ProcessStep, Task, advancing, answered, asking, by_kernel, by_user, copies, copying, entered, enters, gathers, has_copied, holding,
+    in_kernel, other_step, ready, replies, resumes, sends, with_action, with_task
+from RattleThreads.Proofs.Endless.Timeline use assigned_other, assigned_same
+use std.Option
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use true, ◌||◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} (host : Host processor) (t : ThreadId) where
+  -- The call is made: the request and the reply are on the trace, and the stores of what is filled are to come.
+  pub record HasAsked (now : Process processor) (s : processor.Registers) (it : Transfer) (wanted : ℕ → ℕ) (result : ℤ) : Type 0 where
+    pub next : Process processor
+    pub moved : HasMoved host now t (in_kernel s (transfers it) (copying wanted result)) next
+
+  mod _ (now : Process processor) (landed : IsLanded host now) (s : processor.Registers) (find : (ℕ → ℕ) → Option Transfer) (it : Transfer)
+      (is_at : now.tasks t ≡ ready s) (asks : host.kernel.service_at s ≡ some (finds_transfer find))
+      (found : IsFound find (seen_by now.memory t) it) where
+    pub starts_to_move : (row : SystemCall) → host.system_calls it.name ≡ some row
+        → (received : List (List ℕ)) (result : ℤ) → fits i64 result ≡ true → fits_buffers it.filled received ≡ true
+        → ((trace : List Event) → row.allows trace
+            record { request = request_for it (sent_from (seen_by now.memory t) it); received = received; result = result } ≡ true)
+        → HasAsked now s it (filled_with it.filled received (seen_by now.memory t)) result
+    starts_to_move row has_row received result fits_result fits_received allows =
+        record {
+          next = last;
+          moved = record {
+            goes = goes_twice host (one_step host t landed.goes_on entered_step)
+                (goes_twice host (one_step host t landed.goes_on gathered_step)
+                  (goes_twice host (one_step host t landed.goes_on sent_step) (one_step host t landed.goes_on replied_step)));
+            is_landed = record {
+              goes_on = landed.goes_on; nothing_waits = landed.nothing_waits;
+              is_awake = still_awake (still_awake (still_awake (still_awake landed.is_awake t (λ _. refl)) t (λ _. refl)) t (λ _. refl)) t (λ _. refl);
+            };
+            here = assigned_same in_trace.tasks t (in_kernel s (transfers it) (copying wanted result));
+            there = λ other differs.
+                assigned_other in_trace.tasks t _ other differs ∙ assigned_other asked.tasks t _ other differs
+                ∙ assigned_other gathered.tasks t _ other differs ∙ assigned_other now.tasks t _ other differs;
+            ram = λ _. refl;
+            gone = λ _ a. record { isnt_loaded = a.isnt_loaded; isnt_mapped = a.isnt_mapped; isnt_leaving = a.isnt_leaving; isnt_stable = a.isnt_stable };
+          };
+        }
+      where
+        sent : List (List ℕ)
+        sent = sent_from (seen_by now.memory t) it
+
+        event : Exchange
+        event = record { request = request_for it sent; received = received; result = result }
+
+        wanted : ℕ → ℕ
+        wanted = filled_with it.filled received (seen_by now.memory t)
+
+        gathered : Process processor
+        gathered = with_task now t (in_kernel s (transfers it) entered)
+
+        entered_step : ProcessStep host now t (advancing t) gathered
+        entered_step =
+            subst (λ found. ProcessStep host now t (advancing t) (with_task now t (in_kernel s found entered)))
+              (ap (λ o. transfers (Option.get_or o record { name = ""; arguments = []; sent = []; unshown = 0; filled = []; lent = none }))
+                (found (seen_by now.memory t) (λ _ _. refl)))
+              (by_user is_at (enters asks))
+
+        is_gathered : gathered.tasks t ≡ in_kernel s (transfers it) entered
+        is_gathered = assigned_same now.tasks t (in_kernel s (transfers it) entered)
+
+        asked : Process processor
+        asked = with_task gathered t (in_kernel s (transfers it) (holding sent))
+
+        gathered_step : ProcessStep host gathered t other_step asked
+        gathered_step = by_kernel is_gathered gathers
+
+        is_holding : asked.tasks t ≡ in_kernel s (transfers it) (holding sent)
+        is_holding = assigned_same gathered.tasks t (in_kernel s (transfers it) (holding sent))
+
+        in_trace : Process processor
+        in_trace = with_task (record asked { trace = asked.trace ++ [ requested t (request_for it sent) ] }) t (in_kernel s (transfers it) (asking sent))
+
+        sent_step : ProcessStep host asked t other_step in_trace
+        sent_step = by_kernel is_holding sends
+
+        is_asking : in_trace.tasks t ≡ in_kernel s (transfers it) (asking sent)
+        is_asking = assigned_same asked.tasks t (in_kernel s (transfers it) (asking sent))
+
+        last : Process processor
+        last = with_task (record in_trace { trace = in_trace.trace ++ [ replied t event ] }) t (in_kernel s (transfers it) (copying wanted result))
+
+        replied_step : ProcessStep host in_trace t other_step last
+        replied_step =
+            by_kernel is_asking (replies row received result event refl has_row (allows in_trace.trace) fits_result fits_received)
+
+  -- One piece of what is filled, which lands at once.
+  pub copies_piece : (now : Process processor) (landed : IsLanded host now) (s : processor.Registers) (it : Transfer) (wanted : ℕ → ℕ) (result : ℤ)
+      → now.tasks t ≡ in_kernel s (transfers it) (copying wanted result) → it.lent ≡ none
+      → (piece : Store) → IsWithin piece.patch (in_ranges it.filled) → ((a n : ℕ) → piece.patch a ≡ some n → n < 256)
+      → (next : Process processor) × HasActed host now t (stores piece) (in_kernel s (transfers it) (copying wanted result)) next
+  copies_piece now landed s it wanted result is_at lent_none piece within bytes =
+      lands host now landed t (stores piece) (in_kernel s (transfers it) (copying wanted result)) (λ _. refl)
+        (by_kernel is_at (copies piece (can_act host now landed t (stores piece) (λ _ _ never. absurd (none-ne-some _ never)) bytes)
+          (subst (λ (lent : Option LentStack). IsWithin piece.patch (λ a. in_lent lent a || in_ranges it.filled a)) (sym lent_none) within)))
+
+  -- All is stored: the call returns, and the thread goes on in the program.
+  pub ends_move : (now : Process processor) (landed : IsLanded host now) (s after : processor.Registers) (it : Transfer) (wanted : ℕ → ℕ) (result : ℤ)
+      → now.tasks t ≡ in_kernel s (transfers it) (copying wanted result)
+      → ((address : ℕ) → in_ranges it.filled address ≡ true → now.memory.ram address ≡ wanted address)
+      → host.kernel.Resumes s result after
+      → (next : Process processor) × HasMoved host now t (ready after) next
+  ends_move now landed s after it wanted result is_at is_copied resumed = (last, record {
+      goes = goes_twice host (one_step host t landed.goes_on copied_step) (one_step host t landed.goes_on resumed_step);
+      is_landed = record {
+        goes_on = landed.goes_on; nothing_waits = landed.nothing_waits;
+        is_awake = still_awake (still_awake landed.is_awake t (λ _. refl)) t (λ _. refl);
+      };
+      here = assigned_same mid.tasks t (ready after);
+      there = λ other differs. assigned_other mid.tasks t (ready after) other differs ∙ assigned_other now.tasks t _ other differs;
+      ram = λ _. refl;
+      gone = λ _ a. record { isnt_loaded = a.isnt_loaded; isnt_mapped = a.isnt_mapped; isnt_leaving = a.isnt_leaving; isnt_stable = a.isnt_stable };
+    })
+    where
+      mid : Process processor
+      mid = with_task now t (in_kernel s (transfers it) (answered result))
+
+      seen_is_ram : seen_by now.memory t ≡ now.memory.ram
+      seen_is_ram = ap (λ buffer. through buffer now.memory.ram) (landed.nothing_waits t)
+
+      copied_step : ProcessStep host now t other_step mid
+      copied_step =
+          by_kernel is_at (has_copied (λ address filled. ap (λ ram. ram address) (seen_is_ram) ∙ is_copied address filled))
+
+      is_answered : mid.tasks t ≡ in_kernel s (transfers it) (answered result)
+      is_answered = assigned_same now.tasks t (in_kernel s (transfers it) (answered result))
+
+      last : Process processor
+      last = with_task mid t (ready after)
+
+      resumed_step : ProcessStep host mid t other_step last
+      resumed_step = by_user is_answered (resumes resumed)
