@@ -119,6 +119,14 @@ names what an x86-64 executable is.
   `Reaching`, `Specializing`, `Theorem`), `rewrite_theory` (`Lemmas.Declaring`, `Lemmas.Joining`). What is left out is what
   composes a pass with the theorem about an x86-64 executable, so no chain from a pass to an ARM64 program follows from this.
 
+## Programs outside the start's theorem
+
+The start's theorem (`Joining.antt`, `Composed.antt`) is stated with `IsStart [] []`: no table is made by the start. A
+program with a static that holds `&dyn Trait` is outside it (its start makes one table), and so are the statements built
+on it, `NamedBuilt.antt` among them. This is to be widened before M7.5's and M7.8's boxes are ticked. Disassembled
+starts with no table: `println!` and a file write (built with proofs), a local `&dyn` and `thread::spawn` with `join`
+(built without proofs).
+
 ## What the generators' note says
 
 `verdict -O3` for macOS prints how many functions came from O3, from Quick and from the baseline. The function that prints
