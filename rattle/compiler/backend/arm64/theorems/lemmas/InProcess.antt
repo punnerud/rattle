@@ -12,7 +12,8 @@ from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_order.specs.Lemmas.Calls use
     Op, answer, call_of_others, chip, clears, gives as gives_pages, granted, has_entry, is_for_call, is_for_pages, is_granted, macos, next_in_call, no_pages, op_of, page_access,
-    page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell, is_silent, returned_silently, silent_base, silently, to_close, closes as closing_op
+    page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell, is_silent, returned_silently, silent_base, silently, to_close, closes as closing_op,
+    mapping, asks_pages, tells_start, zeroes_pages, to_map, to_map_start, to_map_zeros
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_casal, is_fenced_at, is_known, isn't_exchange
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces, Races
@@ -259,13 +260,14 @@ neither_returns word it = by (eqb word call_of_others) refl
 
 silent_is_no_other : (word : ℕ) → is_silent word ≡ true
     → (eqb word call_of_others ≡ false) × (is_for_pages word ≡ false) × (eqb word to_create ≡ false) × (eqb word to_tell ≡ false)
-      × (eqb word to_close ≡ false)
-silent_is_no_other word is = (grind_qf only is, grind_qf only is, grind_qf only is, grind_qf only is, grind_qf only is)
+      × (eqb word to_close ≡ false) × (eqb word to_map ≡ false) × (eqb word to_map_zeros ≡ false) × (eqb word to_map_start ≡ false)
+silent_is_no_other word is =
+    (grind_qf only is, grind_qf only is, grind_qf only is, grind_qf only is, grind_qf only is, grind_qf only is, grind_qf only is, grind_qf only is)
 
 silent_op : (word : ℕ) → is_silent word ≡ true → op_of word ≡ some (silently (word - silent_base))
 silent_op word is =
-    let (one, two, three, four, five) = silent_is_no_other word is in
-    rw (one, two, three, four, five, is) refl
+    let (one, two, three, four, five, six, seven, eight) = silent_is_no_other word is in
+    rw (one, two, three, four, five, six, seven, eight, is) refl
 
 returning_is_quiet : (word : ℕ) (s : Registers) → is_returning word ≡ true → does (op_of word) s ≡ quiet
 returning_is_quiet word s it = elim (returns_how word it) [
@@ -594,7 +596,7 @@ AnswersFit more abi host word_at Asks start parts ram =
 
 -- The words of the second steps.
 abbrev pub IsSecond : (word : ℕ) → Type 0
-IsSecond word = (word ≡ to_clear) ⊎ ((word ≡ to_give) ⊎ (word ≡ to_tell))
+IsSecond word = (word ≡ to_clear) ⊎ ((word ≡ to_give) ⊎ ((word ≡ to_tell) ⊎ ((word ≡ to_map_zeros) ⊎ (word ≡ to_map_start))))
 
 -- **The words that stand for a call that maps or unmaps pages, or that starts a thread.** The first is where the program calls, and the second 2^64 further on. There is nothing
 -- of the image or of the system there, so no thread of the process ever stands there: `Calls` alone has it as a place.
@@ -609,6 +611,9 @@ pub record HasPageCalls (more : More) (abi : Abi (wider more)) (host : Host (pro
   pub asks_nothing : (s : Registers) → IsSecond (word_at s.pc) → host.kernel.service_at s ≡ none
   pub isn't_run : (rights : Rights) (cpu : Processor.Cpu Registers) → more.MayRun host.image rights cpu → IsSecond (word_at cpu.registers.pc) → ⊥
   pub creating : (a : ℕ) → word_at a ≡ to_create → word_at (a + 2 ^ 64) ≡ to_tell
+  -- The mapping call's three steps (`to_map`).
+  pub mapping_calls : (a : ℕ) → word_at a ≡ to_map
+      → (word_at (a + 2 ^ 64) ≡ to_map_zeros) × (word_at (a + 2 ^ 64 + 2 ^ 64) ≡ to_map_start)
   -- **At a function that shows nothing**, the thread of the process can take the step that the words take: nothing of the image is there, the
   -- kernel serves nothing there, and where the processor lets the thread go on at all, its rights are plain and it may step to what
   -- `returned_silently` says, with no byte changed. `Calls` alone says so.
@@ -675,6 +680,10 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
   abbrev IsCreate : Registers → Type 0
   IsCreate s = word_at s.pc ≡ to_create
 
+  -- At the first step of the mapping call.
+  abbrev IsMapAsk : Registers → Type 0
+  IsMapAsk s = word_at s.pc ≡ to_map
+
   -- A call of `mprotect`: one word, whose store is the pieces' own.
   abbrev IsClose : Registers → Type 0
   IsClose s = word_at s.pc ≡ to_close
@@ -694,45 +703,53 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
       go : (word : ℕ) → is_for_call word ≡ false → decode word ≡ some i → op_of word ≡ some (chip i)
       go word isnt is =
-          let silently = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close)
-              (is_silent word) isnt in
-          let closing = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell) (eqb word to_close) silently.0 in
+          let silently = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close
+              || eqb word to_map || eqb word to_map_zeros || eqb word to_map_start) (is_silent word) isnt in
+          let at_start = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close || eqb word to_map || eqb word to_map_zeros) (eqb word to_map_start) silently.0 in
+          let at_zeros = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close || eqb word to_map) (eqb word to_map_zeros) at_start.0 in
+          let at_map = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell || eqb word to_close) (eqb word to_map) at_zeros.0 in
+          let closing = neither (eqb word call_of_others || is_for_pages word || eqb word to_create || eqb word to_tell) (eqb word to_close) at_map.0 in
           let last = neither (eqb word call_of_others || is_for_pages word || eqb word to_create) (eqb word to_tell) closing.0 in
           let third = neither (eqb word call_of_others || is_for_pages word) (eqb word to_create) last.0 in
           let first = neither (eqb word call_of_others) (is_for_pages word) third.0 in
-          rw (first.0, first.1, third.1, last.1, closing.1, silently.1, is) refl
+          rw (first.0, first.1, third.1, last.1, closing.1, at_map.1, at_zeros.1, at_start.1, silently.1, is) refl
 
   does_is : (s : Registers) (i : Instr) → Here s i → (arm64 word_at).does s ≡ in_kind (chip i) (access_of i s)
   does_is s i here = ap (λ op. does op s) (op_is s i here)
 
   -- The word that comes next is one that the model has, or stands for a call or for the second step of one.
   has_instr : (s : Registers) → (arm64 word_at).knows s ≡ true
-      → ((i : Instr) × Here s i) ⊎ (IsSpoil s ⊎ (IsTake s ⊎ (IsOther s ⊎ (IsCreate s ⊎ (IsClose s ⊎ IsSecond (word_at s.pc))))))
+      → ((i : Instr) × Here s i) ⊎ (IsSpoil s ⊎ (IsTake s ⊎ (IsOther s ⊎ (IsCreate s ⊎ (IsClose s ⊎ (IsMapAsk s ⊎ IsSecond (word_at s.pc)))))))
   has_instr s =
       go (is_for_pages (word_at s.pc)) refl (is_returning (word_at s.pc)) refl (eqb (word_at s.pc) to_create) refl
-        (eqb (word_at s.pc) to_tell) refl (eqb (word_at s.pc) to_close) refl (decode (word_at s.pc)) refl
+        (eqb (word_at s.pc) to_tell) refl (eqb (word_at s.pc) to_close) refl (eqb (word_at s.pc) to_map) refl
+        (eqb (word_at s.pc) to_map_zeros) refl (eqb (word_at s.pc) to_map_start) refl (decode (word_at s.pc)) refl
     where
       go : (of_page : Bool) → is_for_pages (word_at s.pc) ≡ of_page → (is_other : Bool) → is_returning (word_at s.pc) ≡ is_other
           → (create : Bool) → eqb (word_at s.pc) to_create ≡ create → (tell : Bool) → eqb (word_at s.pc) to_tell ≡ tell
-          → (close : Bool) → eqb (word_at s.pc) to_close ≡ close
+          → (close : Bool) → eqb (word_at s.pc) to_close ≡ close → (asks_map : Bool) → eqb (word_at s.pc) to_map ≡ asks_map
+          → (zeros : Bool) → eqb (word_at s.pc) to_map_zeros ≡ zeros → (starts : Bool) → eqb (word_at s.pc) to_map_start ≡ starts
           → (found_it : Option Instr) → decode (word_at s.pc) ≡ found_it
           → (arm64 word_at).knows s ≡ true
-          → ((i : Instr) × Here s i) ⊎ (IsSpoil s ⊎ (IsTake s ⊎ (IsOther s ⊎ (IsCreate s ⊎ (IsClose s ⊎ IsSecond (word_at s.pc))))))
-      go true is _ _ _ _ _ _ _ _ _ _ _ = elim (calls.no_others s.pc is) [
+          → ((i : Instr) × Here s i) ⊎ (IsSpoil s ⊎ (IsTake s ⊎ (IsOther s ⊎ (IsCreate s ⊎ (IsClose s ⊎ (IsMapAsk s ⊎ IsSecond (word_at s.pc)))))))
+      go true is _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = elim (calls.no_others s.pc is) [
         | inl spoil ↦ inr (inl spoil)
         | inr (inl take) ↦ inr (inr (inl take))
-        | inr (inr second) ↦ inr (inr (inr (inr (inr (inr second)))))
+        | inr (inr second) ↦ inr (inr (inr (inr (inr (inr (inr (second)))))))
       ]
-      go false _ true is _ _ _ _ _ _ _ _ _ = inr (inr (inr (inl is)))
-      go false _ false _ true is _ _ _ _ _ _ _ = inr (inr (inr (inr (inl (grind_qf only is)))))
-      go false _ false _ false _ true is _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (grind_qf only is))))))))
-      go false _ false _ false _ false _ true is _ _ _ = inr (inr (inr (inr (inr (inl (grind_qf only is))))))
-      go false isnt false isn't false no_create false no_tell false no_close (some i) is _ =
+      go false _ true is _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = inr (inr (inr (inl is)))
+      go false _ false _ true is _ _ _ _ _ _ _ _ _ _ _ _ _ = inr (inr (inr (inr (inl (grind_qf only is)))))
+      go false _ false _ false _ true is _ _ _ _ _ _ _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (grind_qf only is))))))))))
+      go false _ false _ false _ false _ true is _ _ _ _ _ _ _ _ _ = inr (inr (inr (inr (inr (inl (grind_qf only is))))))
+      go false _ false _ false _ false _ false _ true is _ _ _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inl (grind_qf only is)))))))
+      go false _ false _ false _ false _ false _ false _ true is _ _ _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (grind_qf only is)))))))))))
+      go false _ false _ false _ false _ false _ false _ false _ true is _ _ _ = inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (grind_qf only is)))))))))))
+      go false isnt false isn't false no_create false no_tell false no_close false no_map false no_zeros false no_start (some i) is _ =
           let (no_other, not_silent) = neither_returns (word_at s.pc) isn't in
-          inl (i, (rw (isnt, no_other, no_create, no_tell, no_close, not_silent) refl, is))
-      go false isnt false isn't false no_create false no_tell false no_close none is it =
+          inl (i, (rw (isnt, no_other, no_create, no_tell, no_close, no_map, no_zeros, no_start, not_silent) refl, is))
+      go false isnt false isn't false no_create false no_tell false no_close false no_map false no_zeros false no_start none is it =
           let (no_other, not_silent) = neither_returns (word_at s.pc) isn't in
-          absurd (never (rw (isnt, no_other, no_create, no_tell, no_close, not_silent, is) at it))
+          absurd (never (rw (isnt, no_other, no_create, no_tell, no_close, no_map, no_zeros, no_start, not_silent, is) at it))
         where
           never : false ≡ true → ⊥
           never wrong = grind only wrong
@@ -1521,7 +1538,7 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
 
     known : (n : ℕ) → Knows n → ((i : Instr) × Here (at t n h) i)
         ⊎ (IsSpoil (at t n h) ⊎ (IsTake (at t n h) ⊎ (IsOther (at t n h) ⊎ (IsCreate (at t n h)
-            ⊎ (IsClose (at t n h) ⊎ IsSecond (word_at (at t n h).pc))))))
+            ⊎ (IsClose (at t n h) ⊎ (IsMapAsk (at t n h) ⊎ IsSecond (word_at (at t n h).pc)))))))
     unfolding Knows
     known n it =
         has_instr (at t n h)
@@ -1612,7 +1629,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
           came_ready tabled (walked_of (moved_twice shut.moved
             (subst (λ task. Moved shut.next t (ready task) last)
               (sym (state_next (arm64 word_at) start parts t n h ∙ goes_by (at t n h) (found_by t n h) to_close is_call)) (by_moved back))))
-      | inr (inr (inr (inr (inr (inr second))))) ↦ absurd (never_second now from_origin landed t (at t n h) is_at second)
+      | inr (inr (inr (inr (inr (inr (inl _)))))) ↦ ?
+      | inr (inr (inr (inr (inr (inr (inr second)))))) ↦ absurd (never_second now from_origin landed t (at t n h) is_at second)
     ]
       where
         -- The kernel looks at the table in one access, so a mapping without one has been refused.
@@ -1937,7 +1955,8 @@ mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider m
                   owed_there = put_other walked.owed_then t nothing_owed;
                   is_tabled = still_tabled host walked.is_tabled (quiet_move (walked_of shut.moved) shut.none_given);
                 }
-            | inr (inr (inr (inr (inr (inr second))))) ↦ absurd (never_second mid to_mid walked.moved.is_landed t (at t last h) is_there second)
+            | inr (inr (inr (inr (inr (inr (inl _)))))) ↦ ?
+            | inr (inr (inr (inr (inr (inr (inr second)))))) ↦ absurd (never_second mid to_mid walked.moved.is_landed t (at t last h) is_there second)
           ]
 
   -- ### An access
