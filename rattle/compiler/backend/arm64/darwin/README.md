@@ -549,10 +549,11 @@ two don't contradict each other. That kernel shows nothing about macOS.
 **Whole calls by name.** `lemmas/NamedRows.antt` proves that MIR's call of a
 row that `Behaves` covers does what MIR says of it, by the routine that calls by name, where there is room for the
 row's function. `lemmas/NamedMoves.antt` and `NamedExit.antt` prove the same of `read`, `write` and `exit`, where
-libSystem is as `IsDarwin` says. `read` and `write` take two assumptions more, `read_answers` and `write_answers` of
-`specs/Assumed.antt`: each answers with a `long`, the count or -1 with the number in `errno`. The same record has
-`IsReporting`, for `report`, which nothing uses yet. A program that calls `pread` isn't covered. Neither is one with
-threads, a vectored call, a message or `report`.
+libSystem is as `IsDarwin` says. They and `report` take one assumption more, of `specs/Assumed.antt`: **`read`, `write`
+and `report`'s `write$NOCANCEL` each answer with a `long`, a success below 2^63 or the word -1** (`read_answers`,
+`write_answers` and `IsReporting`), and `report` that what libSystem is asked is MIR's `report`
+(`specs/Reporting.antt`; the trace has `EIO` for a failed report whatever macOS answered). A program that calls `pread`
+isn't covered. Neither is one with threads, a vectored call or a message.
 
 `lemmas/NamedProgram.antt` proves the theorem about a whole program that makes these calls
 (`named_program_follows`): the process does what the MIR says. It has the premises in a table at its head, and no
