@@ -14,12 +14,12 @@
 #                 each crate's shims as an rlib, and one staticlib root over them all.
 #   5. c          clang -arch arm64 -O2 -c for each c: file.
 #   6. link       `rattle link --unproved --target aarch64-macos` (a Mach-O object with `_main`).
-#   7. mac-link   cc -arch arm64 linked.o shim.o threads.o C-objects librattle_foreign.a, then codesign -v.
+#   7. mac-link   cc -arch arm64 linked.o [shim.o] [threads.o] C-objects librattle_foreign.a, then codesign -v; a C
+#                 file of the runtime's only if something names it (c_halves.py). Says the route that the file got.
 #                 With --self-link, P5.1's writer instead of cc (see README: what it cannot carry).
-# With --prove, the proof driver (tools/prove/rattle-prove) proves the Rattle crates and compiles them itself, std with
-# the feature it was proved with (std/linux-calls: Linux's calls, through the runtime's shim). Step 2 is skipped.
-# Without Rust or C, OUT is what the driver's verdict compiled from the MIR that it checked; with them, the driver
-# compiles the sources, and steps 3 to 7 link its objects (and its C half) with theirs.
+# With --prove, the proof driver (tools/prove/rattle-prove) proves the Rattle crates, the Mac's std among them. Step 2
+# is skipped. Without Rust or C, OUT is what the driver's verdict compiled from the MIR that it checked; with them, the
+# driver compiles the sources, and steps 3 to 7 link its objects (and its C half) with theirs.
 #
 # Options:
 #   -o OUT                 the executable (required)
@@ -188,6 +188,12 @@ else  # the driver compiles the Rattle crates into its own work folder and cache
 fi
 
 # --- 1. plan ----------------------------------------------------------------------------------------
+# A Mac's std is library/std with std/macos in front of it (lay_std.py), laid in the work folder.
+given_library=$library
+if [ -d "$library/std/macos" ]; then
+  python3 -B "$here/lay_std.py" "$work/library" "$library" || die "can't lay the Mac's std from $library"
+  library=$work/library
+fi
 program=$(python3 "$here/crates.py" plan "$crates" "$library" "$work") || exit 1
 plan=$work/plan.json
 q() { python3 -c "import json,sys; p=json.load(open('$plan')); $1"; }
@@ -259,15 +265,14 @@ fi
 
 # --- 0. --prove: the driver proves the Rattle crates, and OUT is built from what it proved --------------------
 # The driver gets the Rattle crates only, as `NAME=FOLDER,DEPENDENCY...` with the library's left out; Rust and C
-# crates are never proved. It compiles the Rattle crates itself, and std with the --feature it was proved with. selfbuild's store is not used under --prove:
-# its std is the unproved one, which calls libSystem directly.
+# crates are never proved. It compiles the Rattle crates itself. selfbuild's store is not used under --prove.
 rust_importers=$(for r in $(q 'print(" ".join(r["root"] for r in p["rattle"] if not r["library"]))'); do
   grep -rlqs 'extern "Rust"' "$(dirname "$r")" && echo "$r"; done)
 proved_objects=
 if [ $prove = 1 ]; then
   fail_prove() { echo "error: --prove: $*" >&2; exit 5; }
-  [ "$(cd "$library" && pwd -P)" = "$(cd "$tree/library" && pwd -P)" ] ||
-    fail_prove "the driver proves this tree's library ($tree/library), so --library $library can't be used with it"
+  [ "$(cd "$given_library" && pwd -P)" = "$(cd "$tree/library" && pwd -P)" ] ||
+    fail_prove "the driver proves this tree's library ($tree/library), so --library $given_library can't be used with it"
   [ ${#axioms[@]} = 0 ] || fail_prove "rattle-prove takes a crate's axioms from its BUILD.bazel (axioms = [...]), not from --axiom"
   if [ -z "${RATTLE_PROVE:-}" ]; then
     for c in "$tree"/tools/prove/rattle-prove "$(command -v rattle-prove)"; do
@@ -370,10 +375,8 @@ if [ $prove = 1 ]; then
     check_with_rustc
     exit 0
   fi
-  std_note=" (std with --feature std/linux-calls: its system calls go through the runtime's shim)"
   if [ $foreign$validate != 00 ]; then
     [ -s "$proved_objects" ] || fail_prove "the driver listed no objects ($proved_objects)"
-    awk -F '\t' '$1 == "crate" && $2 == "std" { found = 1 } END { exit !found }' "$proved_objects" || std_note=
   fi
   if [ $foreign = 0 ]; then
     [ -x "$proved" ] || fail_prove "the driver wrote no executable $proved"
@@ -408,10 +411,10 @@ with open(sys.argv[1]) as report, open(sys.argv[2], "rb") as image, open(sys.arg
     # The record of the program's SHA-256, which `shasum -a 256 -c` reads from the program's folder.
     [ ! -e "$proved.sha256" ] || cp "$proved.sha256" "$out.sha256" || die "can't write $out.sha256"
     if [ "$validate" = 1 ]; then
-      say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for$std_note;" \
+      say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for;" \
         "its objects: $proved_objects"
     else
-      say "proved: $out is the driver's executable, compiled from the MIR that the verdict verified$std_note;" \
+      say "proved: $out is the driver's executable, compiled from the MIR that the verdict verified;" \
         "no theorem covers the file or the runtime in C"
     fi
     say "built $out in $(since "$t_all") s"
@@ -419,7 +422,7 @@ with open(sys.argv[1]) as report, open(sys.argv[2], "rb") as image, open(sys.arg
     check_with_rustc
     exit 0
   fi
-  say "proved: the driver compiled the Rattle crates$std_note and stopped before the link;" \
+  say "proved: the driver compiled the Rattle crates and stopped before the link;" \
     "steps 3 to 7 link its objects ($proved_objects) with the Rust and C ones"
 fi
 # proved_dir NAME: the driver's folder of a crate (NAME.rto, NAME.interface, NAME.rtc)
@@ -752,13 +755,18 @@ if [ $self_link = 0 ]; then
     say "about 1 GiB or more to link: ld gets -no_fixup_chains, since it crashes on 1 GiB of data without it"
   fi
 fi
-# threads.c is linked only if something names one of its functions: a program that C calls, or the older encoder's code.
-threads=()
-if [ -n "$(comm -12 <(nm -gUj "$mac/threads.o" | sort) <(nm -uj "$linked" "$mac/shim.o" ${entry:+"$entry"} ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"} 2>/dev/null | sort -u))" ]; then
-  threads=("$mac/threads.o")
-fi
+# shim.c and threads.c are linked each only if something names one of its functions (c_halves.py): a program that
+# calls no C, of its own or ours, is linked without them.
+halves_need=$(python3 "$here/c_halves.py" need "$mac/shim.o" "$mac/threads.o" "$linked" ${entry:+"$entry"} \
+  ${c_objects[@]+"${c_objects[@]}"} ${foreign_a:+"$foreign_a"}) || die "c_halves.py could not read the objects"
+halves=()
+while read -r half symbol from; do
+  [ -n "$half" ] || continue
+  halves+=("$mac/${half%.c}.o")
+  say "C half: $half, asked for by $symbol in $from"
+done <<< "$halves_need"
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" "$mac/shim.o" ${threads[@]+"${threads[@]}"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
+  ccline=(${CC:-cc} -arch arm64 ${large:+"$large"} "$linked" ${halves[@]+"${halves[@]}"} ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
@@ -770,7 +778,7 @@ else
   help=$({ "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1)
   case $help in *--entry*) is_new=1 ;; esac
   # P5.1's writer reads relocatable Mach-O objects only, so the staticlib's members are handed over one by one.
-  natives=("$mac/shim.o" ${threads[@]+"${threads[@]}"} ${c_objects[@]+"${c_objects[@]}"})
+  natives=(${halves[@]+"${halves[@]}"} ${c_objects[@]+"${c_objects[@]}"})
   if [ -n "$foreign_a" ]; then
     rm -rf "$work/members"
     python3 "$here/crates.py" unar "$foreign_a" "$work/members" > "$work/members.txt" || die "could not read $foreign_a"
@@ -811,6 +819,11 @@ else
     "(the writer binds every import to libSystem)"
 fi
 codesign -v "$out" 2> "$work/codesign.log" || { cat "$work/codesign.log" >&2; die "codesign -v rejects $out"; }
+# What the finished file has of C, read from it, and what was linked of the program's own.
+route=$(python3 "$here/c_halves.py" route "$mac/shim.o" "$mac/threads.o" "$out") || die "c_halves.py could not read $out"
+[ ${#c_objects[@]} = 0 ] || route="$route own-C"
+[ -z "$foreign_a" ] || route="$route Rust"
+say "route: $route"
 say "phase mac-link $(since "$t") s ($how); built $out in $(since "$t_all") s"
 if [ $prove = 1 ]; then
   say "proved: the Rattle part of $out is the driver's objects ($work/link.objects), the rest is Rust and C (trusted)"

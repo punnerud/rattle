@@ -1,0 +1,119 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Mac's system layer: the same names that `sys/linux.rt` gives, each a row of the table of macOS's calls
+//! (`os::macos`) or what a call of macOS's makes of it.
+
+use crate::io::ErrorKind;
+use crate::os::macos;
+
+
+/// The calls of `intrinsics`, which take raw pointers and sizes.
+pub(crate) mod raw {
+    pub(crate) use crate::intrinsics::{read, write};
+}
+
+pub(crate) use crate::os::macos::{exit as exit_group, getpid, getuid};
+
+/// The most bytes that one read or write asks for: Linux's kernel takes no more in one call and does a part, where
+/// macOS refuses more than `INT_MAX`.
+pub(crate) const MOST: usize = 0x7fff_f000;
+
+#[inline]
+pub(crate) fn most(size: usize) -> usize
+    ensures { result ≡ min size 0x7fff_f000 }
+    spec { λ run. limited_to (λ _ _. no_effects) this-clauses run }
+{
+    if size > MOST { MOST } else { size }
+}
+
+#[partial]
+#[unconfined]
+pub(crate) fn read(file: u32, buffer: &mut [u8]) -> isize
+    ensures same_length { length buffer.new ≡ length buffer.old }
+    ensures answer { specs.io.IsAnswer result }
+    ensures at_most { specs.streams.AtMost buffer.old (specs.io.decode Ok Err result) }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ _ _. call_named "read") this-clauses run }
+
+    requires io { 0 < length buffer.old }
+    always io { specs.io.Own (specs.sys.Reads file (length buffer.old) io.old) io.log }
+    ensures io {
+        (it : specs.sys.Reads file (length buffer.old) io.old io.new)
+        × specs.io.StartsWith buffer.new it.call
+        × (result ≡ it.call.result)
+    }
+{
+    let size = most(buffer.len());
+    macos::read(file, &mut buffer[..size])
+}
+
+#[partial]
+#[unconfined]
+pub(crate) fn write(file: u32, bytes: &[u8]) -> isize
+    ensures answer { specs.io.IsAnswer result }
+    ensures at_most { specs.streams.AtMost bytes.now (specs.io.decode Ok Err result) }
+    panics_only_if { ⊥ }
+    spec { λ run. limited_to (λ _ file _. call_on "write" file) this-clauses run }
+
+    requires io { 0 < length bytes.now }
+    always io { specs.io.Own (specs.sys.Writes file bytes.now io.old) io.log }
+    ensures io {
+        (it : specs.sys.Writes file bytes.now io.old io.new)
+        × (result ≡ it.call.result)
+    }
+{
+    let size = most(bytes.len());
+    macos::write(file, &bytes[..size])
+}
+
+/// The error of a descriptor that would wait.
+pub(crate) const WOULD_BLOCK: u16 = 35;
+
+/// The kind of the error that macOS gives this number, from `<sys/errno.h>`.
+pub(crate) fn kind_of(code: i32) -> ErrorKind
+    ensures { specs.errors.IsKindOf (specs.io.error_number (Some code)) result }
+    spec { λ run. limited_to (λ _ _. no_effects) this-clauses run }
+{
+    match code {
+        1 => ErrorKind::PermissionDenied,
+        2 => ErrorKind::NotFound,
+        4 => ErrorKind::Interrupted,
+        7 => ErrorKind::ArgumentListTooLong,
+        11 => ErrorKind::Deadlock,
+        12 => ErrorKind::OutOfMemory,
+        13 => ErrorKind::PermissionDenied,
+        16 => ErrorKind::ResourceBusy,
+        17 => ErrorKind::AlreadyExists,
+        18 => ErrorKind::CrossesDevices,
+        20 => ErrorKind::NotADirectory,
+        21 => ErrorKind::IsADirectory,
+        22 => ErrorKind::InvalidInput,
+        26 => ErrorKind::ExecutableFileBusy,
+        27 => ErrorKind::FileTooLarge,
+        28 => ErrorKind::StorageFull,
+        29 => ErrorKind::NotSeekable,
+        30 => ErrorKind::ReadOnlyFilesystem,
+        31 => ErrorKind::TooManyLinks,
+        32 => ErrorKind::BrokenPipe,
+        35 => ErrorKind::WouldBlock,
+        45 => ErrorKind::Unsupported,
+        48 => ErrorKind::AddrInUse,
+        49 => ErrorKind::AddrNotAvailable,
+        50 => ErrorKind::NetworkDown,
+        51 => ErrorKind::NetworkUnreachable,
+        53 => ErrorKind::ConnectionAborted,
+        54 => ErrorKind::ConnectionReset,
+        57 => ErrorKind::NotConnected,
+        60 => ErrorKind::TimedOut,
+        61 => ErrorKind::ConnectionRefused,
+        63 => ErrorKind::InvalidFilename,
+        65 => ErrorKind::HostUnreachable,
+        66 => ErrorKind::DirectoryNotEmpty,
+        69 => ErrorKind::QuotaExceeded,
+        70 => ErrorKind::StaleNetworkFileHandle,
+        78 => ErrorKind::Unsupported,
+        102 => ErrorKind::Unsupported,
+        _ => ErrorKind::Uncategorized,
+    }
+}

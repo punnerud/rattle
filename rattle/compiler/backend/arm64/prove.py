@@ -334,7 +334,7 @@ def theorems_needed(crates):
 
 
 def words_of(out, crate, step, words, end):
-    target = [] if step == "logic" else ["--target", "x86_64-linux"]
+    target = ["--target", "x86_64-linux"]  # the logic step too, since the list of libraries is the target's
     return [step, *target, "--library-crates", ",".join(LIBRARY), "--crate-name", crate, "--output", f"{out}/{end}", *words]
 
 

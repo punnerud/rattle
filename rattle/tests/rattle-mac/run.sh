@@ -35,7 +35,10 @@ while IFS=$'\t' read -r name crates status stdout options; do
   if [ "$stdout" = - ]; then out=same; [ -s "$work/$name/run/stdout" ] && out=differs
   else out=differs; cmp -s "$work/$name/run/stdout" "$here/$stdout" && out=same; fi
   check=; [ -f "$work/$name/build/check.tsv" ] && check="; rustc: $(cut -f 2,3 "$work/$name/build/check.tsv")"
-  verdict=PASS; [ "$got" = "$status" ] && [ $out = same ] && [ $built = 0 ] || { verdict=FAIL; failed=1; }
+  route=$(sed -n 's/^rattle-mac: route: //p' "$work/$name.build.log" | tail -1)
+  check="; linked: ${route:-?}$check"
+  must=0; case $name in plain-*) [ "${route:-?}" = plain ] || must=1 ;; esac
+  verdict=PASS; [ "$must" = 0 ] && [ "$got" = "$status" ] && [ $out = same ] && [ $built = 0 ] || { verdict=FAIL; failed=1; }
   printf '%-30s %s  status %s (wanted %s), stdout %s, build %s s%s\n' "$name" "$verdict" "$got" "$status" "$out" "$secs" "$check"
 done < "$here/expected.tsv"
 exit $failed
