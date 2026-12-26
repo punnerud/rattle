@@ -1,0 +1,496 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The addresses from the limit on, out of the way.** No word loads or stores there, but the graph of a run may say what was there at
+-- first, and the gates of the started threads (`Granting`) are there and must hold 0. Here is the same run over the graph whose
+-- addresses `parts.limit + i` are at `parts.limit + 4 * i`: each three in four from the limit on are then free, the gates among them.
+-- Loads, stores, values and order are the same, so what holds of this run holds of the first.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Arm64.State use Registers
+from Rattle.arm64_order.specs.Graph use
+    Graph, IsAllowed, IsFormed, Misses, Ob, Observed, Overwrites, Pair, ReadsFrom, after_acquire, after_fence, after_load_fence, after_swap,
+    before_fence, before_load_fence, before_release, depended, in_one, in_the_call, missed, overwritten, pthread_create_starts,
+    release_acquire, same_place, seen, swaps, then_ob, up_to
+from Rattle.arm64_order.specs.Lemmas.ByWords use ByWords, has_of_words, is_run_of_words, of_words, run_of_words
+from Rattle.arm64_order.specs.Lemmas.GatedRun use FromRun
+from Rattle.arm64_order.specs.Lemmas.Machine use There
+from Rattle.arm64_order.specs.Lemmas.OfRun use HasEvents, IsRun, Run, does_here, in_all
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64, spawns_at
+from Rattle.arm64_order.specs.Lemmas.Places use holds
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, Does, both_true, code, laws, loads, quiet, remakes, stores, touches, updates
+from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts, nobody, one_more
+from Rattle.arm64_order.specs.Lemmas.Granting use opens
+from Rattle.arm64_order.specs.Lemmas.Kept use next_writes
+from Rattle.arm64_order.specs.Lemmas.Paired use Loose, Races
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Allowed, Code, History, State, and_next, at_first, begins, giving, or_else, put, put2, replaced, run, step, then
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Logic use ◌⊎◌, inl, inr
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- No byte of an access is from the limit on.
+pub is_below : (limit : ℕ) (d : Does) (a : ℕ) → in_all limit d a ≡ true → ltb a limit ≡ true
+is_below _ quiet _ wrong = grind only wrong
+is_below limit (loads _ _ _) a it = (both_true (ltb a limit) _ it).0
+is_below limit (stores _ _ _) a it = (both_true (ltb a limit) _ it).0
+is_below limit (updates _ _) a it = (both_true (ltb a limit) _ it).0
+is_below limit (remakes _ _) a it = (both_true (ltb a limit) _ it).0
+
+mod _ (limit : ℕ) where
+  abbrev pub moved : ℕ → ℕ
+  moved a = cond (ltb a limit) a (limit + 4 * (a - limit))
+
+  pub moved_low : (a : ℕ) → ltb a limit ≡ true → moved a ≡ a
+  moved_low a is = ap (λ b. cond b a (limit + 4 * (a - limit))) is
+
+  pub moved_high : (a : ℕ) → ltb a limit ≡ false → moved a ≡ limit + 4 * (a - limit)
+  moved_high a is = ap (λ b. cond b a (limit + 4 * (a - limit))) is
+
+  pub moved_once : (a b : ℕ) → moved a ≡ moved b → a ≡ b
+  moved_once a b same = go (ltb a limit) refl (ltb b limit) refl
+    where
+      go : (x : Bool) → ltb a limit ≡ x → (y : Bool) → ltb b limit ≡ y → a ≡ b
+      go true one true two = sym (moved_low a one) ∙ same ∙ moved_low b two
+      go true one false two =
+          let is : a ≡ limit + 4 * (b - limit) = sym (moved_low a one) ∙ same ∙ moved_high b two in
+          let low : a < limit = grind_qf only one in
+          absurd (omega only (is, low))
+      go false one true two =
+          let is : limit + 4 * (a - limit) ≡ b = sym (moved_high a one) ∙ same ∙ moved_low b two in
+          let low : b < limit = grind_qf only two in
+          absurd (omega only (is, low))
+      go false one false two =
+          let is : limit + 4 * (a - limit) ≡ limit + 4 * (b - limit) = sym (moved_high a one) ∙ same ∙ moved_high b two in
+          let one_high : limit ≤ a = grind_qf only one in
+          let two_high : limit ≤ b = grind_qf only two in
+          omega only (is, one_high, two_high)
+
+  -- What memory holds at first: as it was below the limit, and at the moved addresses what was where they come from.
+  abbrev pub cleared : (ram : (address : ℕ) → ℕ) (a : ℕ) → ℕ
+  cleared ram a = cond (ltb a limit) (ram a) (cond (ltb 0 ((a - limit) % 4)) 0 (ram (limit + (a - limit) / 4)))
+
+  pub cleared_low : (ram : (address : ℕ) → ℕ) (a : ℕ) → a < limit → cleared ram a ≡ ram a
+  cleared_low ram a low =
+      let is : ltb a limit ≡ true = grind_qf only low in
+      ap (λ b. cond b (ram a) (cond (ltb 0 ((a - limit) % 4)) 0 (ram (limit + (a - limit) / 4)))) is
+
+  pub cleared_moved : (ram : (address : ℕ) → ℕ) (a : ℕ) → cleared ram (moved a) ≡ ram a
+  cleared_moved ram a = go (ltb a limit) refl
+    where
+      go : (x : Bool) → ltb a limit ≡ x → cleared ram (moved a) ≡ ram a
+      go true is = ap (cleared ram) (moved_low a is) ∙ cleared_low ram a (grind_qf only is)
+      go false is =
+          let high : limit ≤ a = grind_qf only is in
+          let to : ℕ = limit + 4 * (a - limit) in
+          let above : ltb to limit ≡ false = grind_qf only high in
+          let none : (to - limit) % 4 ≡ 0 = omega in
+          let back : limit + (to - limit) / 4 ≡ a = omega only (high) in
+          ap (cleared ram) (moved_high a is)
+          ∙ ap (λ b. cond b (ram to) (cond (ltb 0 ((to - limit) % 4)) 0 (ram (limit + (to - limit) / 4)))) above
+          ∙ ap (λ m. cond (ltb 0 m) 0 (ram (limit + (to - limit) / 4))) none
+          ∙ ap ram back
+
+  -- The words between, four apart from the moved ones, hold 0.
+  pub cleared_free : (ram : (address : ℕ) → ℕ) (t : ℕ) → cleared ram (limit + 4 * t + 1) ≡ 0
+  cleared_free ram t =
+      let at : ℕ = limit + 4 * t + 1 in
+      let above : ltb at limit ≡ false = grind_qf in
+      let one : (at - limit) % 4 ≡ 1 = omega in
+      let off : ltb 0 ((at - limit) % 4) ≡ true = ap (ltb 0) one in
+      ap (λ b. cond b (ram at) (cond (ltb 0 ((at - limit) % 4)) 0 (ram (limit + (at - limit) / 4)))) above
+      ∙ ap (λ b. cond b 0 (ram (limit + (at - limit) / 4))) off
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (g : Graph)
+    (r : Run (arm64 word_at) start parts g) (is_run : IsRun (arm64 word_at) start parts g r) (ram : (address : ℕ) → ℕ)
+    (has : HasEvents (arm64 word_at) start parts g r ram (spawns_at word_at))
+    (is_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts g r is_run ram has t j))
+    (is_dependency : (load store : ℕ) → Dec (ByWords word_at start parts g r is_run ram has is_known load store)) where
+  abbrev pub its_graph : Graph
+  its_graph = record g { location = λ x. moved parts.limit (g.location x); }
+
+  abbrev pub its_ram : (address : ℕ) → ℕ
+  its_ram = cleared parts.limit ram
+
+  abbrev pub its_run : Run (arm64 word_at) start parts its_graph
+  its_run = record {
+    ran = r.ran;
+    before = r.before;
+    load = r.load;
+    store = r.store;
+    piece_of = r.piece_of;
+    stores_too = r.stores_too;
+  }
+
+  abbrev pub its_is_run : IsRun (arm64 word_at) start parts its_graph its_run
+  its_is_run = record {
+    begins = is_run.begins;
+    goes_on = is_run.goes_on;
+    from_the_start = is_run.from_the_start;
+    is_known = is_run.is_known;
+    has_all = is_run.has_all;
+    has_once = is_run.has_once;
+    not_empty = is_run.not_empty;
+    orders_alone = is_run.orders_alone;
+  }
+
+  -- What a step loads or stores is below the limit, and there the addresses are where they were.
+  pub stays : (t n a : ℕ) → in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true → moved parts.limit a ≡ a
+  stays t n a it = moved_low parts.limit a (is_below parts.limit _ a it)
+
+  abbrev pub its_events : HasEvents (arm64 word_at) start parts its_graph its_run its_ram (spawns_at word_at)
+  its_events = record {
+    loads_it = λ t n a ran does low.
+        let (loads_there, kind, at) = has.loads_it t n a ran does low in
+        let (thread, slot, place) = at in
+        (loads_there, kind, (thread, slot, ap (moved parts.limit) place ∙ stays t n a low));
+    stores_it = λ t n a ran does low.
+        let (stores_there, kind, at, value) = has.stores_it t n a ran does low in
+        let (thread, slot, place) = at in
+        (stores_there, kind, (thread, slot, ap (moved parts.limit) place ∙ stays t n a low), value);
+    loads_by = has.loads_by;
+    stores_by = has.stores_by;
+    which_store = has.which_store;
+    leaves_it = has.leaves_it;
+    belongs = λ x stores_x later.
+        let (t, n, ran, does, low, is) = has.belongs x stores_x later in
+        let same : moved parts.limit (g.location x) ≡ g.location x = stays t n (g.location x) low in
+        (t, n, ran, does, subst⁻¹ (λ a. in_all parts.limit (does_here (arm64 word_at) start parts g r t n) a ≡ true) same low,
+          ap (r.store t n) same ∙ is);
+    starts_with = λ x stores_x first. has.starts_with x stores_x first ∙ sym (cleared_moved parts.limit ram (g.location x));
+    loads_belong = has.loads_belong;
+    starts_it = has.starts_it;
+    started_from = has.started_from;
+    one_load = has.one_load;
+    one_store = has.one_store;
+    fences_it = has.fences_it;
+    fenced_by = has.fenced_by;
+    always_stores = has.always_stores;
+    is_fenced_before = has.is_fenced_before;
+    is_fenced_after = has.is_fenced_after;
+  }
+
+  abbrev pub its_known : (t j : ℕ) → Dec (There (arm64 word_at) start parts its_graph its_run its_is_run its_ram its_events t j)
+  its_known = is_known
+
+  abbrev pub ByThese : (load store : ℕ) → Type 0
+  ByThese = ByWords word_at start parts its_graph its_run its_is_run its_ram its_events its_known
+
+  abbrev pub ByGiven : (load store : ℕ) → Type 0
+  ByGiven = ByWords word_at start parts g r is_run ram has is_known
+
+  pub to_these : (l s : ℕ) → ByGiven l s → ByThese l s
+  to_these _ _ it = record {
+    thread = it.thread;
+    from = it.from;
+    to = it.to;
+    loaded = it.loaded;
+    stored = it.stored;
+    is_there = it.is_there;
+    does_store = it.does_store;
+    is_plain = it.is_plain;
+    does_read = it.does_read;
+    does_cover = it.does_cover;
+    is_load = it.is_load;
+    is_store = it.is_store;
+    needs = it.needs;
+    no_call = it.no_call;
+  }
+
+  pub to_given : (l s : ℕ) → ByThese l s → ByGiven l s
+  to_given _ _ it = record {
+    thread = it.thread;
+    from = it.from;
+    to = it.to;
+    loaded = it.loaded;
+    stored = it.stored;
+    is_there = it.is_there;
+    does_store = it.does_store;
+    is_plain = it.is_plain;
+    does_read = it.does_read;
+    does_cover = it.does_cover;
+    is_load = it.is_load;
+    is_store = it.is_store;
+    needs = it.needs;
+    no_call = it.no_call;
+  }
+
+  abbrev pub decided : (l s : ℕ) → Dec (ByGiven l s) → Dec (ByThese l s)
+  decided l s (yes it) = yes (to_these l s it)
+  decided l s (no isn't) = no (λ it. isn't (to_given l s it))
+
+  abbrev pub its_dependency : (load store : ℕ) → Dec (ByThese load store)
+  its_dependency l s = decided l s (is_dependency l s)
+
+  same_holds : (l s : ℕ) (d : Dec (ByGiven l s)) → holds (decided l s d) ≡ holds d
+  unfolding holds
+  same_holds _ _ (yes _) = refl
+  same_holds _ _ (no _) = refl
+
+  abbrev Cleared_ : Graph
+  Cleared_ = of_words word_at start parts its_graph its_run its_is_run its_ram its_events its_known its_dependency
+
+  abbrev Given : Graph
+  Given = of_words word_at start parts g r is_run ram has is_known is_dependency
+
+  -- The rules that look at an address, from one graph to the other.
+  back_from : {w l : ℕ} → ReadsFrom Cleared_ w l → ReadsFrom Given w l
+  back_from (stores_w, loads_l, source, place) = (stores_w, loads_l, source, moved_once parts.limit _ _ place)
+
+  back_over : {v w : ℕ} → Overwrites Cleared_ v w → Overwrites Given v w
+  back_over (stores_v, stores_w, place, older) = (stores_v, stores_w, moved_once parts.limit _ _ place, older)
+
+  back_misses : {l w : ℕ} → Misses Cleared_ l w → Misses Given l w
+  back_misses (one, two) = (back_from one, back_over two)
+
+  back_pair : {l w : ℕ} → Pair Cleared_ l w → Pair Given l w
+  back_pair (in_l, in_w, kind_l, kind_w, thread, slot, place) =
+      (in_l, in_w, kind_l, kind_w, thread, slot, moved_once parts.limit _ _ place)
+
+  to_pair : {l w : ℕ} → Pair Given l w → Pair Cleared_ l w
+  to_pair (in_l, in_w, kind_l, kind_w, thread, slot, place) =
+      (in_l, in_w, kind_l, kind_w, thread, slot, ap (moved parts.limit) place)
+
+  back_seen : {x y : ℕ} → Observed Cleared_ x y → Observed Given x y
+  back_seen (how, apart) = (elim how [
+    | inl one ↦ inl (back_from one)
+    | inr (inl two) ↦ inr (inl (back_misses two))
+    | inr (inr three) ↦ inr (inr (back_over three))
+  ], apart)
+
+  back_ob : {x y : ℕ} → Ob Cleared_ x y → Ob Given x y
+  back_ob (seen a b) = seen (back_from a) b
+  back_ob (missed a b) = missed (back_misses a) b
+  back_ob (overwritten a b) = overwritten (back_over a) b
+  back_ob (in_one a b c) = in_one (back_seen a) b c
+  back_ob (same_place a b c d e f) = same_place a b c (moved_once parts.limit _ _ d) e f
+  back_ob (in_the_call it) = in_the_call it
+  back_ob (swaps a) = swaps (back_pair a)
+  back_ob (before_release a b c) = before_release a b c
+  back_ob (after_acquire a b c) = after_acquire a b c
+  back_ob (release_acquire a b c d) = release_acquire a b c d
+  back_ob (after_swap a by b c) = after_swap (back_pair a) by b c
+  back_ob (before_fence a b c) = before_fence a b c
+  back_ob (after_fence a b c) = after_fence a b c
+  back_ob (before_load_fence a b c) = before_load_fence a b c
+  back_ob (after_load_fence a b c) = after_load_fence a b c
+  back_ob (depended a b c d) = depended a b c (sym (same_holds _ _ (is_dependency _ _)) ∙ d)
+  back_ob (then_ob a b) = then_ob (back_ob a) (back_ob b)
+  back_ob (pthread_create_starts a b c d) = pthread_create_starts a b c d
+
+  pub its_formed : IsFormed Given → IsFormed Cleared_
+  its_formed formed = record {
+    initial_apart = formed.initial_apart;
+    initial_first = λ x y stores_x first over. formed.initial_first x y stores_x first (back_over over);
+    has_source = λ l loads_l.
+        let (stores_w, loads_there, source, place) = formed.has_source l loads_l in
+        (stores_w, loads_there, source, ap (moved parts.limit) place);
+    are_distinct = λ v w stores_v stores_w place version.
+        formed.are_distinct v w stores_v stores_w (moved_once parts.limit _ _ place) version;
+    are_paired = λ l w loads_l stores_w thread slot place.
+        to_pair (formed.are_paired l w loads_l stores_w thread slot (moved_once parts.limit _ _ place));
+    has_load = λ w in_w swap. let (l, pair) = formed.has_load w in_w swap in (l, to_pair pair);
+    stores_once = λ v w stores_v stores_w later thread slot place.
+        formed.stores_once v w stores_v stores_w later thread slot (moved_once parts.limit _ _ place);
+    one_access = formed.one_access;
+  }
+
+  pub its_allowed : IsAllowed Given → IsAllowed Cleared_
+  its_allowed allowed = record {
+    external = λ x it. allowed.external x (back_ob it);
+    not_later = λ l w from thread slot. allowed.not_later l w (back_from from) thread slot;
+    not_missed = λ w l before misses. allowed.not_missed w l before (back_misses misses);
+    not_reversed = λ v w before over. allowed.not_reversed v w before (back_over over);
+    atomic = λ l v w pair misses over own.
+        allowed.atomic l v w (back_pair pair) (back_misses misses) (back_over over) (λ o one two.
+          own o (to_misses one) (to_over two));
+  }
+    where
+      to_over : {v w : ℕ} → Overwrites Given v w → Overwrites Cleared_ v w
+      to_over (stores_v, stores_w, place, older) = (stores_v, stores_w, ap (moved parts.limit) place, older)
+
+      to_from : {w l : ℕ} → ReadsFrom Given w l → ReadsFrom Cleared_ w l
+      to_from (stores_w, loads_l, source, place) = (stores_w, loads_l, source, ap (moved parts.limit) place)
+
+      to_misses : {l w : ℕ} → Misses Given l w → Misses Cleared_ l w
+      to_misses (one, two) = (to_from one, to_over two)
+
+  mod _ (formed : IsFormed Given) (size : ℕ) (is_size : Given.size ≡ up_to size)
+      (asked : FromRun word_at start parts Given (run_of_words word_at start parts g r is_run ram has is_known is_dependency)
+        (is_run_of_words word_at start parts g r is_run ram has is_known is_dependency) ram
+        (has_of_words word_at start parts g r is_run ram has is_known is_dependency) formed size is_size) where
+    pub its_asked : FromRun word_at start parts Cleared_
+        (run_of_words word_at start parts its_graph its_run its_is_run its_ram its_events its_known its_dependency)
+        (is_run_of_words word_at start parts its_graph its_run its_is_run its_ram its_events its_known its_dependency) its_ram
+        (has_of_words word_at start parts its_graph its_run its_is_run its_ram its_events its_known its_dependency)
+        (its_formed formed) size is_size
+    its_asked = record {
+      never_first = asked.never_first;
+      no_attributes = asked.no_attributes;
+      barrier_at = asked.barrier_at;
+      is_form = asked.is_form;
+      to_call = asked.to_call;
+      to_link = asked.to_link;
+      child_begins = asked.child_begins;
+    }
+
+-- ## Turns don't look above the limit
+
+-- Two memories at first that agree below the limit give the same turns: what a thread loads and what it may do next.
+mod _ (the_code : Code) (limit : ℕ) (one two : (address : ℕ) → ℕ) (agree : (a : ℕ) → a < limit → one a ≡ two a)
+    (reads_low : (t j a : ℕ) (now : History) → the_code.reads t j now a ≡ true → a < limit) where
+  pub record SameTurns (turns : List ℕ) : Type 0 where
+    pub slot : (run the_code one turns).slot ≡ (run the_code two turns).slot
+    pub gave : (run the_code one turns).gave ≡ (run the_code two turns).gave
+    pub writer : (run the_code one turns).writer ≡ (run the_code two turns).writer
+    pub from : (run the_code one turns).from ≡ (run the_code two turns).from
+    pub time : (run the_code one turns).time ≡ (run the_code two turns).time
+    pub now : (run the_code one turns).now ≡ (run the_code two turns).now
+    pub memory : (a : ℕ) → a < limit → (run the_code one turns).memory a ≡ (run the_code two turns).memory a
+
+  -- What the next access of a thread gives, in two states that agree below the limit.
+  pub same_giving : (t : ℕ) (s u : State) → s.slot ≡ u.slot → s.gave ≡ u.gave → ((a : ℕ) → a < limit → s.memory a ≡ u.memory a)
+      → giving the_code one t s ≡ giving the_code two t u
+  unfolding giving
+  same_giving t s u slot gave memory = fun_ext λ a.
+      let given : Bool = the_code.reads t (s.slot t) (s.gave t) a in
+      ap (λ b. cond b (s.memory a) 0) (refl {a = given})
+      ∙ go given refl
+      ∙ ap (λ sl. cond (the_code.reads t (sl t) (s.gave t) a) (u.memory a) 0) slot
+      ∙ ap (λ gv. cond (the_code.reads t (u.slot t) (gv t) a) (u.memory a) 0) gave
+    where
+      go : {a : ℕ} → (b : Bool) → the_code.reads t (s.slot t) (s.gave t) a ≡ b
+          → cond b (s.memory a) 0 ≡ cond (the_code.reads t (s.slot t) (s.gave t) a) (u.memory a) 0
+      go {a} true is = memory a (reads_low t (s.slot t) a (s.gave t) is) ∙ ap (λ b. cond b (u.memory a) 0) (sym is)
+      go {a} false is = ap (λ b. cond b (u.memory a) 0) (sym is)
+
+  pub same_next : (t : ℕ) (s u : State) → s.slot ≡ u.slot → s.gave ≡ u.gave → ((a : ℕ) → a < limit → s.memory a ≡ u.memory a)
+      → and_next the_code one t s ≡ and_next the_code two t u
+  unfolding and_next
+  same_next t s u slot gave memory =
+      ap (λ h. put (s.gave t) (s.slot t) h) (same_giving t s u slot gave memory)
+      ∙ ap (λ sl. put (s.gave t) (sl t) (giving the_code two t u)) slot
+      ∙ ap (λ gv. put (gv t) (u.slot t) (giving the_code two t u)) gave
+
+  pub same_turns : (turns : List ℕ) → SameTurns turns
+  unfolding run begins step
+  same_turns [] = record {
+    slot = refl;
+    gave = refl;
+    writer = refl;
+    from = refl;
+    time = refl;
+    now = refl;
+    memory = agree;
+  }
+  same_turns (t ∷ turns) =
+      let it = same_turns turns in
+      let s = run the_code one turns in
+      let u = run the_code two turns in
+      let next = same_next t s u it.slot it.gave it.memory in
+      let written : (a : ℕ) → the_code.writes t (s.slot t) (and_next the_code one t s) a
+          ≡ the_code.writes t (u.slot t) (and_next the_code two t u) a =
+        λ a. ap (λ sl. the_code.writes t (sl t) (and_next the_code one t s) a) it.slot
+          ∙ ap (λ h. the_code.writes t (u.slot t) h a) next
+      in
+      record {
+        slot = ap (λ sl. put sl t (suc (sl t))) it.slot;
+        gave = ap (λ gv. put gv t (and_next the_code one t s)) it.gave ∙ ap (put u.gave t) next;
+        writer = fun_ext λ a.
+            ap (λ w. replaced w (some (t, s.slot t)) (s.writer a)) (written a)
+            ∙ ap (λ sl. replaced (the_code.writes t (u.slot t) (and_next the_code two t u) a) (some (t, sl t)) (s.writer a)) it.slot
+            ∙ ap (λ wr. replaced (the_code.writes t (u.slot t) (and_next the_code two t u) a) (some (t, u.slot t)) (wr a)) it.writer;
+        from = ap (λ f. put2 f t (s.slot t) s.writer) it.from
+          ∙ ap (λ sl. put2 u.from t (sl t) s.writer) it.slot
+          ∙ ap (put2 u.from t (u.slot t)) it.writer;
+        time = ap (λ tm. put2 tm t (s.slot t) s.now) it.time
+          ∙ ap (λ sl. put2 u.time t (sl t) s.now) it.slot
+          ∙ ap (put2 u.time t (u.slot t)) it.now;
+        now = ap suc it.now;
+        memory = λ a low.
+            ap (λ w. or_else w (s.memory a)) (written a)
+            ∙ ap (or_else (the_code.writes t (u.slot t) (and_next the_code two t u) a)) (it.memory a low);
+      }
+
+  pub same_allowed : (turns : List ℕ) → Allowed the_code one turns → Allowed the_code two turns
+  same_allowed _ at_first = at_first
+  same_allowed _ (then {turns = turns} {thread = t} allowed can) =
+      let it = same_turns turns in
+      then (same_allowed turns allowed)
+        (sym (ap (λ sl. the_code.can t (sl t) ((run the_code one turns).gave t)) it.slot
+              ∙ ap (λ gv. the_code.can t ((run the_code two turns).slot t) (gv t)) it.gave) ∙ can)
+
+-- ## The same of who is started and of races
+
+mod _ (word_at : (address : ℕ) → ℕ) (start : (thread : ℕ) → Registers) (parts : Parts) (bound : ℕ)
+    (one two : (address : ℕ) → ℕ) (agree : (a : ℕ) → a < parts.limit → one a ≡ two a) where
+  abbrev pub the_code : Code
+  the_code = code (arm64 word_at) start parts
+
+  pub loads_low : (t j a : ℕ) (now : History) → the_code.reads t j now a ≡ true → a < parts.limit
+  loads_low t j a now it = (laws (arm64 word_at) start parts).covers_low t j a now (the_code.reads_covered t j a now it)
+
+  pub turns_same : (turns : List ℕ) → SameTurns the_code parts.limit one two agree loads_low turns
+  turns_same turns = same_turns the_code parts.limit one two agree loads_low turns
+
+  pub allowed_same : (turns : List ℕ) → Allowed the_code one turns → Allowed the_code two turns
+  allowed_same turns allowed = same_allowed the_code parts.limit one two agree loads_low turns allowed
+
+  pub started_same : (turns : List ℕ) (t : ℕ) → IsStarted word_at start parts bound one turns t
+      → IsStarted word_at start parts bound two turns t
+  started_same turns t (u, j, g, done, opens_it, has) =
+      let same = turns_same turns in
+      (u, j, g, subst (λ slots. j < slots u) same.slot done,
+        subst (λ gave. opens word_at start parts bound u j (gave u) ≡ some g) same.gave opens_it, has)
+
+  pub starts_same : (turns : List ℕ) → Starts word_at start parts bound one turns → Starts word_at start parts bound two turns
+  starts_same _ nobody = nobody
+  starts_same _ (one_more {turns = turns} {thread = t} before which) =
+      one_more (starts_same turns before) (elim which [
+        | inl first ↦ inl first
+        | inr started ↦ inr (started_same turns t started)
+      ])
+
+  abbrev pub race_same : (turns : List ℕ) → Races the_code one (run the_code one turns) → Races the_code two (run the_code two turns)
+  race_same turns race =
+      let same = turns_same turns in
+      let s = run the_code one turns in
+      let u = run the_code two turns in
+      let writes : (t a : ℕ) → next_writes the_code one t s a ≡ next_writes the_code two t u a =
+        λ t a. ap (λ sl. the_code.writes t (sl t) (and_next the_code one t s) a) same.slot
+          ∙ ap (λ h. the_code.writes t (u.slot t) h a)
+              (same_next the_code parts.limit one two agree loads_low t s u same.slot same.gave same.memory)
+      in
+      let other = race.other in
+      let loose : Loose the_code two u race.one (u.slot race.one) other (u.slot other) =
+        subst (λ slots. Loose the_code two u race.one (slots race.one) other (slots other)) same.slot
+          (elim race.loose [
+            | inl plain ↦ inl (sym (ap (λ gave. the_code.is_atomic race.one (s.slot race.one) (gave race.one)) same.gave) ∙ plain)
+            | inr (inl plain) ↦ inr (inl (sym (ap (λ gave. the_code.is_atomic other (s.slot other) (gave other)) same.gave) ∙ plain))
+            | inr (inr (b, differ)) ↦ inr (inr (b, λ equal. differ (
+                  ap (λ gave. the_code.covers race.one (s.slot race.one) (gave race.one) b) same.gave ∙ equal
+                  ∙ sym (ap (λ gave. the_code.covers other (s.slot other) (gave other) b) same.gave))))
+          ])
+      in
+      record {
+        one = race.one;
+        other = other;
+        differ = race.differ;
+        address = race.address;
+        value = race.value;
+        writes = sym (writes race.one race.address) ∙ race.writes;
+        touches = elim race.touches [
+          | inl reads ↦ inl (
+              sym (ap (λ slots. the_code.reads other (slots other) (s.gave other) race.address) same.slot
+                  ∙ ap (λ gave. the_code.reads other (u.slot other) (gave other) race.address) same.gave)
+              ∙ reads)
+          | inr (n, it) ↦ inr (n, sym (writes other race.address) ∙ it)
+        ];
+        loose = loose;
+        one_can = sym (ap (λ slots. the_code.can race.one (slots race.one) (s.gave race.one)) same.slot
+            ∙ ap (λ gave. the_code.can race.one (u.slot race.one) (gave race.one)) same.gave) ∙ race.one_can;
+        other_can = sym (ap (λ slots. the_code.can other (slots other) (s.gave other)) same.slot
+            ∙ ap (λ gave. the_code.can other (u.slot other) (gave other)) same.gave) ∙ race.other_can;
+      }

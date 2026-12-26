@@ -1,0 +1,957 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Runs in turns of a program that starts threads are runs of the process.** In `Starts` turns each thread but the first has its turns
+-- after a turn of a call that started it, and the kernel gives the process's thread a number of its own, which needn't be the program's.
+-- So the process follows the code under a map `π`: its thread `t` runs the code's thread `π t` (`Renamed`).
+
+from Arm64.Decode use Instr, decode
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, is_for_call, macos, table_at, table_size, to_close, to_create
+from Rattle.arm64_order.specs.Lemmas.Dropped use IsStarted, Starts, nobody, one_more
+from Rattle.arm64_order.specs.Lemmas.Granting use gate_of, gates, opened_says, opens
+from Rattle.arm64_order.specs.Lemmas.OnArm64 use arm64
+from Rattle.arm64_order.specs.Lemmas.Kept use next_writes
+from Rattle.arm64_order.specs.Lemmas.Renamed use Alike, fenced_alike, parts_under, race_alike, race_alike_who, renumbered, start_alike, step_alike, words_looked, writes_alike
+from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code, state, state_first
+from Rattle.arm64_order.specs.Lemmas.Threads use
+    Allowed, Code, History, State, and_next, at_first, begins, gave_below, put, put_other, put_same, run, step, then
+from Rattle.arm64_processor.specs.Chip use HasWord
+from Rattle.arm64_theorems.specs.Lemmas.Counting use Unborn
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use
+    AnswersFit, CallsReach, FitsAt, Grants, HasPageCalls, IsAt, IsBegun, NeverComes, Stands, Turned, between, can_in, barrier_at, below_count, no_race_at, ready_here, stands_moved, turn
+from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes
+from Rattle.arm64_theorems.specs.Lemmas.Tabled use IsTabled, Owed, nothing_owed
+from Rattle.arm64_theorems.specs.Lemmas.Shutting use AreShut
+from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsApart
+from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
+from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
+from RattleInstances.Behavior use Source
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use Service
+from RattleThreads.Machine use Host, Process, ready
+from RattleThreads.Mixing use MayMix
+from RattleThreads.Races use NeverRaces
+from Rattle.arm64_order.specs.Lemmas.Paired use Races
+from RattleThreads.Runs use IsSound
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from native.Bool use eqb, ltb
+from native.Decide use ℕ_discrete
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.List use List, [], ◌∷◌
+from RattleLanguage.Options use is_some
+
+mod _ (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
+    (is_image : (address word : ℕ) → HasWord host.image address word
+        → (word_at address ≡ word) ⊎ (is_for_call (word_at address) ≡ true))
+    (none_outside : (address : ℕ) (i : Instr) → host.image.bytes address ≡ none → is_for_call (word_at address) ≡ false
+        → decode (word_at address) ≡ some i → ⊥)
+    (asks : (s : Registers) (i : Instr) → is_for_call (word_at s.pc) ≡ false → decode (word_at s.pc) ≡ some i
+        → host.kernel.service_at s ≡ none)
+    (calls : HasPageCalls more abi host word_at)
+    (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : table_at macos + table_size macos ≤ parts.limit)
+    (origin : Process (processor_of (wider more) abi))
+    (source : Source) (never_races : NeverRaces host origin source)
+    (sound : (now : Process (processor_of (wider more) abi)) → Goes host origin now → now.ended ≡ none → (id : ThreadId) → IsSound host now id)
+    (apart : IsApart host origin)
+    (shut_at_origin : AreShut origin)
+    (writable_is_loaded : (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true)
+    (Asks AsksMapping : Service → Registers → Type 0) (to_system : CallsReach more abi host word_at Asks AsksMapping origin)
+    (unborn : Unborn {host = host} origin)
+    -- The numbers below `bound` are the ones that a call can start (`Granting`).
+    (bound : ℕ) (ram : (address : ℕ) → ℕ) where
+  abbrev The : Type 0
+  The = Process (processor_of (wider more) abi)
+
+  abbrev base : Code
+  base = code (arm64 word_at) start parts
+
+  abbrev under : (π : ℕ → ℕ) → Code
+  under π = code (arm64 word_at) (λ i. start (π i)) (parts_under π parts)
+
+  abbrev AtUnder : (π : ℕ → ℕ) → State → The → Type 0
+  AtUnder π u now = IsAt more abi host word_at is_image none_outside asks calls (λ i. start (π i)) (parts_under π parts) is_wide origin source
+      never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn u now
+
+  abbrev StandsUnder : (π : ℕ → ℕ) (x : ℕ) (u : State) (now : The) (owed : Owed) → Type 0
+  StandsUnder π x u now owed = Stands more abi host word_at is_image none_outside asks calls (λ i. start (π i)) (parts_under π parts) is_wide origin
+      source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn (now.tasks x) x (u.slot x) (u.gave x) owed
+
+  abbrev NeverUnder : (π : ℕ → ℕ) (x : ℕ) → Type 0
+  NeverUnder π x = NeverComes more abi host word_at is_image none_outside asks calls (λ i. start (π i)) (parts_under π parts) is_wide origin
+      source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn x
+
+  -- The process has come to where the turns are.
+  pub record Followed (turns : List ℕ) : Type 0 where
+    -- The code's thread that each thread of the process runs, and the process's thread for each number that the code has.
+    pub π : (process : ℕ) → ℕ
+    pub name : (thread : ℕ) → Option ℕ
+    pub named : (t i : ℕ) → name t ≡ some i → π i ≡ t
+    -- The threads of the process that have no number of their own run `fresh`, a thread of the code that has had no turn.
+    pub fresh : ℕ
+    pub only : (t i : ℕ) → π i ≡ t → ¬ (t ≡ fresh) → name t ≡ some i
+    pub below : (t i : ℕ) → name t ≡ some i → t < fresh
+    -- Where the turns are, with each thread looked up by the process's number.
+    pub seen : State
+    pub alike : Alike π (run base ram turns) seen
+    pub now : The
+    pub at_now : AtUnder π seen now
+    pub unbegun : (i : ℕ) → now.task_count ≤ i → ¬ (i ≡ 0) → π i ≡ fresh
+    -- A thread with a number stands where the turns have it, and one without has had no turn.
+    pub standing : (t i : ℕ) → name t ≡ some i → StandsUnder π i seen now (at_now.owed i) ⊎ NeverUnder π i
+    pub idle : (t : ℕ) → name t ≡ none → (run base ram turns).slot t ≡ 0
+    pub idle_gave : (t : ℕ) → name t ≡ none → (run base ram turns).gave t ≡ (begins base ram).gave t
+    -- The first thread and each that has been started have a number.
+    pub first_named : name 0 ≡ some 0
+    pub started_named : (t : ℕ) → IsStarted word_at start parts bound ram turns t → name t ≡ none → ⊥
+
+  -- What a turn leaves of another thread.
+  other_kept : (one : Code) (thread : ℕ) (s : State) (x : ℕ) → ¬ (x ≡ thread)
+      → ((step one ram thread s).slot x ≡ s.slot x) × ((step one ram thread s).gave x ≡ s.gave x)
+  unfolding step
+  other_kept one thread s x differs =
+      (put_other s.slot thread (suc (s.slot thread)) x differs, put_other s.gave thread (and_next one ram thread s) x differs)
+
+  none_begun : (u : ℕ) → (run base ram []).slot u ≡ 0
+  unfolding run begins
+  none_begun _ = refl
+
+  begun_same : (one two : ℕ) → (begins base ram).gave one ≡ (begins base ram).gave two
+  unfolding begins
+  begun_same _ _ = refl
+
+  state_under : (π : ℕ → ℕ) (i n : ℕ) (h : History)
+      → state (arm64 word_at) (λ t. start (π t)) (parts_under π parts) i n h ≡ state (arm64 word_at) start parts (π i) n h
+  unfolding state Rattle.arm64_order.specs.Lemmas.Stepped.found Rattle.arm64_order.specs.Lemmas.Stepped.has_piece
+  state_under _ _ _ _ = refl
+
+  -- A thread of the process stands where it stood, under a map that gives it the same number.
+  stands_under : (π other : ℕ → ℕ) (x : ℕ) → π x ≡ other x → (u : State) (now : The) (owed : Owed)
+      → StandsUnder π x u now owed → StandsUnder other x u now owed
+  stands_under π other x same u now owed it =
+      stands_moved more abi host word_at is_image none_outside asks calls origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system
+        start unborn (λ i. start (π i)) (parts_under π parts) is_wide (λ i. start (other i)) (parts_under other parts) is_wide x
+        (λ n h. state_under π x n h ∙ ap (λ c. state (arm64 word_at) start parts c n h) same ∙ sym (state_under other x n h))
+        (ap parts.first same) (ap parts.offset same) (ap parts.size same) refl it
+
+  never_under : (π other : ℕ → ℕ) (x : ℕ) → π x ≡ other x → NeverUnder π x → NeverUnder other x
+  never_under π other x same never j h can =
+      never j h (
+        (words_looked (arm64 word_at) start parts π).can x j h ∙ ap (λ c. base.can c j h) same
+        ∙ sym ((words_looked (arm64 word_at) start parts other).can x j h) ∙ can)
+
+  -- To be owed less is as good for the table.
+  owed_less : (memory : ℕ → ℕ) (owed less : ThreadId → Owed) (now : The)
+      → ((t : ℕ) → (less t ≡ owed t) ⊎ (less t ≡ nothing_owed)) → IsTabled host memory owed now → IsTabled host memory less now
+  owed_less memory owed less now is_less it = record {
+    free_is_gone = it.free_is_gone;
+    are_gone = it.are_gone;
+    still_taken = it.still_taken;
+    once = it.once;
+    owed_is_low = λ t a has. it.owed_is_low t a (was t a has);
+    owed_is_gone = λ t a has. it.owed_is_gone t a (was t a has);
+    owed_is_taken = λ t a has. it.owed_is_taken t a (was t a has);
+    owed_isn't_freed = λ t u a has. it.owed_isn't_freed t u a (was t a has);
+    owed_once = λ one two differs a has has_too. it.owed_once one two differs a (was one a has) (was two a has_too);
+    has_zeros = λ t a has unfilled. it.has_zeros t a (was t a has) (
+        sym (ap (λ (o : Owed). o.left a) (kept t a has)) ∙ unfilled);
+  }
+    where
+      kept : (t a : ℕ) → (less t).pages a ≡ true → less t ≡ owed t
+      kept t a has = elim (is_less t) [
+        | inl same ↦ same
+        | inr none_ ↦ absurd (false≢true (sym (ap (λ (o : Owed). o.pages a) none_) ∙ has))
+      ]
+
+      was : (t a : ℕ) → (less t).pages a ≡ true → (owed t).pages a ≡ true
+      was t a has = sym (ap (λ (o : Owed). o.pages a) (kept t a has)) ∙ has
+
+  one_less : (owed : ThreadId → Owed) (m t : ℕ) → (put owed m nothing_owed t ≡ owed t) ⊎ (put owed m nothing_owed t ≡ nothing_owed)
+  one_less owed m t = go (ℕ_discrete t m)
+    where
+      go : Dec (t ≡ m) → (put owed m nothing_owed t ≡ owed t) ⊎ (put owed m nothing_owed t ≡ nothing_owed)
+      go (yes is_m) = inr (ap (put owed m nothing_owed) is_m ∙ put_same owed m nothing_owed)
+      go (no differs) = inl (put_other owed m nothing_owed t differs)
+
+  differs_eqb : (x y : ℕ) → ¬ (x ≡ y) → eqb x y ≡ false
+  differs_eqb x y differs = go (eqb x y) refl
+    where
+      go : (b : Bool) → eqb x y ≡ b → eqb x y ≡ false
+      go false is = is
+      go true is = absurd (differs (grind only is))
+
+  abbrev number_of : Option ℕ → ℕ
+  number_of o = elim o [ | none ↦ 0 | some k ↦ k ]
+
+  isn't_none : (k : ℕ) → some k ≡ none → ⊥
+  isn't_none k wrong = false≢true (ap is_some (sym wrong))
+
+  mod _ (at_origin : IsBegun more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin
+          writable_is_loaded Asks AsksMapping to_system start unborn (begins base ram) origin)
+      (answers_fit : AnswersFit more abi host word_at Asks AsksMapping start parts ram) where
+    -- At the first turn the process's thread 0 is the code's, and any other that it has is one that the code doesn't know.
+    at_start : Followed []
+    unfolding run begins
+    at_start = record {
+      π = first_map;
+      name = first_name;
+      named = named_first;
+      fresh = 1;
+      only = only_first;
+      below = below_first;
+      seen = begins (under first_map) ram;
+      alike = start_alike base (under first_map) first_map (words_looked (arm64 word_at) start parts first_map) ram;
+      now = origin;
+      at_now = record {
+        owed = owed_first; from_origin = at_origin.came.from_origin; landed = at_origin.came.landed; bytes = at_origin.came.bytes;
+        tabled = tabled_first;
+        ram = at_origin.came.ram;
+        stands = λ x. at_first_stands x (ℕ_discrete x 0);
+      };
+      unbegun = λ i _ not_first. map_other i not_first;
+      standing = λ t i is. stands_first t i is;
+      idle = λ _ _. refl;
+      idle_gave = λ _ _. refl;
+      first_named = refl;
+      started_named = λ t it _. not_yet t it;
+    }
+      where
+        first_map : ℕ → ℕ
+        first_map i = cond (eqb i 0) 0 1
+
+        first_name : ℕ → Option ℕ
+        first_name t = cond (eqb t 0) (some 0) none
+
+        owed_first : ThreadId → Owed
+        owed_first x = cond (eqb x 0) (at_origin.came.owed 0) nothing_owed
+
+        map_other : (i : ℕ) → ¬ (i ≡ 0) → first_map i ≡ 1
+        map_other i differs = by (eqb i 0) refl
+          where
+            by : (b : Bool) → eqb i 0 ≡ b → first_map i ≡ 1
+            by true is = absurd (differs (grind only is))
+            by false isnt = rw isnt refl
+
+        name_is : (t i : ℕ) → first_name t ≡ some i → (t ≡ 0) × (i ≡ 0)
+        name_is t i is = by (eqb t 0) refl
+          where
+            by : (b : Bool) → eqb t 0 ≡ b → (t ≡ 0) × (i ≡ 0)
+            by true yes_first =
+                let found : first_name t ≡ some 0 = rw yes_first refl in
+                (grind only yes_first, sym (ap number_of (sym found ∙ is)))
+            by false isnt =
+                let found : first_name t ≡ none = rw isnt refl in
+                absurd (isn't_none i (sym is ∙ found))
+
+        named_first : (t i : ℕ) → first_name t ≡ some i → first_map i ≡ t
+        named_first t i is = ap first_map (name_is t i is).1 ∙ sym (name_is t i is).0
+
+        only_first : (t i : ℕ) → first_map i ≡ t → ¬ (t ≡ 1) → first_name t ≡ some i
+        only_first t i is not_fresh = by (ℕ_discrete i 0)
+          where
+            by : Dec (i ≡ 0) → first_name t ≡ some i
+            by (yes zero_) =
+                let t_is : t ≡ 0 = sym is ∙ ap first_map zero_ in
+                ap first_name t_is ∙ ap some (sym zero_)
+            by (no differs) = absurd (not_fresh (sym is ∙ map_other i differs))
+
+        below_first : (t i : ℕ) → first_name t ≡ some i → t < 1
+        below_first t i is = omega only (name_is t i is).0
+
+        tabled_first : IsTabled host (begins base ram).memory owed_first origin
+        tabled_first = owed_less (begins base ram).memory at_origin.came.owed owed_first origin is_less at_origin.came.tabled
+          where
+            is_less : (x : ℕ) → (owed_first x ≡ at_origin.came.owed x) ⊎ (owed_first x ≡ nothing_owed)
+            is_less x = by (eqb x 0) refl
+              where
+                by : (b : Bool) → eqb x 0 ≡ b → (owed_first x ≡ at_origin.came.owed x) ⊎ (owed_first x ≡ nothing_owed)
+                by true is =
+                    let zero_ : x ≡ 0 = grind only is in
+                    let found : owed_first x ≡ at_origin.came.owed 0 = rw is refl in
+                    inl (found ∙ sym (ap at_origin.came.owed zero_))
+                by false isnt = inr (rw isnt refl)
+
+        at_first_stands : (x : ℕ) → Dec (x ≡ 0)
+            → StandsUnder first_map x (begins (under first_map) ram) origin (owed_first x)
+              ⊎ (NeverUnder first_map x ⊎ ((begins (under first_map) ram).slot x ≡ 0))
+        at_first_stands x (no _) = inr (inr refl)
+        at_first_stands x (yes zero_) = elim (at_origin.first_there) [
+          | inl there ↦ inl (
+              subst⁻¹ (λ y. StandsUnder first_map y (begins (under first_map) ram) origin (owed_first y)) zero_ (moved there))
+          | inr never ↦ inr (inl (
+              subst⁻¹ (NeverUnder first_map) zero_ (λ j h can.
+                never j h (sym ((words_looked (arm64 word_at) start parts first_map).can 0 j h) ∙ can))))
+        ]
+          where
+            moved : Stands more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin
+                  writable_is_loaded Asks AsksMapping to_system start unborn (origin.tasks 0) 0 ((begins base ram).slot 0) ((begins base ram).gave 0) (at_origin.came.owed 0)
+                → StandsUnder first_map 0 (begins (under first_map) ram) origin (owed_first 0)
+            moved it =
+                stands_moved more abi host word_at is_image none_outside asks calls origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system
+                  start unborn start parts is_wide (λ i. start (first_map i)) (parts_under first_map parts) is_wide 0
+                  (λ n h. sym (state_under first_map 0 n h)) refl refl refl refl it
+
+        stands_first : (t i : ℕ) → first_name t ≡ some i
+            → StandsUnder first_map i (begins (under first_map) ram) origin (owed_first i) ⊎ NeverUnder first_map i
+        stands_first t i is =
+            let zero_ : i ≡ 0 = (name_is t i is).1 in
+            elim (at_first_stands i (yes zero_)) [
+              | inl there ↦ inl there
+              | inr (inl never) ↦ inr never
+              | inr (inr _) ↦ elim (at_origin.first_there) [
+                | inl there ↦ inl (
+                    subst⁻¹ (λ y. StandsUnder first_map y (begins (under first_map) ram) origin (owed_first y)) zero_ (
+                      stands_moved more abi host word_at is_image none_outside asks calls origin source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping
+                        to_system start unborn start parts is_wide (λ i. start (first_map i)) (parts_under first_map parts) is_wide 0
+                        (λ n h. sym (state_under first_map 0 n h)) refl refl refl refl there))
+                | inr never ↦ inr (
+                    subst⁻¹ (NeverUnder first_map) zero_ (λ j h can.
+                      never j h (sym ((words_looked (arm64 word_at) start parts first_map).can 0 j h) ∙ can)))
+              ]
+            ]
+
+        not_yet : (t : ℕ) → IsStarted word_at start parts bound ram [] t → ⊥
+        not_yet t it =
+            let (u, j, g, low, _, _) = it in
+            absurd (omega only (low, none_begun u))
+
+    mod _ (turns : List ℕ) (c : ℕ) (allowed : Allowed base ram turns)
+        (can : base.can c ((run base ram turns).slot c) ((run base ram turns).gave c) ≡ true)
+        (which : (c ≡ 0) ⊎ IsStarted word_at start parts bound ram turns c) (before : Followed turns) where
+      abbrev s : State
+      s = run base ram turns
+
+      abbrev after_it : State
+      after_it = step base ram c s
+
+      next_turns : run base ram (c ∷ turns) ≡ after_it
+      unfolding run
+      next_turns = refl
+
+      -- The process's thread for the code's `c`, and the turn that it takes.
+      record Taken : Type 0 where
+        pub i : ℕ
+        pub is_c : before.π i ≡ c
+        pub named_c : before.name c ≡ some i
+        pub turned : Turned more abi host word_at is_image none_outside asks calls (λ x. start (before.π x)) (parts_under before.π parts) is_wide origin
+            source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn before.seen before.now before.at_now.owed i
+            (step (under before.π) ram i before.seen)
+        pub stood : i < before.now.task_count
+        pub alike_then : Alike before.π after_it (step (under before.π) ram i before.seen)
+
+      taken : Taken
+      taken = go (before.name c) refl
+        where
+          with_name : (i : ℕ) → before.name c ≡ some i → Taken
+          with_name i has =
+              let π = before.π in
+              let u = before.seen in
+              let is_c : π i ≡ c = before.named c i has in
+              let looked = words_looked (arm64 word_at) start parts π in
+              let slot_i : u.slot i ≡ s.slot c = before.alike.slot i ∙ ap s.slot is_c in
+              let gave_i : u.gave i ≡ s.gave c = before.alike.gave i ∙ ap s.gave is_c in
+              let can_i : (under π).can i (u.slot i) (u.gave i) ≡ true =
+                looked.can i (u.slot i) (u.gave i) ∙ ap (λ x. base.can x (u.slot i) (u.gave i)) is_c
+                ∙ ap (λ j. base.can c j (u.gave i)) slot_i ∙ ap (base.can c (s.slot c)) gave_i ∙ can in
+              let stood : StandsUnder π i u before.now (before.at_now.owed i) = elim (before.standing c i has) [
+                | inl it ↦ it
+                | inr never ↦ absurd (never _ _ can_i)
+              ] in
+              let fits : (n : ℕ) → n ≤ (parts_under π parts).number i (u.slot i)
+                    → FitsAt more abi host word_at Asks AsksMapping start (state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) i n (u.gave i)) =
+                λ n low.
+                  let low_c : n ≤ parts.number c (s.slot c) =
+                    subst (λ j. n ≤ parts.number c j) slot_i (subst (λ x. n ≤ parts.number x (u.slot i)) is_c low) in
+                  let same : state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) i n (u.gave i)
+                      ≡ state (arm64 word_at) start parts c n (s.gave c) =
+                    state_under π i n (u.gave i) ∙ ap (λ x. state (arm64 word_at) start parts x n (u.gave i)) is_c
+                    ∙ ap (state (arm64 word_at) start parts c n) gave_i in
+                  subst⁻¹ (FitsAt more abi host word_at Asks AsksMapping start) same (answers_fit.0 turns allowed c n can low_c) in
+              -- What a call that closes pages stores is what stands there, under the thread's other number too.
+              let keeps : (n : ℕ) → (parts_under π parts).first i n ≤ u.slot i → u.slot i < (parts_under π parts).first i (suc n)
+                    → word_at (state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) i n (u.gave i)).pc ≡ to_close
+                    → (a v : ℕ) → next_writes (under π) ram i u a ≡ some v → v ≡ u.memory a =
+                λ n from to is_call a v writes_it.
+                  let from_c : parts.first c n ≤ s.slot c =
+                    subst (λ j. parts.first c n ≤ j) slot_i (subst (λ x. parts.first x n ≤ u.slot i) is_c from) in
+                  let to_c : s.slot c < parts.first c (suc n) =
+                    subst (λ j. j < parts.first c (suc n)) slot_i (subst (λ x. u.slot i < parts.first x (suc n)) is_c to) in
+                  let same : state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) i n (u.gave i)
+                      ≡ state (arm64 word_at) start parts c n (s.gave c) =
+                    state_under π i n (u.gave i) ∙ ap (λ x. state (arm64 word_at) start parts x n (u.gave i)) is_c
+                    ∙ ap (state (arm64 word_at) start parts c n) gave_i in
+                  answers_fit.1 turns allowed c n can from_c to_c (sym (ap (λ (r : Registers). word_at r.pc) same) ∙ is_call) a v
+                      (sym (writes_alike base (under π) π looked ram s u before.alike i c is_c a) ∙ writes_it)
+                  ∙ sym (before.alike.memory a) in
+              let turned =
+                turn more abi host word_at is_image none_outside asks calls (λ x. start (π x)) (parts_under π parts) is_wide origin source never_races
+                  sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn ram i before.at_now stood can_i fits keeps in
+              let only : (w : ℕ) → π w ≡ c → w ≡ i = λ w is_w.
+                let low : c < before.fresh = before.below c i has in
+                let not_fresh : ¬ (c ≡ before.fresh) = λ is. absurd (omega only (low, is)) in
+                sym (ap number_of (sym has ∙ before.only c w is_w not_fresh)) in
+              record {
+                i = i; is_c = is_c; named_c = has; turned = turned;
+                stood = below_count more abi host word_at is_image none_outside asks calls (λ x. start (π x)) (parts_under π parts) is_wide origin source
+                    never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn before.now before.at_now.from_origin stood;
+                alike_then = step_alike base (under π) π looked ram s u before.alike i c is_c only;
+              }
+
+          go : (o : Option ℕ) → before.name c ≡ o → Taken
+          go (some i) has = with_name i has
+          go none unnamed = absurd (elim which [
+            | inl is_first ↦ isn't_none 0 (sym before.first_named ∙ ap before.name (sym is_first) ∙ unnamed)
+            | inr is_started ↦ before.started_named c is_started unnamed
+          ])
+
+      abbrev i : ℕ
+      i = taken.i
+
+      abbrev u_next : State
+      u_next = step (under before.π) ram i before.seen
+
+      abbrev now_next : The
+      now_next = taken.turned.next
+
+      -- A thread other than `c` that has a number stands where it stood.
+      standing_next : (t x : ℕ) → before.name t ≡ some x
+          → StandsUnder before.π x u_next now_next (taken.turned.at_next.owed x) ⊎ NeverUnder before.π x
+      standing_next t x has = go (ℕ_discrete x i)
+        where
+          π : ℕ → ℕ
+          π = before.π
+
+          go : Dec (x ≡ i) → StandsUnder π x u_next now_next (taken.turned.at_next.owed x) ⊎ NeverUnder π x
+          go (yes is_i) =
+              inl (subst⁻¹ (λ y. StandsUnder π y u_next now_next (taken.turned.at_next.owed y)) is_i taken.turned.stands)
+          go (no differs) = elim (before.standing t x has) [
+            | inl stood ↦
+                let kept = other_kept (under π) i before.seen x differs in
+                let low : x < before.now.task_count =
+                  below_count more abi host word_at is_image none_outside asks calls (λ y. start (π y)) (parts_under π parts) is_wide origin source
+                    never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn before.now before.at_now.from_origin stood in
+                inl (rw (taken.turned.there x low differs, kept.0, kept.1, taken.turned.owed_there x differs) stood)
+            | inr never ↦ inr never
+          ]
+
+      not_c : (t : ℕ) → before.name t ≡ none → ¬ (t ≡ c)
+      not_c t unnamed is = isn't_none i (sym taken.named_c ∙ ap before.name (sym is) ∙ unnamed)
+
+      idle_next : (t : ℕ) → before.name t ≡ none → after_it.slot t ≡ 0
+      idle_next t unnamed = (other_kept base c s t (not_c t unnamed)).0 ∙ before.idle t unnamed
+
+      idle_gave_next : (t : ℕ) → before.name t ≡ none → after_it.gave t ≡ (begins base ram).gave t
+      idle_gave_next t unnamed = (other_kept base c s t (not_c t unnamed)).1 ∙ before.idle_gave t unnamed
+
+      abbrev new_opens : Option ℕ
+      new_opens = opens word_at start parts bound c (s.slot c) (after_it.gave c)
+
+      -- A thread that is started by now was started before, unless it's this turn that opens its gate.
+      started_before : (t : ℕ) → IsStarted word_at start parts bound ram (c ∷ turns) t
+          → IsStarted word_at start parts bound ram turns t ⊎ ((g : ℕ) × (new_opens ≡ some g) × (gates word_at start parts bound t ≡ some g))
+      unfolding run step
+      started_before t it =
+          let (u, j, g, low, says, gate) = it in
+          go u j g low says gate (ℕ_discrete u c)
+        where
+          go : (u j g : ℕ) → j < after_it.slot u → opens word_at start parts bound u j (after_it.gave u) ≡ some g
+              → gates word_at start parts bound t ≡ some g → Dec (u ≡ c)
+              → IsStarted word_at start parts bound ram turns t ⊎ ((g : ℕ) × (new_opens ≡ some g) × (gates word_at start parts bound t ≡ some g))
+          go u j g low says gate (no differs) =
+              let kept = other_kept base c s u differs in
+              inl (u, j, g,
+                subst (λ n. j < n) kept.0 low,
+                subst (λ h. opens word_at start parts bound u j h ≡ some g) kept.1 says,
+                gate)
+          go u j g low says gate (yes is_c) =
+              let says_c : opens word_at start parts bound c j (after_it.gave c) ≡ some g =
+                subst (λ x. opens word_at start parts bound x j (after_it.gave x) ≡ some g) is_c says in
+              let low_c : j < suc (s.slot c) =
+                subst (λ n. j < n) (put_same s.slot c (suc (s.slot c))) (subst (λ x. j < after_it.slot x) is_c low) in
+              by (ℕ_discrete j (s.slot c)) says_c low_c
+            where
+              by : Dec (j ≡ s.slot c) → opens word_at start parts bound c j (after_it.gave c) ≡ some g → j < suc (s.slot c)
+                  → IsStarted word_at start parts bound ram turns t ⊎ ((g : ℕ) × (new_opens ≡ some g) × (gates word_at start parts bound t ≡ some g))
+              by (yes now_) says_c _ =
+                  inr (g, subst (λ k. opens word_at start parts bound c k (after_it.gave c) ≡ some g) now_ says_c, gate)
+              by (no earlier) says_c low_c =
+                  let older : j < s.slot c = omega only (low_c, earlier) in
+                  let same : opens word_at start parts bound c j (after_it.gave c) ≡ opens word_at start parts bound c j (s.gave c) =
+                    Rattle.arm64_order.specs.Lemmas.Granting.same_opens word_at start parts bound c j (after_it.gave c) (s.gave c)
+                      (λ k a under. gave_below base ram c s c (s.slot c) omega k a (omega only (under, older))) in
+                  inl (c, j, g, older, sym same ∙ says_c, gate)
+
+      -- ### A turn that names no thread
+
+      as_before : ((g t : ℕ) → new_opens ≡ some g → gates word_at start parts bound t ≡ some g → before.name t ≡ none → ⊥) → Followed (c ∷ turns)
+      as_before nothing_new = record {
+        π = before.π;
+        name = before.name;
+        named = before.named;
+        fresh = before.fresh;
+        only = before.only;
+        below = before.below;
+        seen = u_next;
+        alike = subst⁻¹ (λ x. Alike before.π x u_next) next_turns taken.alike_then;
+        now = now_next;
+        at_now = taken.turned.at_next;
+        unbegun = λ x high not_first. before.unbegun x (omega only (high, taken.turned.counted)) not_first;
+        standing = standing_next;
+        idle = λ t unnamed. ap (λ (x : State). x.slot t) next_turns ∙ idle_next t unnamed;
+        idle_gave = λ t unnamed. ap (λ (x : State). x.gave t) next_turns ∙ idle_gave_next t unnamed;
+        first_named = before.first_named;
+        started_named = λ t it unnamed. elim (started_before t it) [
+          | inl older ↦ before.started_named t older unnamed
+          | inr (g, opened, gate) ↦ nothing_new g t opened gate unnamed
+        ];
+      }
+
+      -- ### A turn that starts the program's thread `k`, which has no number yet
+
+      mod _ (g : ℕ) (opened : new_opens ≡ some g) where
+        abbrev k : ℕ
+        k = answer (state (arm64 word_at) start parts c (parts.number c (s.slot c)) (after_it.gave c)) 71
+
+        says : (Rattle.arm64_order.specs.Lemmas.Granting.at_first word_at start parts bound c (s.slot c) ≡ true)
+            × (word_at (state (arm64 word_at) start parts c (parts.number c (s.slot c)) (after_it.gave c)).pc ≡ to_create)
+            × (answer (state (arm64 word_at) start parts c (parts.number c (s.slot c)) (after_it.gave c)) 0 % 2 ^ 32 ≡ 0)
+            × (k < bound) × (g ≡ gate_of word_at start parts bound k)
+        says = opened_says word_at start parts bound c (s.slot c) g (after_it.gave c) opened
+
+        -- Its gate is that of no other thread.
+        gate_is : (t : ℕ) → gates word_at start parts bound t ≡ some g → t ≡ k
+        gate_is t gate = by (eqb t 0) refl
+          where
+            by : (first : Bool) → eqb t 0 ≡ first → t ≡ k
+            by true is_first =
+                let nothing : gates word_at start parts bound t ≡ none = rw is_first refl in
+                absurd (isn't_none g (sym gate ∙ nothing))
+            by false not_first =
+                let capped_one : ℕ = cond (ltb t bound) t bound in
+                let found : gates word_at start parts bound t ≡ some (gate_of word_at start parts bound capped_one) = rw not_first refl in
+                let same : gate_of word_at start parts bound capped_one ≡ g = ap number_of (sym found ∙ gate) in
+                let under : k < bound = says.3 in
+                let is_k : capped_one ≡ k = omega only (same, says.4) in
+                capped_is (ltb t bound) refl is_k under
+              where
+                capped_is : (b : Bool) → ltb t bound ≡ b → cond (ltb t bound) t bound ≡ k → k < bound → t ≡ k
+                capped_is true is_low is_k _ =
+                    let it : cond (ltb t bound) t bound ≡ t = rw is_low refl in
+                    sym it ∙ is_k
+                capped_is false isnt is_k under =
+                    let it : cond (ltb t bound) t bound ≡ bound = rw isnt refl in
+                    absurd (omega only (sym it ∙ is_k, under))
+
+        mod _ (new : before.name k ≡ none) where
+          -- The turn was a granted start in the process too.
+          grant : Grants more abi host word_at is_image none_outside asks calls (λ x. start (before.π x)) (parts_under before.π parts) is_wide origin
+              source never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn i (before.seen.slot i) (u_next.gave i) k
+          unfolding step
+          grant =
+              let π = before.π in
+              let u = before.seen in
+              let n = parts.number c (s.slot c) in
+              let slot_i : u.slot i ≡ s.slot c = before.alike.slot i ∙ ap s.slot taken.is_c in
+              let gave_i : u_next.gave i ≡ after_it.gave c =
+                sym (ap (λ x. u_next.gave x) refl) ∙ taken.alike_then.gave i ∙ ap after_it.gave taken.is_c in
+              let same : state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) i n (u_next.gave i)
+                  ≡ state (arm64 word_at) start parts c n (after_it.gave c) =
+                state_under π i n (u_next.gave i) ∙ ap (λ x. state (arm64 word_at) start parts x n (u_next.gave i)) taken.is_c
+                ∙ ap (state (arm64 word_at) start parts c n) gave_i in
+              let first_is : parts.first c n ≡ s.slot c =
+                let is : eqb (s.slot c) (parts.first c (parts.number c (s.slot c))) ≡ true = says.0 in
+                sym (grind only is) in
+              let in_step : s.slot c < parts.first c (suc n) =
+                can_in more abi host word_at is_image none_outside asks calls start parts is_wide origin source never_races sound apart shut_at_origin
+                  writable_is_loaded Asks AsksMapping to_system start unborn c (s.slot c) (s.gave c) can in
+              record {
+                n = n;
+                first = ap (λ x. parts.first x n) taken.is_c ∙ first_is ∙ sym slot_i;
+                under = subst⁻¹ (λ j. j < parts.first (π i) (suc n)) slot_i (subst⁻¹ (λ x. s.slot c < parts.first x (suc n)) taken.is_c in_step);
+                is_call = subst⁻¹ (λ r. word_at r.pc ≡ to_create) same says.1;
+                answers = subst⁻¹ (λ r. answer r 0 % 2 ^ 32 ≡ 0) same says.2;
+                number = ap (λ r. answer r 71) same;
+              }
+
+          born : (m : ℕ) × (before.now.task_count ≤ m) × ((m < now_next.task_count) × (now_next.tasks m ≡ ready (start k)))
+          born = taken.turned.born_there k grant
+
+          abbrev m : ℕ
+          m = born.0
+
+          m_late : before.now.task_count ≤ m
+          m_late = born.1
+
+          m_isn't_first : ¬ (m ≡ 0)
+          m_isn't_first zero_ =
+              let low : i < before.now.task_count = taken.stood in
+              absurd (omega only (zero_, m_late, low))
+
+          abbrev fresh_then : ℕ
+          fresh_then = suc (before.fresh + k)
+
+          abbrev map_then : ℕ → ℕ
+          map_then x = cond (eqb x m) k (cond (eqb (before.π x) before.fresh) fresh_then (before.π x))
+
+          abbrev name_then : ℕ → Option ℕ
+          name_then = put before.name k (some m)
+
+          map_new : map_then m ≡ k
+          map_new =
+              let is : eqb m m ≡ true = grind_qf only in
+              rw is refl
+
+          map_unnamed : (x : ℕ) → ¬ (x ≡ m) → before.π x ≡ before.fresh → map_then x ≡ fresh_then
+          map_unnamed x differs was =
+              let not_m : eqb x m ≡ false = differs_eqb x m differs in
+              let is_fresh : eqb (before.π x) before.fresh ≡ true = grind_qf only was in
+              rw (not_m, is_fresh) refl
+
+          map_kept : (x : ℕ) → ¬ (x ≡ m) → ¬ (before.π x ≡ before.fresh) → map_then x ≡ before.π x
+          map_kept x differs isnt =
+              let not_m : eqb x m ≡ false = differs_eqb x m differs in
+              let not_fresh : eqb (before.π x) before.fresh ≡ false = differs_eqb (before.π x) before.fresh isnt in
+              rw (not_m, not_fresh) refl
+
+          -- The new number isn't `c`'s, nor any that has a name; `fresh` has none, and neither has the next `fresh`.
+          fresh_unnamed : before.name before.fresh ≡ none
+          fresh_unnamed = go (before.name before.fresh) refl
+            where
+              go : (o : Option ℕ) → before.name before.fresh ≡ o → before.name before.fresh ≡ none
+              go none is = is
+              go (some x) is = absurd (omega only (before.below before.fresh x is))
+
+          then_unnamed : before.name fresh_then ≡ none
+          then_unnamed = go (before.name fresh_then) refl
+            where
+              go : (o : Option ℕ) → before.name fresh_then ≡ o → before.name fresh_then ≡ none
+              go none is = is
+              go (some x) is =
+                  let low : fresh_then < before.fresh = before.below fresh_then x is in
+                  absurd (omega only low)
+
+          -- Each thread of the process sees what it saw.
+          looks : (x : ℕ) → (after_it.slot (map_then x) ≡ after_it.slot (before.π x)) × (after_it.gave (map_then x) ≡ after_it.gave (before.π x))
+          looks x = go (ℕ_discrete x m)
+            where
+              both_unnamed : (one two : ℕ) → before.name one ≡ none → before.name two ≡ none
+                  → (after_it.slot one ≡ after_it.slot two) × (after_it.gave one ≡ after_it.gave two)
+              both_unnamed one two unnamed unnamed_too =
+                  (idle_next one unnamed ∙ sym (idle_next two unnamed_too),
+                    idle_gave_next one unnamed ∙ begun_same one two ∙ sym (idle_gave_next two unnamed_too))
+
+              go : Dec (x ≡ m) → (after_it.slot (map_then x) ≡ after_it.slot (before.π x)) × (after_it.gave (map_then x) ≡ after_it.gave (before.π x))
+              go (yes is_m) =
+                  let was : before.π x ≡ before.fresh = ap before.π is_m ∙ before.unbegun m m_late m_isn't_first in
+                  let is : map_then x ≡ k = ap map_then is_m ∙ map_new in
+                  let same = both_unnamed k before.fresh new fresh_unnamed in
+                  (ap after_it.slot is ∙ same.0 ∙ sym (ap after_it.slot was), ap after_it.gave is ∙ same.1 ∙ sym (ap after_it.gave was))
+              go (no differs) = by (ℕ_discrete (before.π x) before.fresh)
+                where
+                  by : Dec (before.π x ≡ before.fresh)
+                      → (after_it.slot (map_then x) ≡ after_it.slot (before.π x)) × (after_it.gave (map_then x) ≡ after_it.gave (before.π x))
+                  by (yes was) =
+                      let is = map_unnamed x differs was in
+                      let same = both_unnamed fresh_then before.fresh then_unnamed fresh_unnamed in
+                      (ap after_it.slot is ∙ same.0 ∙ sym (ap after_it.slot was), ap after_it.gave is ∙ same.1 ∙ sym (ap after_it.gave was))
+                  by (no isnt) =
+                      let is = map_kept x differs isnt in
+                      (ap after_it.slot is, ap after_it.gave is)
+
+          -- A number that was named isn't the new one, and its thread of the process isn't `m`.
+          was_named : (t x : ℕ) → before.name t ≡ some x → (¬ (t ≡ k)) × (¬ (x ≡ m)) × (before.π x ≡ t) × (¬ (t ≡ before.fresh))
+          was_named t x has =
+              let low : t < before.fresh = before.below t x has in
+              let is_t : before.π x ≡ t = before.named t x has in
+              let not_fresh : ¬ (t ≡ before.fresh) = λ is. absurd (omega only (low, is)) in
+              let not_new : ¬ (t ≡ k) = λ is. isn't_none x (sym has ∙ ap before.name is ∙ new) in
+              let not_m : ¬ (x ≡ m) = λ is.
+                not_fresh (sym is_t ∙ ap before.π is ∙ before.unbegun m m_late m_isn't_first) in
+              (not_new, not_m, is_t, not_fresh)
+
+          named_then : (t x : ℕ) → name_then t ≡ some x → map_then x ≡ t
+          named_then t x has = go (ℕ_discrete t k)
+            where
+              go : Dec (t ≡ k) → map_then x ≡ t
+              go (yes is_k) =
+                  let found : name_then t ≡ some m = ap name_then is_k ∙ put_same before.name k (some m) in
+                  let is_m : m ≡ x = ap number_of (sym found ∙ has) in
+                  ap map_then (sym is_m) ∙ map_new ∙ sym is_k
+              go (no differs) =
+                  let old : before.name t ≡ some x = sym (put_other before.name k (some m) t differs) ∙ has in
+                  let was = was_named t x old in
+                  map_kept x was.1 (λ is. was.3 (sym was.2 ∙ is)) ∙ was.2
+
+          below_then : (t x : ℕ) → name_then t ≡ some x → t < fresh_then
+          below_then t x has = go (ℕ_discrete t k)
+            where
+              go : Dec (t ≡ k) → t < fresh_then
+              go (yes is_k) = omega only is_k
+              go (no differs) =
+                  let old : before.name t ≡ some x = sym (put_other before.name k (some m) t differs) ∙ has in
+                  let low : t < before.fresh = before.below t x old in
+                  omega only low
+
+          only_then : (t x : ℕ) → map_then x ≡ t → ¬ (t ≡ fresh_then) → name_then t ≡ some x
+          only_then t x is not_fresh = go (ℕ_discrete x m)
+            where
+              go : Dec (x ≡ m) → name_then t ≡ some x
+              go (yes is_m) =
+                  let t_is : t ≡ k = sym is ∙ ap map_then is_m ∙ map_new in
+                  ap name_then t_is ∙ put_same before.name k (some m) ∙ ap some (sym is_m)
+              go (no differs) = by (ℕ_discrete (before.π x) before.fresh)
+                where
+                  by : Dec (before.π x ≡ before.fresh) → name_then t ≡ some x
+                  by (yes was) = absurd (not_fresh (sym is ∙ map_unnamed x differs was))
+                  by (no isnt) =
+                      let is_t : before.π x ≡ t = sym (map_kept x differs isnt) ∙ is in
+                      let not_old : ¬ (t ≡ before.fresh) = λ it. isnt (is_t ∙ it) in
+                      let old : before.name t ≡ some x = before.only t x is_t not_old in
+                      put_other before.name k (some m) t (was_named t x old).0 ∙ old
+
+          unbegun_then : (x : ℕ) → now_next.task_count ≤ x → ¬ (x ≡ 0) → map_then x ≡ fresh_then
+          unbegun_then x high not_first =
+              let late : before.now.task_count ≤ x = omega only (high, taken.turned.counted) in
+              let low : m < now_next.task_count = born.2.0 in
+              let differs : ¬ (x ≡ m) = λ is. absurd (omega only (is, low, high)) in
+              map_unnamed x differs (before.unbegun x late not_first)
+
+          abbrev owed_then : ThreadId → Owed
+          owed_then = put taken.turned.at_next.owed m nothing_owed
+
+          -- The new thread stands before its first access.
+          new_stands : StandsUnder map_then m u_next now_next (owed_then m)
+          new_stands =
+              let at_slot_0 : u_next.slot m ≡ 0 =
+                taken.alike_then.slot m ∙ sym (looks m).0 ∙ ap after_it.slot map_new ∙ idle_next k new in
+              let first_0 : parts.first (map_then m) 0 ≡ u_next.slot m = parts.is_first (map_then m) ∙ sym at_slot_0 in
+              let registers : now_next.tasks m ≡ ready (state (arm64 word_at) (λ x. start (map_then x)) (parts_under map_then parts) m 0 (u_next.gave m)) =
+                born.2.1 ∙ sym (ap (λ (r : Registers). ready r) (
+                  state_under map_then m 0 (u_next.gave m)
+                  ∙ state_first (arm64 word_at) start parts (map_then m) (u_next.gave m)
+                  ∙ ap start map_new)) in
+              between 0 first_0 (ready_here registers (put_same taken.turned.at_next.owed m nothing_owed))
+
+          standing_then : (t x : ℕ) → name_then t ≡ some x → StandsUnder map_then x u_next now_next (owed_then x) ⊎ NeverUnder map_then x
+          standing_then t x has = go (ℕ_discrete t k)
+            where
+              go : Dec (t ≡ k) → StandsUnder map_then x u_next now_next (owed_then x) ⊎ NeverUnder map_then x
+              go (yes is_k) =
+                  let found : name_then t ≡ some m = ap name_then is_k ∙ put_same before.name k (some m) in
+                  let is_m : m ≡ x = ap number_of (sym found ∙ has) in
+                  inl (subst (λ y. StandsUnder map_then y u_next now_next (owed_then y)) is_m new_stands)
+              go (no differs) =
+                  let old : before.name t ≡ some x = sym (put_other before.name k (some m) t differs) ∙ has in
+                  let was = was_named t x old in
+                  let same : before.π x ≡ map_then x = sym (map_kept x was.1 (λ is. was.3 (sym was.2 ∙ is))) in
+                  elim (standing_next t x old) [
+                    | inl stood ↦ inl (
+                        subst⁻¹ (StandsUnder map_then x u_next now_next) (put_other taken.turned.at_next.owed m nothing_owed x was.1)
+                          (stands_under before.π map_then x same u_next now_next (taken.turned.at_next.owed x) stood))
+                    | inr never ↦ inr (never_under before.π map_then x same never)
+                  ]
+
+          stands_then : (x : ℕ) → StandsUnder map_then x u_next now_next (owed_then x) ⊎ (NeverUnder map_then x ⊎ (u_next.slot x ≡ 0))
+          stands_then x = go (name_then (map_then x)) refl
+            where
+              go : (o : Option ℕ) → name_then (map_then x) ≡ o
+                  → StandsUnder map_then x u_next now_next (owed_then x) ⊎ (NeverUnder map_then x ⊎ (u_next.slot x ≡ 0))
+              go none unnamed =
+                  let slot_is : u_next.slot x ≡ after_it.slot (map_then x) = taken.alike_then.slot x ∙ sym (looks x).0 in
+                  inr (inr (slot_is ∙ zero_there (ℕ_discrete (map_then x) k)))
+                where
+                  zero_there : Dec (map_then x ≡ k) → after_it.slot (map_then x) ≡ 0
+                  zero_there (yes is_k) =
+                      let found : name_then (map_then x) ≡ some m = ap name_then is_k ∙ put_same before.name k (some m) in
+                      absurd (isn't_none m (sym found ∙ unnamed))
+                  zero_there (no differs) =
+                      idle_next (map_then x) (sym (put_other before.name k (some m) (map_then x) differs) ∙ unnamed)
+              go (some y) has = by (ℕ_discrete y x)
+                where
+                  by : Dec (y ≡ x) → StandsUnder map_then x u_next now_next (owed_then x) ⊎ (NeverUnder map_then x ⊎ (u_next.slot x ≡ 0))
+                  by (yes is_x) =
+                      elim (standing_then (map_then x) x (has ∙ ap some is_x)) [ | inl it ↦ inl it | inr never ↦ inr (inl never) ]
+                  -- Another thread of the process has this number: then it's `fresh_then`, which has no name.
+                  by (no differs) = absurd (two (ℕ_discrete (map_then x) fresh_then))
+                    where
+                      two : Dec (map_then x ≡ fresh_then) → ⊥
+                      two (yes is_fresh) =
+                          let low : map_then x < fresh_then = below_then (map_then x) y has in
+                          omega only (low, is_fresh)
+                      two (no isnt) =
+                          let mine : name_then (map_then x) ≡ some x = only_then (map_then x) x refl isnt in
+                          differs (ap number_of (sym has ∙ mine))
+
+          named_new : Followed (c ∷ turns)
+          named_new = record {
+            π = map_then;
+            name = name_then;
+            named = named_then;
+            fresh = fresh_then;
+            only = only_then;
+            below = below_then;
+            seen = u_next;
+            alike = subst⁻¹ (λ x. Alike map_then x u_next) next_turns (
+                renumbered taken.alike_then (λ x. (looks x).0) (λ x. (looks x).1));
+            now = now_next;
+            at_now = record {
+              owed = owed_then;
+              from_origin = taken.turned.at_next.from_origin;
+              landed = taken.turned.at_next.landed;
+              ram = taken.turned.at_next.ram;
+              bytes = taken.turned.at_next.bytes;
+              stands = stands_then;
+              tabled = owed_less u_next.memory taken.turned.at_next.owed owed_then now_next (one_less taken.turned.at_next.owed m)
+                  taken.turned.at_next.tabled;
+            };
+            unbegun = unbegun_then;
+            standing = standing_then;
+            idle = λ t unnamed. ap (λ (x : State). x.slot t) next_turns ∙ idle_next t (still_unnamed t unnamed);
+            idle_gave = λ t unnamed. ap (λ (x : State). x.gave t) next_turns ∙ idle_gave_next t (still_unnamed t unnamed);
+            first_named = first_then;
+            started_named = λ t it unnamed. elim (started_before t it) [
+              | inl older ↦ before.started_named t older (still_unnamed t unnamed)
+              | inr (g_too, opened_too, gate) ↦
+                  let is_g : g_too ≡ g = ap number_of (sym opened_too ∙ opened) in
+                  let is_k : t ≡ k = gate_is t (gate ∙ ap some is_g) in
+                  isn't_none m (sym (ap name_then is_k ∙ put_same before.name k (some m)) ∙ unnamed)
+            ];
+          }
+            where
+              still_unnamed : (t : ℕ) → name_then t ≡ none → before.name t ≡ none
+              still_unnamed t unnamed = go (ℕ_discrete t k)
+                where
+                  go : Dec (t ≡ k) → before.name t ≡ none
+                  go (yes is_k) = ap before.name is_k ∙ new
+                  go (no differs) = sym (put_other before.name k (some m) t differs) ∙ unnamed
+
+              first_then : name_then 0 ≡ some 0
+              first_then =
+                  let differs : ¬ (0 ≡ k) = λ is. isn't_none 0 (sym before.first_named ∙ ap before.name is ∙ new) in
+                  put_other before.name k (some m) 0 differs ∙ before.first_named
+
+      one_turn : Followed (c ∷ turns)
+      one_turn = go new_opens refl
+        where
+          go : (o : Option ℕ) → new_opens ≡ o → Followed (c ∷ turns)
+          go none shut = as_before (λ g t opened _ _. isn't_none g (sym opened ∙ shut))
+          go (some g) opened = by (before.name (k g opened)) refl
+            where
+              by : (o : Option ℕ) → before.name (k g opened) ≡ o → Followed (c ∷ turns)
+              by none new = named_new g opened new
+              by (some x) old = as_before (λ g_too t opened_too gate unnamed.
+                let is_g : g_too ≡ g = ap number_of (sym opened_too ∙ opened) in
+                let is_k : t ≡ k g opened = gate_is g opened t (gate ∙ ap some is_g) in
+                isn't_none x (sym old ∙ ap before.name (sym is_k) ∙ unnamed))
+
+    -- **A run in turns of a program that starts threads is followed by the process.**
+    pub follows : (turns : List ℕ) → Allowed base ram turns → Starts word_at start parts bound ram turns → Followed turns
+    follows _ at_first _ = at_start
+    follows _ (then {turns = turns} {thread = c} allowed can) (one_more in_order which) =
+        one_turn turns c allowed can which (follows turns allowed in_order)
+
+    -- ### Barriers and races of threads that are started
+
+    -- A thread that is the first or has been started has a number, and the process's thread that runs it stands before its next access.
+    record Arrived (turns : List ℕ) (before : Followed turns) (t : ℕ) : Type 0 where
+      pub i : ℕ
+      pub is_t : before.π i ≡ t
+      pub stands : StandsUnder before.π i before.seen before.now (before.at_now.owed i)
+      pub fits : (n : ℕ) → n ≤ (parts_under before.π parts).number i (before.seen.slot i)
+          → FitsAt more abi host word_at Asks AsksMapping start
+              (state (arm64 word_at) (λ x. start (before.π x)) (parts_under before.π parts) i n (before.seen.gave i))
+
+    arrived : (turns : List ℕ) → Allowed base ram turns → (before : Followed turns) → (t : ℕ)
+        → (t ≡ 0) ⊎ IsStarted word_at start parts bound ram turns t
+        → base.can t ((run base ram turns).slot t) ((run base ram turns).gave t) ≡ true → Arrived turns before t
+    arrived turns allowed before t which can = go (before.name t) refl
+      where
+        with_name : (i : ℕ) → before.name t ≡ some i → Arrived turns before t
+        with_name i has =
+            let π = before.π in
+            let u = before.seen in
+            let s = run base ram turns in
+            let is_t : π i ≡ t = before.named t i has in
+            let looked = words_looked (arm64 word_at) start parts π in
+            let slot_i : u.slot i ≡ s.slot t = before.alike.slot i ∙ ap s.slot is_t in
+            let gave_i : u.gave i ≡ s.gave t = before.alike.gave i ∙ ap s.gave is_t in
+            let can_i : (under π).can i (u.slot i) (u.gave i) ≡ true =
+              looked.can i (u.slot i) (u.gave i) ∙ ap (λ x. base.can x (u.slot i) (u.gave i)) is_t
+              ∙ ap (λ j. base.can t j (u.gave i)) slot_i ∙ ap (base.can t (s.slot t)) gave_i ∙ can in
+            record {
+              i = i; is_t = is_t;
+              stands = elim (before.standing t i has) [ | inl it ↦ it | inr never ↦ absurd (never _ _ can_i) ];
+              fits = λ n low.
+                  let low_t : n ≤ parts.number t (s.slot t) =
+                    subst (λ j. n ≤ parts.number t j) slot_i (subst (λ x. n ≤ parts.number x (u.slot i)) is_t low) in
+                  let same : state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) i n (u.gave i)
+                      ≡ state (arm64 word_at) start parts t n (s.gave t) =
+                    state_under π i n (u.gave i) ∙ ap (λ x. state (arm64 word_at) start parts x n (u.gave i)) is_t
+                    ∙ ap (state (arm64 word_at) start parts t n) gave_i in
+                  subst⁻¹ (FitsAt more abi host word_at Asks AsksMapping start) same (answers_fit.0 turns allowed t n can low_t);
+            }
+
+        go : (o : Option ℕ) → before.name t ≡ o → Arrived turns before t
+        go (some i) has = with_name i has
+        go none unnamed = absurd (elim which [
+          | inl is_first ↦ isn't_none 0 (sym before.first_named ∙ ap before.name (sym is_first) ∙ unnamed)
+          | inr is_started ↦ before.started_named t is_started unnamed
+        ])
+
+    -- **In a run in turns of a program that starts threads, a thread that comes to a CASAL has `DMB ISHLD` as its next word.**
+    pub keeps_barriers_started : (turns : List ℕ) → Allowed base ram turns → Starts word_at start parts bound ram turns → (t : ℕ)
+        → (t ≡ 0) ⊎ IsStarted word_at start parts bound ram turns t
+        → base.can t ((run base ram turns).slot t) ((run base ram turns).gave t) ≡ true
+        → base.is_fenced t ((run base ram turns).slot t) ((run base ram turns).gave t) ≡ true
+    keeps_barriers_started turns allowed in_order t which can =
+        let before = follows turns allowed in_order in
+        let it = arrived turns allowed before t which can in
+        let π = before.π in
+        let u = before.seen in
+        let can_i : (under π).can it.i (u.slot it.i) (u.gave it.i) ≡ true =
+          (words_looked (arm64 word_at) start parts π).can it.i (u.slot it.i) (u.gave it.i)
+          ∙ ap (λ x. base.can x (u.slot it.i) (u.gave it.i)) it.is_t
+          ∙ ap (λ j. base.can t j (u.gave it.i)) (before.alike.slot it.i ∙ ap (run base ram turns).slot it.is_t)
+          ∙ ap (base.can t ((run base ram turns).slot t)) (before.alike.gave it.i ∙ ap (run base ram turns).gave it.is_t) ∙ can in
+        let fenced =
+          barrier_at more abi host word_at is_image none_outside asks calls (λ x. start (π x)) (parts_under π parts) is_wide origin source
+            never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn ram it.i before.at_now it.stands can_i it.fits in
+        fenced_alike base (under π) π (words_looked (arm64 word_at) start parts π) ram (run base ram turns) u before.alike it.i t it.is_t fenced
+
+    -- **No two threads that are started race in a run in turns.**
+    pub no_races_started : ¬ MayMix source → (turns : List ℕ) → Allowed base ram turns → Starts word_at start parts bound ram turns
+        → (race : Races base ram (run base ram turns))
+        → (race.one ≡ 0) ⊎ IsStarted word_at start parts bound ram turns race.one
+        → (race.other ≡ 0) ⊎ IsStarted word_at start parts bound ram turns race.other → ⊥
+    no_races_started never_mixes turns allowed in_order race one_which other_which =
+        let before = follows turns allowed in_order in
+        let one = arrived turns allowed before race.one one_which race.one_can in
+        let other = arrived turns allowed before race.other other_which race.other_can in
+        let π = before.π in
+        let there : Races (under π) ram before.seen =
+          race_alike base (under π) π (words_looked (arm64 word_at) start parts π) ram (run base ram turns) before.seen before.alike
+            race one.i other.i one.is_t other.is_t in
+        let who =
+          race_alike_who base (under π) π (words_looked (arm64 word_at) start parts π) ram (run base ram turns) before.seen before.alike
+            race one.i other.i one.is_t other.is_t in
+        let one_there : StandsUnder π there.one before.seen before.now (before.at_now.owed there.one) =
+          subst⁻¹ (λ x. StandsUnder π x before.seen before.now (before.at_now.owed x)) who.0 one.stands in
+        let other_there : StandsUnder π there.other before.seen before.now (before.at_now.owed there.other) =
+          subst⁻¹ (λ x. StandsUnder π x before.seen before.now (before.at_now.owed x)) who.1 other.stands in
+        let one_fits : (n : ℕ) → n ≤ (parts_under π parts).number there.one (before.seen.slot there.one)
+            → FitsAt more abi host word_at Asks AsksMapping start
+                (state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) there.one n (before.seen.gave there.one)) =
+          subst⁻¹ (λ x. (n : ℕ) → n ≤ (parts_under π parts).number x (before.seen.slot x)
+            → FitsAt more abi host word_at Asks AsksMapping start (state (arm64 word_at) (λ x'. start (π x')) (parts_under π parts) x n (before.seen.gave x)))
+            who.0 one.fits in
+        let other_fits : (n : ℕ) → n ≤ (parts_under π parts).number there.other (before.seen.slot there.other)
+            → FitsAt more abi host word_at Asks AsksMapping start
+                (state (arm64 word_at) (λ x. start (π x)) (parts_under π parts) there.other n (before.seen.gave there.other)) =
+          subst⁻¹ (λ x. (n : ℕ) → n ≤ (parts_under π parts).number x (before.seen.slot x)
+            → FitsAt more abi host word_at Asks AsksMapping start (state (arm64 word_at) (λ x'. start (π x')) (parts_under π parts) x n (before.seen.gave x)))
+            who.1 other.fits in
+        no_race_at more abi host word_at is_image none_outside asks calls (λ x. start (π x)) (parts_under π parts) is_wide origin source
+          never_races sound apart shut_at_origin writable_is_loaded Asks AsksMapping to_system start unborn ram never_mixes before.at_now there one_there other_there
+          one_fits other_fits

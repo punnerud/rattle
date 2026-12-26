@@ -3,15 +3,15 @@
 -- The code that a call to C goes through, once it is linked: `_call_c`, and the stub that finds the function's address
 -- in the page after the image.
 
-from Arm64.Decode use bits64, decode, ldr, unscaled
+from Arm64.Decode use decode, movz
 from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.arm64_darwin.specs.Called use HasAddress
 from Rattle.arm64_darwin.specs.Lemmas.CallingBack use back_words
 from Rattle.arm64_darwin.specs.Lemmas.CallingOut use out_words
 use Rattle.arm64_darwin.specs.Lemmas.Entering
-from Rattle.arm64_darwin.specs.Lemmas.Near use IsStub, near_words
+from Rattle.arm64_darwin.specs.Lemmas.Near use IsStub, long_words
 from Rattle.arm64_darwin.specs.Lemmas.Routed use
-    all_fit, both_fit, fits, fits_a_word, near_fits, read_word
+    all_fit, both_fit, fits, fits_a_word, long_fits, read_word
 from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, has_words
 from Rattle.assembler.specs.Encoding use code_bytes
@@ -31,6 +31,7 @@ from native.List use get_or
 from std.Bool use false, false≢true, not, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
+from std.Logic use inr
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- Nothing here goes by way of a stub of the linker's own, which would be x86 code.
@@ -43,35 +44,35 @@ no_detour _ (some _) _ _ _ isnt is = absurd (false≢true (sym isnt ∙ is))
 
 -- ## The stub
 
-abbrev pub stub_code : (load_word : ℕ) → Code
-stub_code load_word = record {
-  bytes = code_bytes (near_words 0 load_word);
+abbrev pub stub_code : (move_word : ℕ) → Code
+stub_code move_word = record {
+  bytes = code_bytes (long_words 0 move_word);
   relocations = [ record { offset = 16; field = NearWord; target = Marker LocalsEnd } ];
 }
 
-stub_filled_in : (address : Symbol → ℕ) (load_word at : ℕ)
-    → relocate address at (stub_code load_word).relocations (stub_code load_word).bytes
-      ≡ code_bytes (near_words (distance (at + 20) (address (Marker LocalsEnd))) load_word)
+stub_filled_in : (address : Symbol → ℕ) (move_word at : ℕ)
+    → relocate address at (stub_code move_word).relocations (stub_code move_word).bytes
+      ≡ code_bytes (long_words (distance (at + 20) (address (Marker LocalsEnd))) move_word)
 unfolding code_bytes little_endian overwrite
-stub_filled_in address load_word at =
+stub_filled_in address move_word at =
     let place : at + 16 + 4 ≡ at + 20 = omega only in
-    λ i. code_bytes (near_words (distance (place i) (address (Marker LocalsEnd))) load_word)
+    λ i. code_bytes (long_words (distance (place i) (address (Marker LocalsEnd))) move_word)
 
-pub has_stub : {image : Image} {linked : Linked} {base load_word slot destination : ℕ} (ram : ℕ → ℕ)
+pub has_stub : {image : Image} {linked : Linked} {base move_word slot destination : ℕ} (ram : ℕ → ℕ)
     → HasCode image linked
-    → IsLoaded linked base (stub_code load_word)
-    → load_word < 2 ^ 32
-    → decode load_word ≡ some (ldr bits64 unscaled 16 16 slot)
+    → IsLoaded linked base (stub_code move_word)
+    → move_word < 2 ^ 32
+    → decode move_word ≡ some (movz 17 slot 0)
     → slot < 256
     → HasAddress image (linked.address (Marker LocalsEnd) + slot) destination
     → HasImage image ram
     → IsStub image ram base destination
 unfolding code_bytes little_endian
-has_stub {image} {linked} {base} {load_word} {slot} {destination} ram code loaded is_word means
+has_stub {image} {linked} {base} {move_word} {slot} {destination} ram code loaded is_word means
       is_small imported holds =
     let table = linked.address (Marker LocalsEnd) in
     let gap = distance (base + 20) table in
-    let words = near_words gap load_word in
+    let words = long_words gap move_word in
     let reaches =
       (loaded.reaches 0 (record { offset = 16; field = NearWord; target = Marker LocalsEnd })
           (omega only tt)).1
@@ -85,22 +86,23 @@ has_stub {image} {linked} {base} {load_word} {slot} {destination} ram code loade
               target = Marker LocalsEnd;
             },
           ]
-          (stub_code load_word).bytes
+          (stub_code move_word).bytes
         ≡ code_bytes words =
       ap
         (λ (detour : Option ℕ).
           relocate linked.address base
             [ record { offset = 16; field = through detour NearWord; target = Marker LocalsEnd } ]
-            (stub_code load_word).bytes)
+            (stub_code move_word).bytes)
         direct
-      ∙ stub_filled_in linked.address load_word base in
+      ∙ stub_filled_in linked.address move_word base in
     let text : HasText linked.text base (code_bytes words) =
       subst (HasText linked.text base) same loaded.has_text in
     let there : HasWords image base words =
       has_words image linked words base code text
-        (near_fits gap load_word (fits_a_word (base + 20) table) is_word) in
+        (long_fits gap move_word (fits_a_word (base + 20) table) is_word) in
     let gap_there = Entering.word_of there 4 (omega only tt) in
-    let is_low : base + 28 < 2 ^ 47 = text.in_user_space in
+    let ends_low : base + 36 < 2 ^ 47 = text.in_user_space in
+    let is_low : base + 28 < 2 ^ 47 = omega only ends_low in
     let close =
       subst (λ (detour : Option ℕ). Reaches linked detour NearWord (base + 16) table) direct reaches
         (omega only loaded.is_inside.1) in
@@ -109,11 +111,14 @@ has_stub {image} {linked} {base} {load_word} {slot} {destination} ram code loade
       stub_is_low = is_low;
       table = table;
       is_close = (omega only close, omega only close);
-      load_word = load_word;
       slot = slot;
-      load_means = means;
-      slot_is_small = is_small;
-      has_words = there;
+      form = inr (record {
+        move_word = move_word;
+        move_means = means;
+        slot_is_small = omega only is_small;
+        ends_low = ends_low;
+        has_words = there;
+      });
       has_distance = read_word ram gap_there holds;
       slot_is_low = imported.is_low;
       slot_is_fixed = imported.is_seen;

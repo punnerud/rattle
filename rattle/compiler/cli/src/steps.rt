@@ -18,10 +18,12 @@ use hosted::{Boundary, Image};
 use link_versions::Versions;
 use macho::{MachImport, MachInput};
 use mir_library::{Foreign, Layouts};
-use object::{Object, Rope};
+use foreign::Role;
+use object::{Object, Rope, Symbol};
 use pool::Pool;
+use runtime::macos_arm64::stubs;
 use resolve::{BuildTarget, Interface};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[unconfined]
@@ -238,13 +240,19 @@ pub fn link_inputs(
         // On x86-64 Linux a program whose C code only calls it still comes with an image, and the
         // image's stubs define its exports. A Mach-O object has no image to say that C is there, so
         // an export alone makes it hosted: only `hosted::mach_exports` defines `_NAME` for `ld`.
-        if is_mach_object
-            && (adapters::needs_image(&crossings).is_some()
-                || !adapters::exports(&crossings).is_empty())
-        {
-            return link_hosted_mach_object(arguments, stored::load_whole(inputs, pool)?, pool);
+        if is_mach_object {
+            // A Mac program is hosted for the foreign code that it reaches, not for what a crate that it links
+            // declares, as std does for `os::darwin`'s processes. C reaches an export without `main`'s knowing.
+            let calls_c = adapters::needs_image(&crossings).is_some() && {
+                let main = ItemId::root(arguments.crate_name).child("main");
+                names_foreign(&crossings, &stored::load_reached(&inputs, main, pool)?)
+            };
+            if calls_c || !adapters::exports(&crossings).is_empty() {
+                return link_hosted_mach_object(arguments, stored::load_whole(inputs, pool)?, pool);
+            }
+        } else {
+            check_needs_no_image(&crossings)?;
         }
-        check_needs_no_image(&crossings)?;
     }
     if arguments.panic_function.is_some() {
         return Err("error: `--panic-function` is for aarch64-macos, and a program that C calls or that calls C".to_string());
@@ -265,6 +273,86 @@ pub fn link_inputs(
     let outcome = disk::write_executable(arguments.output, &program);
     parallel::leave(pool, program.into_runs());
     outcome
+}
+
+/// Whether the objects `reached` name a foreign function that `objects` declare, in any way: a call, an address in
+/// code, or one in a static, a constant or a table. In doubt it does: a program that is wrongly hosted only links
+/// more, and one that is wrongly plain is refused by [`check_plain`].
+#[unconfined]
+fn names_foreign(objects: &[Object], reached: &[Object]) -> bool {
+    let mut wanted = HashSet::new();
+    'crossings: for crossing in &adapters::crossings(objects) {
+        if !matches!(crossing.role(), Role::ThreadEnd) {
+            wanted.insert(crossing.function());
+            wanted.insert(object::foreign_id(foreign::adapter_name(crossing.name().as_str()).as_str()));
+            if let Some(symbol) = crossing.symbol() {
+                wanted.insert(object::foreign_id(symbol.as_str()));
+            }
+        }
+    }
+    'targets: for target in targets_of(reached) {
+        if target.item().is_some_and(|it| wanted.contains(&it)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// What the code and the data of `objects` name.
+#[unconfined]
+fn targets_of(objects: &[Object]) -> Vec<Symbol> {
+    let mut targets = Vec::new();
+    'objects: for object in objects {
+        'batches: for batch in object.batches() {
+            'definitions: for definition in batch.definitions() {
+                'code: for relocation in definition.contents().relocations() {
+                    targets.push(relocation.target());
+                }
+                'data: for pointer in definition.contents().pointers() {
+                    targets.push(pointer.target());
+                }
+            }
+        }
+    }
+    targets
+}
+
+/// A program that is linked without C leaves no function undefined but those that the runtime's objects, from
+/// `runtime` on, name to the system: the rows of the table of calls.
+#[unconfined]
+fn check_plain(objects: &[Object], runtime: usize) -> Result<(), String> {
+    let mut known = HashSet::new();
+    'defined: for object in objects {
+        'batches: for batch in object.batches() {
+            'definitions: for definition in batch.definitions() {
+                if let Symbol::Function(id) = definition.symbol() {
+                    known.insert(id);
+                }
+            }
+        }
+    }
+    'runtime: for (number, object) in objects.iter().enumerate() {
+        if number >= runtime {
+            'imports: for import in object.imports() {
+                if import.is_foreign()
+                    && let Symbol::Function(id) = import.symbol()
+                {
+                    known.insert(id);
+                }
+            }
+        }
+    }
+    'targets: for target in targets_of(objects) {
+        if let Symbol::Function(id) = target
+            && !known.contains(&id)
+        {
+            return Err(
+                "error: the program names a function that is neither defined nor one of macOS's calls, and it is linked without C"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// A program proved with one system's calls isn't linked with the other's.
@@ -292,22 +380,30 @@ fn link_mach_object(
 ) -> Result<(), String> {
     check_system_of_verdict(arguments)?;
     let (limits, config) = (arguments.limits, arguments.runtime());
-    let objects = if arguments.names_macos_calls {
-        codegen::with_named_macos_runtime(needed, arguments.crate_name, limits, config, pool)
-    } else {
-        codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
-    }
-    .map_err(|error| link_error(arguments, &error))?;
-    write_mach_program(arguments, objects, pool)
+    let runtime = needed.len();
+    let objects = codegen::with_macos_runtime(needed, arguments.crate_name, limits, config, pool)
+        .map_err(|error| link_error(arguments, &error))?;
+    check_plain(&objects, runtime)?;
+    write_mach_program(arguments, objects, false, pool)
 }
 
 /// Writes a program's objects, which have its runtime, as an object for `ld` or as the executable.
 #[unconfined]
 pub fn write_mach_program(
     arguments: &Arguments<'_>,
-    objects: Vec<Object>,
+    mut objects: Vec<Object>,
+    is_verified: bool,
     pool: &Pool,
 ) -> Result<(), String> {
+    // Both writers want every import met.
+    objects = stubs::without_unused(objects);
+    // With nothing but the program's own objects to link, our writer of executables does it: the one with a theorem.
+    if arguments.writes_executable && arguments.native_objects.is_empty() && arguments.entry.is_none() {
+        match write_mach_image(arguments, objects, is_verified, pool)? {
+            Some(others) => objects = others,
+            None => return Ok(()),
+        }
+    }
     let file = mach_object(arguments, objects, pool)?;
     if arguments.writes_executable {
         return write_mach_executable(arguments, file, pool);
@@ -317,6 +413,72 @@ pub fn write_mach_program(
     let outcome = disk::write_executable(arguments.output, &file);
     parallel::leave(pool, file.into_runs());
     outcome
+}
+
+/// A program without C, as a signed executable: the program's objects, and a stub for each function of libSystem.
+///
+/// A program with more thread locals than that writer's theorem covers is refused if it is verified. Without a
+/// proof, this gives the objects back for the writer through `ld`, which has no such bound.
+#[unconfined]
+fn write_mach_image(
+    arguments: &Arguments<'_>,
+    mut objects: Vec<Object>,
+    is_verified: bool,
+    pool: &Pool,
+) -> Result<Option<Vec<Object>>, String> {
+    let needed = stubs::needed(objects.as_slice());
+    if needed.len() > stubs::MOST {
+        return Err(format!("error: the program uses {} functions of libSystem, and at most {} fit", needed.len(), stubs::MOST));
+    }
+    let (definitions, names) = stubs::reached(needed.as_slice());
+    let mut table = Vec::with_capacity(names.len());
+    let mut wanted = Vec::with_capacity(names.len());
+    for name in names.iter() {
+        table.push(name.as_slice());
+        wanted.push(MachImport { name: name.clone(), object: String::from("the program"), is_weak: false });
+    }
+    if !arguments.allows_missing_imports {
+        check_imports(wanted.as_slice())?;
+    }
+    drop(needed);
+    objects.push(Object::new(definitions, Vec::new()));
+    let written = macho_image::write(objects.as_slice(), table.as_slice(), arguments.crate_name.as_bytes(), pool);
+    let file = match written {
+        Ok(file) => file,
+        // Our writer can't write such a program, verified or not: it is written through `ld`, as before.
+        Err(macho_image::Error::Pointers) => {
+            drop(objects.pop());
+            return Ok(Some(objects));
+        }
+        Err(macho_image::Error::ThreadLocals(_)) if !is_verified => {
+            // The stubs are for our writer alone.
+            drop(objects.pop());
+            return Ok(Some(objects));
+        }
+        Err(error) => {
+            return Err(format!("error: can't write the executable: {}", image_reason(arguments, &error)));
+        }
+    };
+    // As in `interface`.
+    std::mem::forget(objects);
+    disk::write_executable(arguments.output, &Rope::from_vec(file))?;
+    Ok(None)
+}
+
+fn image_reason(arguments: &Arguments<'_>, error: &macho_image::Error) -> String {
+    match error {
+        macho_image::Error::Link(error) => messages::link_error(error, &format!("{}::main", arguments.crate_name)),
+        macho_image::Error::TooAligned => String::from("an item is aligned to more than a page of 16 KiB"),
+        macho_image::Error::ThreadLocals(size) => format!(
+            "its thread locals take {size} bytes, and a verified program for aarch64-macos may have at most {}",
+            macho_image::MAX_LOCALS_BYTES
+        ),
+        macho_image::Error::Pointers => String::from("a static holds a pointer that this writer can't fill in"),
+        macho_image::Error::ImportCount => String::from("it uses no function of libSystem, or more than 2048"),
+        macho_image::Error::ImportName(_) => String::from("a function of libSystem has a name that the file can't hold"),
+        macho_image::Error::LongIdentifier => String::from("the crate's name has 1024 bytes or more"),
+        macho_image::Error::TooLarge => String::from("the file would have 4 GiB or more"),
+    }
 }
 
 #[unconfined]
@@ -402,9 +564,6 @@ fn link_hosted_mach_object(
     objects: Vec<Object>,
     pool: &Pool,
 ) -> Result<(), String> {
-    if arguments.names_macos_calls {
-        return Err(String::from("error: `--system macos` doesn't link a program with C code yet"));
-    }
     let boundary = boundary_of(arguments, &objects)?;
     if boundary.is_library() {
         return Err(format!(
@@ -423,6 +582,7 @@ fn link_hosted_mach_object(
     needed.push(exports);
 
     let (limits, config) = (arguments.limits, arguments.runtime());
+    check_system_of_verdict(arguments)?;
     let objects = codegen::with_hosted_macos_runtime(
         needed,
         arguments.crate_name,

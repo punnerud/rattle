@@ -16,9 +16,10 @@ ghost { from std.List use map };
 use crate::ids::Ids;
 use crate::{bodies, config, notes};
 use backend::{Built, Config, Program, Retry};
-use cli::arguments::Arguments;
+use chosen::Chosen;
+use cli::arguments::{Arguments, Level};
 use cli::{disk, messages, mir_file, steps};
-use codegen::BuildError;
+use codegen::{BuildError, NoBackend};
 use object::Rope;
 use pool::Pool;
 use prover::Verdict;
@@ -102,9 +103,10 @@ pub fn write_mir(arguments: &Arguments<'_>, verdict: Verdict, ids: Ids) -> Resul
 }
 
 /// For arm64 macOS. It compiles the MIR that the verdict verified, and no source, with `mac_objects`: the objects that it
-/// hands to the writer hold the verified crates. It is the baseline generator, with no pass on the MIR. That the file has
-/// the objects, and that the process does as the MIR says, is trusted: the runtime's routines call C (runtime/darwin), and
-/// no theorem covers the writer.
+/// hands to the writer hold the verified crates. There is no pass on the MIR. The baseline generator writes the code, or
+/// with -O3 each function gets O3's, Quick's or the baseline's, in that order. With no `--native-object` the writer is
+/// `macho_image`, which proves what the file holds; no theorem says yet that the process does as the MIR says, so that
+/// is trusted.
 #[never_panics]
 #[unconfined]
 pub fn write_mach_program(
@@ -117,12 +119,44 @@ pub fn write_mach_program(
     if !verdict.assembly().is_empty() {
         return Err(String::from("error: an `asm fn` is x86-64 code, so a program for aarch64-macos can't have one"));
     }
-    // The baseline generator takes no hints. Reading the files refuses those that were built with other limits, as the
+    // The generators take no hints here. Reading the files refuses those that were built with other limits, as the
     // verdict for Linux does.
     bodies::read_all(&arguments.bodies, verdict.limits())?;
-    let objects = mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, pool);
+    let objects = if let Level::O3 = arguments.level() {
+        let workers = config::workers(arguments, config::of_whole_build(arguments), pool)?;
+        let mut backends = Chosen::several(workers);
+        let objects = mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, &mut backends, pool);
+        if arguments.wants_notes() {
+            let (o3, quick, baseline) = counts_of(&backends);
+            note_generators(o3, quick, baseline);
+        }
+        objects
+    } else {
+        let mut none: Vec<NoBackend> = Vec::new();
+        mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, &mut none, pool)
+    };
     ids.with_own()?;
-    steps::write_mach_program(arguments, worded(arguments, objects)?, pool)
+    steps::write_mach_program(arguments, worded(arguments, objects)?, true, pool)
+}
+
+#[never_panics]
+fn counts_of(backends: &[Chosen]) -> (usize, usize, usize) {
+    let (mut o3, mut quick, mut baseline) = (0usize, 0usize, 0usize);
+    for backend in backends {
+        let (a, b, c) = backend.counts();
+        o3 = o3.saturating_add(a);
+        quick = quick.saturating_add(b);
+        baseline = baseline.saturating_add(c);
+    }
+    (o3, quick, baseline)
+}
+
+/// Only prints the counts. It takes them as values and returns nothing, so neither the objects nor the verdict depend on
+/// it, also where the note can't be written.
+#[never_panics]
+#[unconfined]
+fn note_generators(o3: usize, quick: usize, baseline: usize) {
+    let _ = disk::note(&format!("generators: {o3} functions from O3, {quick} from Quick, {baseline} from the baseline"));
 }
 
 /// The second clause is for a verdict with an `asm fn`.

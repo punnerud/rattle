@@ -59,13 +59,18 @@ options:
   --no-link                 aarch64-macos: the same, but stop after the objects, with no executable; for a caller that
                             links them with foreign objects itself (tools/rattle-mac/build.sh --prove)
   --verbose                 print each step's command
-  -O3, --baseline, --fuel COUNT, --no-fallback, --stack-size BYTES, --table-space BYTES,
+  -O3, --baseline, --notes, --fuel COUNT, --no-fallback, --stack-size BYTES, --table-space BYTES,
   --processor NAME, --mir   passed to the verdict (the processor to theorem too)
 
 The verdict writes the executable: it compiles the MIR that it proved. For aarch64-macos the baseline generator
-does it, and the runtime's C half (clang) is linked in. No theorem covers that file, that half or the writer. There
-std is proved and compiled with --feature std/linux-calls: it makes Linux's system calls, which the runtime's shim
-(compiler/backend/runtime/darwin/shim.c) carries out with libSystem.
+does it, and the runtime's C half (clang) is linked in. With -O3 each function gets the code of O3, of Quick for
+what O3 declines, or of the baseline generator. No theorem covers that file, that half or the writer. There
+std is library/std with library/std/macos in front of it (tools/rattle-mac/lay_std.py), which names macOS's calls, as
+the program does.
+
+For aarch64-macos the verdict reads IsVerified x86_64 limits macos_calls linux_loader code main guarantee: only the
+table of calls is macOS's in it. The target's page size is 4096 and a Mac's 16384, which at worst loses memory on
+unmapping; linux_loader's claim about the start is proved for Linux's start, not the Mac's.
 
 With --objects or --no-link, the verdict writes its MIR to FILE.mir instead, and the program is compiled from the
 sources. The driver refuses if a source has another checksum before or after that than it had before the proofs. That
@@ -126,9 +131,8 @@ library_cached=${RATTLE_PROVE_LIBRARY_CACHED:-0}
 output='' work='' threads='' target='' max_type_depth='' library_override='' untracked=0
 prove_only=0 verbose=0 objects_list='' validation_inputs='' no_link=0
 verdict_options=() processor=() crates=() explicit_files=()
-# --system macos, left out of the help until macOS's names can be used outside our tests.
-# Its verdict writes no program (yet): it writes the MIR, and the link makes the program from it.
-system_words=()
+# aarch64-macos programs name macOS's calls. --system may say what the target says already, and nothing else.
+system_words=() given_system=
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -154,7 +158,7 @@ while [ $# -gt 0 ]; do
         --proof | --spec) explicit_files+=("${1#--} $2") ;;
         --processor) processor=(--processor "$2") ;;
         --system)
-          case $2 in linux) ;; macos) system_words=(--system macos) ;; *) usage_error "--system is linux or macos" ;; esac ;;
+          case $2 in linux | macos) given_system=$2 ;; *) usage_error "--system is linux or macos" ;; esac ;;
         *) verdict_options+=("$1" "$2") ;;
       esac
       shift 2
@@ -164,7 +168,7 @@ while [ $# -gt 0 ]; do
     --library-cached) library_cached=1; shift ;;
     --no-link) no_link=1; shift ;;
     --verbose) verbose=1; shift ;;
-    -O3 | --baseline | --no-fallback | --mir) verdict_options+=("$1"); shift ;;
+    -O3 | --baseline | --no-fallback | --notes | --mir) verdict_options+=("$1"); shift ;;
     -*) usage_error "unknown option $1" ;;
     *=*) crates+=("$1"); shift ;;
     *) usage_error "expected NAME=ROOT[,DEPENDENCY]..., and found $1" ;;
@@ -202,6 +206,12 @@ if [ -n "$validation_inputs" ]; then
   [ -n "$objects_list" ] || usage_error "--validation-inputs requires --objects"
   validation_inputs=$(absolute "$validation_inputs")
 fi
+if [ "$target" = aarch64-macos ]; then
+  [ "$given_system" != linux ] || usage_error "a program for aarch64-macos names macOS's calls"
+  system_words=(--system macos)
+else
+  [ "$given_system" != macos ] || usage_error "--system macos is only for aarch64-macos"
+fi
 if [ -n "$objects_list" ] || [ $no_link = 1 ]; then
   [ "$target" = aarch64-macos ] || usage_error "--objects and --no-link are for aarch64-macos, where the objects are compiled after the verdict"
   [ $prove_only = 0 ] || usage_error "--prove-only makes no objects, so it takes no --objects or --no-link"
@@ -209,10 +219,12 @@ if [ -n "$objects_list" ] || [ $no_link = 1 ]; then
 fi
 limit_words=()
 [ -z "$max_type_depth" ] || limit_words=(--max-type-depth "$max_type_depth")
-# Only the baseline generator has a promise about a Mac program. Say so before any proof is checked. `--fuel` and
-# `--no-fallback` are for the other two.
+# A Mac program comes from the baseline generator, or with -O3 from O3, Quick or the baseline, whichever takes each
+# function. Say before any proof is checked what isn't there: `--fuel` and `--no-fallback`, and -O3 where the sources are
+# compiled again after the verdict.
 if [ "$target" = aarch64-macos ] && [ $prove_only = 0 ] && ! contains --mir "${verdict_options[*]-}"; then
   for it in ${verdict_options[@]+"${verdict_options[@]}"}; do
+    [ "$it" != -O3 ] || [ -n "$objects_list" ] || [ $no_link = 1 ] || continue
     case $it in -O3 | --fuel | --no-fallback)
       usage_error "$it isn't available with a proof for aarch64-macos yet: leave it out to get the baseline generator" ;;
     esac
@@ -261,14 +273,7 @@ record() {
 # (compiler_logic, stated_logic, logic and linux_logic, each adding to the one before), dependencies first.
 logic_sets() {
   local set label name folder
-  # The macOS set comes right after those that the compiler was built with, where the compiler looks for it.
-  local sets='compiler_logic stated_logic logic linux_logic'
-  [ ${#system_words[@]} = 0 ] || sets='compiler_logic stated_logic macos logic linux_logic'
-  for set in $sets; do
-    if [ $set = macos ]; then
-      echo 'logic/macos/calls RattleMacos'
-      continue
-    fi
+  for set in compiler_logic stated_logic logic linux_logic; do
     awk -v set="$set" '
       $0 == "    name = \"" set "\"," { inside = 1; next }
       inside && /^\)/ { exit }
@@ -285,7 +290,14 @@ logic_sets() {
       logic/linux/table) folder=@table ;;
       *) folder=$label ;;
     esac
-    printf '%s %s\n' "$name" "$folder"
+    # A program for macOS is stated with macOS's RattleSystem, whose table and signatures come right before it, where
+    # the compiler looks for them (compiler/proving/logic-hashes).
+    if [ "$name" = RattleSystem ] && [ ${#system_words[@]} != 0 ]; then
+      printf '%s %s\n' RattleMacos logic/macos/calls RattleMacosSignatures logic/macos/signatures \
+        RattleSystem logic/macos/system
+    else
+      printf '%s %s\n' "$name" "$folder"
+    fi
   done
 }
 
@@ -340,8 +352,7 @@ prepare_logic() {
   write_call_table "$fresh/call-table/src" || die "can't write the call table"
   : > "$fresh/logic.hashes"
   logic_sets > "$fresh/sets" || die "can't read bazel/BUILD.bazel"
-  [ ${#system_words[@]} = 0 ] || printf '%s %s\n' RattleMacosSignatures logic/macos/signatures \
-    RattleMacosHost logic/macos/host >> "$fresh/sets"
+  [ ${#system_words[@]} = 0 ] || printf '%s %s\n' RattleMacosHost logic/macos/host RattleMacosDescriptors logic/macos/descriptors >> "$fresh/sets"
   while read -r name folder; do
     case $folder in
       @table) abs=$fresh/call-table ;;
@@ -370,7 +381,7 @@ prepare_logic() {
     [ "$library_cached" != 1 ] || die "the logic isn't checked in $cache"
     rm -rf "$logic_dir/checked"
     run logic logic --crate-name core --library-crates core --threads "$threads" --output "$logic_dir/checked" \
-      "${logic_words[@]}"
+      "${target_words[@]}" "${logic_words[@]}"
     : > "$logic_dir/done"
   fi
 }
@@ -416,9 +427,17 @@ read_attributes() {
 order=''        # every crate, dependencies first
 library_order=''
 
+# laid_std: the folder of a Mac's std, which is library/std with std/macos in front of it (tools/rattle-mac/lay_std.py).
+# It is in the cache, at a place that the source's path names, so that the next run of this source finds its keys.
+laid_std() {
+  local to
+  to=$cache/mac-std/$(echo "${key_source:-$source_dir}" | sha256_stdin | cut -c 1-16)
+  python3 -B "$source_dir/tools/rattle-mac/lay_std.py" --proved "$to" "$source_dir/library" && echo "$to/std"
+}
+
 # add_library NAME: the standard library's crate, after its own dependencies
 add_library() {
-  local name=$1 dep deps=''
+  local name=$1 dep deps='' folder
   contains "$name" "$order" && return 0
   [ "$(get "$name" adding)" != 1 ] || die "the library's crate $name depends on itself"
   put "$name" adding 1
@@ -433,8 +452,10 @@ add_library() {
   for dep in $deps; do add_library "$dep"; done
   put "$name" deps "$deps"
   put "$name" library 1
-  put "$name" folder "$source_dir/library/$name"
-  put "$name" root "$source_dir/library/$name/src/lib.rt"
+  folder=$source_dir/library/$name
+  [ "$name" != std ] || [ ! -d "$folder/macos" ] || [ "$target" != aarch64-macos ] || folder=$(laid_std) || die "can't lay the Mac's std"
+  put "$name" folder "$folder"
+  put "$name" root "$folder/src/lib.rt"
   order="$order $name"
   library_order="$library_order $name"
 }
@@ -580,20 +601,11 @@ crate_key() {
   } | sha256_stdin
 }
 
-# feature_words CRATE: its --feature words. On aarch64-macos a proved std makes Linux's system calls, through the
-# runtime's shim, as before P5.2: std's contracts are about those, and its libSystem layer has none
-# (library/std/src/sys.rs). The object step gets the same words, so the executable is what was proved.
-feature_words() {
-  if [ "$1" = std ] && [ "$(get std library)" = 1 ] && [ "$target" = aarch64-macos ]; then
-    printf -- '--feature\nstd/linux-calls\n'
-  fi
-}
-
 # prove CRATE: its interface, contracts, theorem and typing, into its folder, unless they are there already.
 prove() {
   local name=$1 dir=@DIR@ key it depth threads_here root untracked_words=() interfaces=() codegen=()
   local deps below specs proofs selection limits_proved typing_contracts own_contracts direct='' sliced
-  local interface_words contracts_words theorem_words typing_words features
+  local interface_words contracts_words theorem_words typing_words
   root=$(get "$name" root) deps=$(get "$name" deps) below=$(get "$name" below)
 
   if [ "$(get "$name" library)" = 1 ] || [ $untracked = 1 ]; then untracked_words=(--untracked); fi
@@ -617,16 +629,15 @@ prove() {
   proof_codegen=()
   [ "$(get "$name" const_eval)" = 1 ] && proof_codegen=(${codegen[@]+"${codegen[@]}"})
 
-  words features "$(feature_words "$name")"
   words libraries "$(libraries_for "$name" interface)"
-  interface_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} ${features[@]+"${features[@]}"} --threads "$threads"
+  interface_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} --threads "$threads"
     --output "$dir/$name.interface" "${target_words[@]}" ${limit_words[@]+"${limit_words[@]}"} ${interfaces[@]+"${interfaces[@]}"}
     ${codegen[@]+"${codegen[@]}"} --codegen-output "$dir/$name.rtc" "$root")
 
   words libraries "$(libraries_for "$name" contracts)"
   words specs "$(spec_words "$(get "$name" folder)")
 $(get "$name" specs)"
-  contracts_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} ${features[@]+"${features[@]}"} --output "$dir/$name.contracts"
+  contracts_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} --output "$dir/$name.contracts"
     --threads "$threads" "${logic_common[@]}" ${limits_proved[@]+"${limits_proved[@]}"} ${interfaces[@]+"${interfaces[@]}"}
     ${proof_codegen[@]+"${proof_codegen[@]}"} ${own_contracts[@]+"${own_contracts[@]}"} ${specs[@]+"${specs[@]}"}
     ${untracked_words[@]+"${untracked_words[@]}"} "$root")
@@ -640,7 +651,7 @@ $(get "$name" proofs)"
   # proofs.bzl: outside the library, a large crate's theorem has 4 threads, since each takes memory.
   threads_here=$threads
   [ "$(get "$name" large)" = 1 ] && [ "$(get "$name" library)" = 0 ] && [ "$threads" -gt 4 ] && threads_here=4
-  theorem_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} ${features[@]+"${features[@]}"} --output "$dir/$name.theorem"
+  theorem_words=(--crate-name "$name" ${libraries[@]+"${libraries[@]}"} --output "$dir/$name.theorem"
     --threads "$threads_here" "${logic_common[@]}" ${limits_proved[@]+"${limits_proved[@]}"} ${interfaces[@]+"${interfaces[@]}"}
     ${proof_codegen[@]+"${proof_codegen[@]}"} ${own_contracts[@]+"${own_contracts[@]}"} --contracts "$dir/$name.contracts"
     ${selection[@]+"${selection[@]}"} ${proofs[@]+"${proofs[@]}"} ${untracked_words[@]+"${untracked_words[@]}"} "$root")
@@ -749,7 +760,7 @@ if [ "$target" = aarch64-macos ] && ! contains --mir "${verdict_options[*]-}"; t
     verdict_options+=(--mir)
   else
     compile_runtime
-    contains --baseline "${verdict_options[*]-}" || verdict_options+=(--baseline)
+    contains --baseline "${verdict_options[*]-}" || contains -O3 "${verdict_options[*]-}" || verdict_options+=(--baseline)
     verdict_options+=(--executable --native-object "$c_dir/shim.o" --native-object "$c_dir/threads.o")
   fi
 fi
@@ -760,8 +771,10 @@ run "$program" verdict --crate-name "$program" ${libraries[@]+"${libraries[@]}"}
   ${system_words[@]+"${system_words[@]}"} "${theorems[@]}"
 if [ "$verdict_output" = "$output" ]; then
   say "$program: the verdict holds; wrote $output"
-  [ "$target" != aarch64-macos ] || [ "$output" = /dev/null ] || contains --mir "${verdict_options[*]-}" ||
-    say "$program: the baseline generator made this program"
+  [ "$target" != aarch64-macos ] || [ "$output" = /dev/null ] || contains --mir "${verdict_options[*]-}" || {
+    if contains -O3 "${verdict_options[*]-}"; then say "$program: O3, Quick and the baseline generator made this program"
+    else say "$program: the baseline generator made this program"; fi
+  }
   [ "$target" != aarch64-macos ] || [ "$output" = /dev/null ] || contains --mir "${verdict_options[*]-}" || record
   exit 0
 fi
@@ -779,9 +792,8 @@ object() {
     interfaces+=(--interface "$(get "$it" dir)/$it.interface" --codegen-interface "$(get "$it" dir)/$it.rtc")
   done
   words libraries "$(libraries_for "$name" object)"
-  words features "$(feature_words "$name")"
   rm -f "$dir/$name.rto" "$dir/$name.object.done" "$dir/$name.object.words"
-  step_words=(--baseline --crate-name "$name" ${libraries[@]+"${libraries[@]}"} ${features[@]+"${features[@]}"} --threads "$threads"
+  step_words=(--baseline --crate-name "$name" ${libraries[@]+"${libraries[@]}"} --threads "$threads"
     --output "$dir/$name.rto" "${target_words[@]}" ${limit_words[@]+"${limit_words[@]}"} ${interfaces[@]+"${interfaces[@]}"} "$(get "$name" root)")
   run "$name" object "${step_words[@]}"
   [ "$(sources_of "$name")" = "$(get "$name" sources)" ] ||

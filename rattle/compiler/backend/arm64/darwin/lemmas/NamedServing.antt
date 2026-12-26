@@ -1,0 +1,406 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The routines that call by name, put together: what the theorem about threads asks of them, for a program of one
+-- thread that makes macOS's calls. After `by_name` and `has_stubs` of `Serving.antt`, which are of Linux's names.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Prim.Native.String use String, compare
+from Rattle.arm64_darwin.specs.Assumed use IsAssumedBeyond
+from Rattle.arm64_darwin.specs.Behaves use
+    Behaves, answer_of_row, is_covered, row_named, row_of, symbol_of_row
+from Rattle.arm64_darwin.specs.ByName use Answer, int_answer
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.Lemmas.Kept use call_kept, own_build, plain_known, plain_region
+from Rattle.arm64_darwin.specs.Lemmas.Lifting use KeptRegisters, bare, kept
+from Rattle.arm64_darwin.specs.Lemmas.Named use HasNamed
+from Rattle.arm64_darwin.specs.Lemmas.NamedExit use does_named_exit
+from Rattle.arm64_darwin.specs.Lemmas.NamedMoves use does_named_read, does_named_write, reading, writing
+from Rattle.arm64_darwin.specs.Lemmas.NamedReport use HasReport, does_report
+from Rattle.arm64_darwin.specs.Lemmas.NamedRows use does_covered_row
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.Reporting use report_symbol
+from Rattle.arm64_darwin.specs.System use IsDarwin, MayCall, break_word, exits, symbol_of
+from Rattle.arm64_theory.specs.Chip use HasWord
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.x64_refinement.specs.Interface use Interface, abi_for
+from Rattle.runtime_theory.specs.Lemmas.SystemCalls use same_front
+from RattleDenotation.Operations use Builtin
+from RattleDenotation.Platform use Event, Exchange, SystemCall
+from RattleFunction.Operations use IsRoutine
+from RattleFunction.Processor use Cpu, Image, Processor, Routine, overflow, panic
+from RattleInstances.Behavior use MayReach
+from RattleInstances.Proofs.Calls.Trees use may_perform
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Value
+from RattleLinux.SystemCalls use exit_group, report
+from RattleLinux.Messages use message
+from RattleLinux.Vectored use at_cursor, at_offset, vectored
+use RattleMacos.Calls as Table
+from RattleMacos.SystemCalls use find_row, macos_calls, meaning, same_name, receiving_flags, sending_flags
+from RattleThreads.Buffers use Holds
+from RattleThreads.Build use Build, IsRegion, Region, setting_of, source_in
+from RattleThreads.Stubs use Does, DoesCall, IsCalled, Knowledge, Stubs
+from RattleLists.Cases use by_test
+from X86.Std.List use ◌∈◌
+from native.List use take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from text.TextEquality use path_by_compare
+
+-- At `name`'s entry are the words of the routine that calls `symbol` and answers as `answer` says.
+abbrev pub HasRoutineFor :
+    (quiet : Quiet) → Image → (address_of : Name → ℕ) → String → Answer → Name → Type 0
+HasRoutineFor quiet image address_of name answer symbol =
+    (base : ℕ) × (image.entry (Routine.system_call name) ≡ some base) × (base % 4 ≡ 0)
+    × (base + 4480 < 2 ^ 47)
+    × ((ram : ℕ → ℕ)
+        → Holds ram image.bytes
+        → HasNamed answer image ram base (address_of symbol) quiet.finds_error quiet.adds)
+
+-- A name that the program doesn't call is no name that it does call, whichever is asked first.
+not_named : (called : String → Bool) (name other : String)
+    → called name ≡ true → called other ≡ false → same_name name other ≡ false
+not_named called name other is_called never =
+    by_test (same_name name other)
+      (λ is.
+        absurd (cc only (is_called, never,
+          ap called (path_by_compare name other (grind_qf only is)))))
+      λ no. no
+
+not_named_back : (called : String → Bool) (name other : String)
+    → called name ≡ true → called other ≡ false → same_name other name ≡ false
+not_named_back called name other is_called never =
+    by_test (same_name other name)
+      (λ is.
+        absurd (cc only (is_called, never,
+          ap called (path_by_compare other name (grind_qf only is)))))
+      λ no. no
+
+-- The row of the name, where the table's functions find one.
+row_found : (name : String) (rows : List Table.Row) (its : SystemCall)
+    → find_row name rows ≡ some its
+    → (row : Table.Row) × (row ∈ rows) × (row_named name (rows ++ Table.listing) ≡ some row)
+      × (same_name row.name name ≡ true) × (meaning row ≡ its)
+row_found _ [] _ found = absurd (cc only found)
+row_found name (first ∷ rest) its found =
+    by_test (same_name first.name name)
+      (λ is.
+        (first, ◌∈◌.head, rw is refl, is, some-injective _ _ (sym (rw is refl) ∙ found)))
+      λ no.
+        let (row, member, at, is, same) = row_found name rest its (sym (rw no refl) ∙ found) in
+        (row, ◌∈◌.tail member, rw no at, is, same)
+
+-- Where `report` is, and that its words are there.
+abbrev pub HasReportFor : Image → (address_of : Name → ℕ) → Type 0
+HasReportFor image address_of =
+    (base : ℕ)
+    × (image.entry (Routine.system_call "report") ≡ some base)
+    × (base % 4 ≡ 0)
+    × (base + 4480 < 2 ^ 47)
+    × ((ram : ℕ → ℕ)
+        → Holds ram image.bytes
+        → HasReport image ram base (address_of report_symbol))
+
+-- No call of macOS's table asks what the run did before, so the refusals in its trace change no answer.
+abbrev pub IgnoresTrace : SystemCall → Type 0
+IgnoresTrace row = (a b : List Event) (it : Exchange) → row.allows a it ≡ row.allows b it
+
+rows_ignore : (name : String) (rows : List Table.Row) (its : SystemCall)
+    → find_row name rows ≡ some its
+    → IgnoresTrace its
+rows_ignore _ [] _ found = absurd (cc only found)
+rows_ignore name (first ∷ rest) its found =
+    by_test (same_name first.name name)
+      (λ is.
+        let here : some (meaning first) ≡ some its = rw is at found in
+        subst IgnoresTrace (some-injective _ _ here) (λ _ _ _. refl))
+      λ no. rows_ignore name rest its (sym (rw no refl) ∙ found)
+
+chosen : {its : SystemCall} {other : Option SystemCall} (test : Bool) (one : SystemCall)
+    → cond test (some one) other ≡ some its
+    → IgnoresTrace one
+    → (other ≡ some its → IgnoresTrace its)
+    → IgnoresTrace its
+chosen true one found keeps _ = subst IgnoresTrace (some-injective _ _ found) keeps
+chosen false _ found _ further = further found
+
+pub macos_ignore_trace : (name : String) (its : SystemCall) → macos_calls name ≡ some its
+    → IgnoresTrace its
+macos_ignore_trace name its found =
+    chosen (same_name name "report") report found (λ _ _ _. refl) λ f1.
+    chosen (same_name name "readv") (vectored true at_cursor) f1 (λ _ _ _. refl) λ f2.
+    chosen (same_name name "writev") (vectored false at_cursor) f2 (λ _ _ _. refl) λ f3.
+    chosen (same_name name "preadv") (vectored true at_offset) f3 (λ _ _ _. refl) λ f4.
+    chosen (same_name name "pwritev") (vectored false at_offset) f4 (λ _ _ _. refl) λ f5.
+    chosen (same_name name "exit") exit_group f5 (λ _ _ _. refl) λ f6.
+    chosen (same_name name "sendmsg") (message false sending_flags) f6 (λ _ _ _. refl) λ f7.
+    chosen (same_name name "recvmsg") (message true receiving_flags) f7 (λ _ _ _. refl) λ f8.
+    rows_ignore name Table.rows its f8
+
+mod _ {quiet : Quiet} {interface : Interface}
+    (build : Build (processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)))
+    (is_for_x86 : build.source.program.declarations.target ≡ x86_64)
+    (of_macos : build.source.program.system_calls ≡ macos_calls)
+    (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool) (called : String → Bool)
+    (darwin : IsDarwin
+      (abi_for (darwin_chip quiet) interface)
+      build.host.kernel build.host.image address_of may_call)
+    (behaves : Behaves called {quiet = quiet} (abi_for (darwin_chip quiet) interface)
+      build.host.kernel address_of may_call)
+    (assumed : IsAssumedBeyond (abi_for (darwin_chip quiet) interface) build.host.kernel
+      address_of may_call)
+    -- What is left out.
+    (no_pread : called "pread" ≡ false)
+    (no_listed : (row : Table.Row) → row ∈ Table.listing → called row.name ≡ false)
+    (rows : (name : String) (row : Table.Row) → called name ≡ true → row_of name ≡ some row
+      → HasRoutineFor quiet build.host.image address_of name (answer_of_row row)
+          (symbol_of_row row))
+    (exit : called "exit" ≡ true
+      → HasRoutineFor quiet build.host.image address_of "exit" int_answer (symbol_of exits))
+    (reports : called "report" ≡ true → HasReportFor build.host.image address_of)
+    (report_room : (sp : ℕ) → MayCall quiet may_call sp → called "report" ≡ true
+      → may_call report_symbol sp ≡ true)
+    (room : (sp : ℕ) → MayCall quiet may_call sp → (name : String) (row : Table.Row)
+      → called name ≡ true → row_of name ≡ some row → may_call (symbol_of_row row) sp ≡ true) where
+  -- What the thread promises of its registers: SP has room for libSystem.
+  abbrev pub Good : Registers → Type 0
+  Good registers = MayCall quiet may_call registers.sp
+
+  abbrev the_processor : Processor
+  the_processor = processor_of (darwin_chip quiet) (abi_for (darwin_chip quiet) interface)
+
+  abbrev own : Build (kept the_processor Good)
+  own = own_build Good build
+
+  mod _ (region : Region) (known : Knowledge own) (start : Cpu (KeptRegisters the_processor Good))
+      (is_region : IsRegion own region) where
+    abbrev IsCalledBy : (name : String) → List Value → Type 0
+    IsCalledBy name values =
+        IsCalled own (setting_of own region) known (Routine.system_call name) values start
+
+    abbrev DoesNamed : (name : String) (operands values : List Value) → Type 0
+    DoesNamed name operands values =
+        IsCalledBy name values
+        → (row : SystemCall) → build.source.program.system_calls name ≡ some row
+        → DoesCall own region known (Routine.system_call name) values start name operands row
+
+    abbrev Follows : (operands values : List Value) → Type 0
+    Follows operands values = (operands ≡ values) ⊎ (take 6 operands ≡ values)
+
+    front_of :
+        (operands values : List Value) → Follows operands values → take 6 values ≡ take 6 operands
+    front_of _ _ (inl same) = ap (take 6) (sym same)
+    front_of operands _ (inr same) = ap (take 6) (sym same) ∙ same_front 6 operands
+
+    -- A routine that does the row of its own name does what is asked of it.
+    by_row : (name : String) (operands values : List Value) (its : SystemCall)
+        → macos_calls name ≡ some its
+        → (IsCalledBy name values
+            → DoesCall build region
+                (plain_known Good build known)
+                (Routine.system_call name)
+                values
+                (bare the_processor Good start)
+                name operands its)
+        → DoesNamed name operands values
+    by_row name operands values its is does caller row found =
+        subst
+          (λ (row : SystemCall).
+            DoesCall own region known (Routine.system_call name) values start name operands row)
+          (some-injective _ _ (
+            sym is
+            ∙ ap (λ (calls : String → Option SystemCall). calls name) (sym of_macos)
+            ∙ found))
+          (call_kept Good build region known (Routine.system_call name) values start name operands
+            its (does caller))
+
+    by_exit : called "exit" ≡ true
+        → (operands values : List Value) → Follows operands values
+        → DoesNamed "exit" operands values
+    by_exit is_called operands values same =
+        let (base, entry, aligned, low, code) = exit is_called in
+        by_row "exit" operands values exit_group refl λ caller.
+          does_named_exit {quiet = quiet} {interface = interface} build is_for_x86
+            build.host.kernel refl address_of may_call darwin region
+            (plain_known Good build known) (bare the_processor Good start)
+            (plain_region Good build is_region) start.registers.1 operands values same
+            {base = base} (entry, aligned, low) code caller
+
+    by_reading : called "read" ≡ true
+        → (operands values : List Value) → Follows operands values
+        → DoesNamed "read" operands values
+    by_reading is_called operands values same =
+        let (base, entry, aligned, low, code) = rows "read" reading is_called refl in
+        by_row "read" operands values (meaning reading) refl λ caller.
+          does_named_read {quiet = quiet} {interface = interface} build is_for_x86
+            build.host.kernel refl address_of may_call darwin assumed region
+            (plain_known Good build known) (bare the_processor Good start)
+            (plain_region Good build is_region) start.registers.1 operands values
+            (front_of operands values same) {base = base} entry aligned low
+            code caller
+
+    by_writing : called "write" ≡ true
+        → (operands values : List Value) → Follows operands values
+        → DoesNamed "write" operands values
+    by_writing is_called operands values same =
+        let (base, entry, aligned, low, code) = rows "write" writing is_called refl in
+        by_row "write" operands values (meaning writing) refl λ caller.
+          does_named_write {quiet = quiet} {interface = interface} build is_for_x86
+            build.host.kernel refl address_of may_call darwin assumed region
+            (plain_known Good build known) (bare the_processor Good start)
+            (plain_region Good build is_region) start.registers.1 operands values
+            (front_of operands values same) {base = base} entry aligned low
+            code caller
+
+    by_report : called "report" ≡ true
+        → (operands values : List Value) → Follows operands values
+        → DoesNamed "report" operands values
+    by_report is_called operands values same =
+        let (base, entry, aligned, low, code) = reports is_called in
+        by_row "report" operands values report refl λ caller.
+          does_report {quiet = quiet} {interface = interface} build is_for_x86
+            build.host.kernel refl address_of may_call assumed region
+            (plain_known Good build known) (bare the_processor Good start)
+            (plain_region Good build is_region) start.registers.1.quietly
+            (report_room start.registers.0.sp start.registers.1 is_called) operands values
+            (front_of operands values same) {base = base} entry aligned low
+            code caller
+
+    -- Any other name of the table that the program may call: a row that `Behaves` covers.
+    by_other : (name : String) → called name ≡ true
+        → same_name name "report" ≡ false
+        → same_name name "exit" ≡ false → same_name name "read" ≡ false
+        → same_name name "write" ≡ false
+        → (operands values : List Value) → Follows operands values
+        → DoesNamed name operands values
+    by_other name is_called not_report not_exit not_read not_write operands values same caller its
+          found =
+        let unread = not_named called name "pread" is_called no_pread in
+        let off_1 = no_listed _ ◌∈◌.head in
+        let off_2 = no_listed _ (◌∈◌.tail ◌∈◌.head) in
+        let off_3 = no_listed _ (◌∈◌.tail (◌∈◌.tail ◌∈◌.head)) in
+        let off_4 = no_listed _ (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail ◌∈◌.head))) in
+        let off_5 = no_listed _ (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail ◌∈◌.head)))) in
+        let off_6 =
+          no_listed _ (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail (◌∈◌.tail ◌∈◌.head))))) in
+        let asked : macos_calls name ≡ some its =
+          ap (λ (calls : String → Option SystemCall). calls name) (sym of_macos) ∙ found in
+        let among_rows : macos_calls name ≡ find_row name Table.rows =
+          rw (not_report, not_named called name "readv" is_called off_1,
+            not_named called name "writev" is_called off_2,
+            not_named called name "preadv" is_called off_3,
+            not_named called name "pwritev" is_called off_4, not_exit,
+            not_named called name "sendmsg" is_called off_5,
+            not_named called name "recvmsg" is_called off_6) refl in
+        let (row, member, of_name, is_its, means) =
+          row_found name Table.rows its (sym among_rows ∙ asked) in
+        let its_name : row.name ≡ name = path_by_compare row.name name (grind_qf only is_its) in
+        let (base, entry, aligned, low, code) = rows name row is_called of_name in
+        let covered : (word : ℕ → ℕ) → is_covered row word ≡ true =
+          λ word.
+            rw (its_name, not_named_back called name "readv" is_called off_1,
+              not_named_back called name "writev" is_called off_2,
+              not_named_back called name "preadv" is_called off_3,
+              not_named_back called name "pwritev" is_called off_4,
+              not_named_back called name "sendmsg" is_called off_5,
+              not_named_back called name "recvmsg" is_called off_6, not_read, not_write,
+              unread) refl in
+        by_row name operands values its asked
+          (λ caller.
+            subst
+              (λ (own : SystemCall).
+                DoesCall build region (plain_known Good build known) (Routine.system_call name)
+                  values (bare the_processor Good start) name operands own)
+              means
+              (subst
+                (λ (own : String).
+                  DoesCall build region (plain_known Good build known) (Routine.system_call own)
+                    values (bare the_processor Good start) own operands (meaning row))
+                its_name
+                (does_covered_row {quiet = quiet} {interface = interface} build is_for_x86
+                  address_of may_call called behaves darwin.finds_error region
+                  (plain_known Good build known) (bare the_processor Good start)
+                  (plain_region Good build is_region) start.registers.1 row member
+                  (subst⁻¹ (λ (own : String). called own ≡ true) its_name is_called)
+                  (subst⁻¹ (λ (own : String). row_of own ≡ some row) its_name of_name)
+                  (room start.registers.0.sp start.registers.1 name row is_called of_name)
+                  covered operands values (front_of operands values same)
+                  {base = base}
+                  (subst⁻¹ (λ (own : String). build.host.image.entry (Routine.system_call own)
+                    ≡ some base) its_name entry)
+                  aligned low code
+                  (subst⁻¹ (λ (own : String). IsCalledBy own values) its_name caller))))
+          caller its found
+
+    by_name : (name : String) (operands values : List Value) → Follows operands values
+        → called name ≡ true
+        → DoesNamed name operands values
+    by_name name operands values same is_called =
+        let as_named =
+          λ (own : String) (is : same_name name own ≡ true)
+              (does : called own ≡ true → DoesNamed own operands values).
+            let same_one : name ≡ own = path_by_compare name own (grind_qf only is) in
+            subst⁻¹ (λ (name : String). DoesNamed name operands values) same_one
+              (does (subst (λ (name : String). called name ≡ true) same_one is_called)) in
+        by_test (same_name name "exit")
+          (λ is_it. as_named "exit" is_it λ called_it. by_exit called_it operands values same)
+          λ not_exit.
+            by_test (same_name name "read")
+              (λ is_it. as_named "read" is_it λ called_it. by_reading called_it operands values same)
+              λ not_read.
+                by_test (same_name name "write")
+                  (λ is_it.
+                    as_named "write" is_it λ called_it. by_writing called_it operands values same)
+                  λ not_write.
+                    by_test (same_name name "report")
+                      (λ is_it.
+                        as_named "report" is_it λ called_it.
+                          by_report called_it operands values same)
+                      λ not_report.
+                        by_other name is_called not_report not_exit not_read not_write operands
+                          values same
+
+  -- All that the theorem about threads asks for besides compiled code, for a program that asks for no threads.
+  pub has_named_stubs :
+      ((pc : ℕ) → build.host.image.entry overflow ≡ some pc
+        → HasWord build.host.image pc break_word)
+      → ((pc : ℕ) → build.host.image.entry panic ≡ some pc → HasWord build.host.image pc 0)
+      → ((operation : Builtin) → MayReach (source_in own) operation
+          → may_perform (record { calls = called; asks = false }) (inl operation) ≡ true)
+      → Stubs own
+  unfolding std.Option.bind
+  has_named_stubs overflows panics asks = record {
+    are_not_run = λ rights cpu may.
+        darwin.is_not_run rights (bare the_processor Good cpu) may;
+    do_overflow = λ registers is_at. darwin.overflows registers.0 (overflows _ is_at);
+    do_panic = λ registers is_at. darwin.panics registers.0 (panics _ is_at);
+    do_routines = λ region known o routine arguments start is_region is_routine caller.
+        by_test (may_perform (record { calls = called; asks = false }) (inl o))
+          (λ is_allowed. inl (
+            serves region known start is_region o routine arguments is_routine is_allowed caller))
+          λ refused. inr λ reached. absurd (cc only (refused, asks _ reached));
+  }
+    where
+      serves : (region : Region) (known : Knowledge own)
+          (start : Cpu (KeptRegisters the_processor Good)) (is_region : IsRegion own region)
+          (o : Builtin) (routine : Routine) (arguments : List Value)
+          → IsRoutine o routine arguments
+          → may_perform (record { calls = called; asks = false }) (inl o) ≡ true
+          → IsCalled own (setting_of own region) known routine arguments start
+          → Does own region known routine arguments start o
+      serves _ _ _ _ _ _ _ IsRoutine.maps never = absurd (cc only never)
+      serves _ _ _ _ _ _ _ IsRoutine.unmaps never = absurd (cc only never)
+      serves _ _ _ _ _ _ _ IsRoutine.remaps never = absurd (cc only never)
+      serves _ _ _ _ _ _ _ IsRoutine.spawns never = absurd (cc only never)
+      serves _ _ _ _ _ _ _ IsRoutine.waits never = absurd (cc only never)
+      serves _ _ _ _ _ _ _ IsRoutine.wakes never = absurd (cc only never)
+      serves region known start is_region _ _ _ (IsRoutine.calls_system {name} {operands})
+            is_called =
+          by_name region known start is_region name operands operands (inl refl) is_called
+      serves region known start is_region _ _ _
+            (IsRoutine.calls_system_with_six {name} {operands}) is_called =
+          by_name region known start is_region name operands (take 6 operands) (inr refl) is_called

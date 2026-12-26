@@ -11,6 +11,7 @@ from Arm64.Decode use Instr, bits64, decode, decode_more, ldr, movz, post, riche
 use Arm64.Richer
 from Arm64.Richer use decode_richer, return, sum_constant
 from Arm64.State use Registers
+from Prim.Native.String use String
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.ByName use
     Answer, Answered, Numbered, Row, RowReturns, find_row, int_answer, long_answer, row_service, unsigned_answer,
@@ -22,6 +23,7 @@ from Rattle.arm64_darwin.specs.Chip use
     tells_task
 from Rattle.arm64_darwin.specs.LastError use error_number, error_place
 from Rattle.arm64_darwin.specs.Lemmas.Carried use no_function
+use Rattle.arm64_darwin.specs.Behaves as Assumed
 use Rattle.arm64_darwin.specs.Lemmas.Entering
 from Rattle.arm64_darwin.specs.Lemmas.Entering use AllOf, Knows
 use Rattle.arm64_darwin.specs.Lemmas.Failing
@@ -43,7 +45,8 @@ from Rattle.x64_refinement.specs.Convention use Passing
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleFunction.Processor use Cpu, Image, Rights, Routine, plain
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Options use is_some
+from RattleLanguage.Options use is_some, only_if
+use RattleMacos.Calls as Table
 from RattleLanguage.Syntax use i64
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Value, fits, from_bits
@@ -541,20 +544,33 @@ mod _ {quiet : Quiet} {interface : Interface}
                 (omega only (tells_it.0, tells_it.1)) omega is_i64 ram code {writable = writable} image_is_read may_pop
                 same at_error
 
-    -- **The routine**: from its first word it asks for the row's request, and returns what comes back.
-    pub runs_named : (row : Row) (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
-        → Behaves row {quiet = quiet} {interface = interface} build.host.kernel address_of may_call
+    -- What the function's registers hold where the routine calls it.
+    abbrev pub Holding : Registers → Type 0
+    Holding registers =
+        (argument registers 0 ≡ w 7) × (argument registers 1 ≡ w 6) × (argument registers 2 ≡ w 2)
+        × (argument registers 3 ≡ w 1) × (argument registers 4 ≡ w 8) × (argument registers 5 ≡ w 9)
+
+    -- **The routine**: from its first word it asks for what the system serves at the row's function, and returns what
+    -- comes back. How it is assumed to serve is the caller's.
+    pub runs_serving : (row : Row) (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
         → may_call row.symbol start.registers.sp ≡ true
         → start.registers.pc ≡ base
         → (find_it : (ℕ → ℕ) → Option Transfer)
-        → ((x : ℕ → ℕ) → x 0 ≡ w 7 → x 1 ≡ w 6 → x 2 ≡ w 2 → x 3 ≡ w 1 → x 4 ≡ w 8 → x 5 ≡ w 9 → find_row row x ≡ find_it)
+        → ((registers : Registers) → Holding registers
+            → registers.pc ≡ address_of row.symbol
+            → may_call row.symbol registers.sp ≡ true
+            → build.host.kernel.service_at registers ≡ some (finds_transfer find_it))
+        → ((before after : Registers) (result : ℤ) → Holding before
+            → before.pc ≡ address_of row.symbol
+            → build.host.kernel.Resumes before result after
+            → RowReturns row before result after)
         → (parameters : List Passing)
         → ((ram : ℕ → ℕ)
             → Holds ram build.host.image.bytes
             → HasNamed row.answer build.host.image ram base (address_of row.symbol) quiet.finds_error quiet.adds)
         → Requests build free (finds_transfer find_it) (Then parameters) start
     unfolding decode decode_more decode_richer
-    runs_named row address_of may_call behaves may is_there find_it is_found parameters has_code readable
+    runs_serving row address_of may_call may is_there find_it serves resumed parameters has_code readable
           writable may_write may_read =
         let sp = start.registers.sp in
         let service : Service = finds_transfer find_it in
@@ -615,17 +631,15 @@ mod _ {quiet : Quiet} {interface : Interface}
                                 has_ram = l.has_ram;
                               })
                               λ asking there.
-                                let due : find_row row (argument asking.registers) ≡ find_it =
-                                  is_found (argument asking.registers) (read_of 0 there refl) (read_of 1 there refl)
-                                    (read_of 2 there refl) (read_of 3 there refl)
-                                    (read_of 4 there refl) (read_of 5 there refl) in
+                                let holding : Holding asking.registers =
+                                  (read_of 0 there refl, read_of 1 there refl, read_of 2 there refl,
+                                    read_of 3 there refl, read_of 4 there refl, read_of 5 there refl) in
                                 let served : build.host.kernel.service_at asking.registers ≡ some service =
-                                  behaves.serves asking.registers there.at (rw there.has_sp may)
-                                  ∙ ap (λ (it : (ℕ → ℕ) → Option Transfer). some (finds_transfer it)) due in
+                                  serves asking.registers holding there.at (rw there.has_sp may) in
                                 arrives (λ address _. ap (λ (bytes : ℕ → ℕ). bytes address) there.has_ram,
                                   (served, (λ _ never. absurd (cc only never), tt,
                                   λ result is_i64 after resumes same.
-                                    let back = behaves.resumes asking.registers after.registers result there.at resumes in
+                                    let back = resumed asking.registers after.registers result holding there.at resumes in
                                     let kept =
                                       λ (number to : ℕ) (is_kept : (leb 19 number && ltb number 30) ≡ true)
                                           (is : asking.registers.x number % 2 ^ 64 ≡ to).
@@ -648,3 +662,153 @@ mod _ {quiet : Quiet} {interface : Interface}
                                         has_ram = refl;
                                       })
                                       has_code))))
+
+    -- **A call that doesn't come back**: the same routine up to its call, where the system serves what ends the
+    -- process. Nothing is said of what follows the call.
+    pub runs_ending : (row : Row) (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
+        → may_call row.symbol start.registers.sp ≡ true
+        → start.registers.pc ≡ base
+        → (service : Service)
+        → ((registers : Registers) → Holding registers
+            → registers.pc ≡ address_of row.symbol
+            → may_call row.symbol registers.sp ≡ true
+            → build.host.kernel.service_at registers ≡ some service)
+        → ((ram : ℕ → ℕ)
+            → Holds ram build.host.image.bytes
+            → HasNamed row.answer build.host.image ram base (address_of row.symbol) quiet.finds_error quiet.adds)
+        → Requests build free service (λ _. Unit) start
+    unfolding decode decode_more decode_richer
+    runs_ending row address_of may_call may is_there service serves has_code readable writable may_write may_read =
+        let sp = start.registers.sp in
+        let Ends : Cpu Registers → Type 0 = λ cpu.
+          ((address : ℕ) → free address ≡ false → cpu.bytes address ≡ start.bytes address)
+          × ((build.host.kernel.service_at cpu.registers ≡ some service) × Unit {0}) in
+        let image_is_read : ImageIsRead build.host.image readable =
+          λ address inside. may_read address (grind_qf only inside) in
+        let fits_all : (n : ℕ) → w n < 2 ^ 64 = λ _. omega in
+        knows_image λ has_image.
+          let holds = has_image.1 in
+          let code = has_code start.bytes holds in
+          let first_known : Knows (base + 4 * 0) sp
+              [ (4, w 4), (3, w 3), (5, w 5), (12, w 12), (13, w 13), (14, w 14), (15, w 15), (7, w 7), (6, w 6), (2, w 2),
+                (1, w 1), (8, w 8), (9, w 9) ]
+              start.bytes start =
+            record {
+              at = omega only is_there;
+              has_sp = refl;
+              has = (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, (refl, tt)))))))))))));
+              has_ram = refl;
+            } in
+          as_asked {quiet = quiet} {interface = interface} build region start (
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              0 19 4 first_known omega (code.before 0 omega) refl refl refl (fits_all 4) λ _ a.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              1 20 3 a omega (code.before 1 omega) refl refl refl (fits_all 3) λ _ b.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              2 23 5 b omega (code.before 2 omega) refl refl refl (fits_all 5) λ _ c.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              3 24 12 c omega (code.before 3 omega) refl refl refl (fits_all 12) λ _ d.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              4 25 13 d omega (code.before 4 omega) refl refl refl (fits_all 13) λ _ e.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              5 26 14 e omega (code.before 5 omega) refl refl refl (fits_all 14) λ _ f.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              6 27 15 f omega (code.before 6 omega) refl refl refl (fits_all 15) λ _ g.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              7 3 1 g omega (code.before 7 omega) refl refl refl (fits_all 1) λ _ h.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              8 0 7 h omega (code.before 8 omega) refl refl refl (fits_all 7) λ _ i.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              9 1 6 i omega (code.before 9 omega) refl refl refl (fits_all 6) λ _ j.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              10 4 8 j omega (code.before 10 omega) refl refl refl (fits_all 8) λ _ k.
+            Library.moves {readable = readable} {writable = writable} Ends base sp is_aligned (omega only is_low)
+              11 5 9 k omega (code.before 11 omega) refl refl refl (fits_all 9) λ _ l.
+                            gets {readable = readable} {writable = writable} Ends sp
+                              {known = [ (1, w 6), (0, w 7), (2, w 2), (3, w 1), (27, w 15), (26, w 14), (25, w 13),
+                                  (24, w 12), (23, w 5), (20, w 3), (19, w 4), (4, w 8), (5, w 9) ]}
+                              image_is_read
+                              (code.reaches) (omega only is_aligned) (omega only is_low) refl
+                              (record {
+                                at = l.at ∙ omega only;
+                                has_sp = l.has_sp;
+                                has = (read_of 1 l refl, (read_of 0 l refl, (read_of 2 l refl, (read_of 3 l refl,
+                                    (read_of 27 l refl, (read_of 26 l refl, (read_of 25 l refl, (read_of 24 l refl,
+                                    (read_of 23 l refl, (read_of 20 l refl, (read_of 19 l refl, (read_of 4 l refl,
+                                    (read_of 5 l refl, tt)))))))))))));
+                                has_ram = l.has_ram;
+                              })
+                              λ asking there.
+                                let holding : Holding asking.registers =
+                                  (read_of 0 there refl, read_of 1 there refl, read_of 2 there refl,
+                                    read_of 3 there refl, read_of 4 there refl, read_of 5 there refl) in
+                                let served : build.host.kernel.service_at asking.registers ≡ some service =
+                                  serves asking.registers holding there.at (rw there.has_sp may) in
+                                arrives (λ address _. ap (λ (bytes : ℕ → ℕ). bytes address) there.has_ram,
+                                    (served, tt)))
+
+    -- The same where the system serves as the trial's `Behaves` says of this row.
+    pub runs_named : (row : Row) (address_of : Name → ℕ) (may_call : Name → (sp : ℕ) → Bool)
+        → Behaves row {quiet = quiet} {interface = interface} build.host.kernel address_of may_call
+        → may_call row.symbol start.registers.sp ≡ true
+        → start.registers.pc ≡ base
+        → (find_it : (ℕ → ℕ) → Option Transfer)
+        → ((x : ℕ → ℕ) → x 0 ≡ w 7 → x 1 ≡ w 6 → x 2 ≡ w 2 → x 3 ≡ w 1 → x 4 ≡ w 8 → x 5 ≡ w 9 → find_row row x ≡ find_it)
+        → (parameters : List Passing)
+        → ((ram : ℕ → ℕ)
+            → Holds ram build.host.image.bytes
+            → HasNamed row.answer build.host.image ram base (address_of row.symbol) quiet.finds_error quiet.adds)
+        → Requests build free (finds_transfer find_it) (Then parameters) start
+    runs_named row address_of may_call behaves may is_there find_it is_found parameters has_code =
+        runs_serving row address_of may_call may is_there find_it
+          (λ registers holding at room.
+            let (x0, x1, x2, x3, x4, x5) = holding in
+            behaves.serves registers at room
+            ∙ ap (λ (it : (ℕ → ℕ) → Option Transfer). some (finds_transfer it))
+                (is_found (argument registers) x0 x1 x2 x3 x4 x5))
+          (λ before after result _ at resumes. behaves.resumes before after result at resumes)
+          parameters has_code
+
+    -- **Every row that `Behaves.antt` covers**: its routine asks for what the row says of the registers, where the
+    -- system is as `Behaves` says of the rows that the program calls.
+    pub runs_row : (row : Table.Row) (name : String) (called : String → Bool) (address_of : Name → ℕ)
+        (may_call : Name → (sp : ℕ) → Bool)
+        → Assumed.Behaves called {quiet = quiet} (abi_for (darwin_chip quiet) interface) build.host.kernel
+            address_of may_call
+        → called name ≡ true
+        → Assumed.row_of name ≡ some row
+        → may_call (Assumed.symbol_of_row row) start.registers.sp ≡ true
+        → start.registers.pc ≡ base
+        → (find_it : (ℕ → ℕ) → Option Transfer)
+        → ((registers : Registers) → Holding registers
+            → (Assumed.is_covered row (argument registers) ≡ true)
+              × (Assumed.may_ask_row row (argument registers) ≡ true)
+              × (Assumed.find_of_row row (argument registers) ≡ find_it))
+        → (parameters : List Passing)
+        → ((ram : ℕ → ℕ)
+            → Holds ram build.host.image.bytes
+            → HasNamed (Assumed.answer_of_row row) build.host.image ram base
+                (address_of (Assumed.symbol_of_row row)) quiet.finds_error quiet.adds)
+        → Requests build free (finds_transfer find_it) (Then parameters) start
+    runs_row row name called address_of may_call behaves is_called named may is_there find_it due parameters
+          has_code =
+        let shaped : Row = record {
+          name = row.name; symbol = Assumed.symbol_of_row row; answer = Assumed.answer_of_row row; kinds = [];
+        } in
+        let asked : (registers : Registers) → Holding registers
+            → (Assumed.is_covered row (argument registers) ≡ true)
+              × (Assumed.service_of_row row (argument registers) ≡ some (finds_transfer find_it)) =
+          λ registers holding.
+            let (covered, may, found) = due registers holding in
+            (covered,
+              ap (λ test. only_if test (finds_transfer (Assumed.find_of_row row (argument registers)))) may
+              ∙ ap (λ (it : (ℕ → ℕ) → Option Transfer). some (finds_transfer it)) found) in
+        runs_serving shaped address_of may_call may is_there find_it
+          (λ registers holding at room.
+            let it = asked registers holding in
+            behaves.serves name row is_called named registers it.0 at room (finds_transfer find_it) it.1)
+          (λ before after result holding at resumes.
+            let it = asked before holding in
+            behaves.resumes name row is_called named before after result it.0 at (finds_transfer find_it) it.1
+              resumes)
+          parameters has_code

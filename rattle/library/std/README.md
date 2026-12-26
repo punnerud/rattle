@@ -196,3 +196,40 @@ The files in `specs/Lemmas/`, for other crates' proofs. `specs/System/Lemmas/Net
 | `Streams` | For code that reads and writes |
 | `StreamsKnown` | For a stream whose bytes are a function of its state |
 | `Threadless` | For the goals of `Send` and `Sync`: one lemma for each formula that is shut or defined by cases |
+
+## One std, a layer for each system
+
+std is one library for x86_64-linux and arm64 macOS. What differs stands under the same names in a layer of each
+system's, and shared files name the system only through it:
+
+| | Linux | macOS |
+| --- | --- | --- |
+| Code: constants, error numbers, layouts, calls | `src/sys.rs` and `src/sys/linux.rt` | `macos/src/sys.rt` |
+| Contracts' words for a call | `specs/System/Sys.antt` (`specs.sys`) | `macos/specs/System/Sys.antt` |
+| Proofs' names for the calls' signatures | `proofs/System/Sys.antt` | `macos/proofs/System/Sys.antt` |
+| Proofs of what `sys::read` and `sys::write` give | `proofs/System/SysCalls.antt` | `macos/proofs/System/SysCalls.antt` |
+
+`tools/rattle-mac/lay_std.py` lays a Mac's std: this folder with `macos/` in front of it, without what `macos/absent`
+names.
+
+A module that isn't proved yet is named in `macos/unproved` and is empty in the std that proofs are built on
+(`lay_std.py --proved`): builds without a proof have it, and only there does the Mac's std declare C functions.
+
+The Mac offers at most 0x7fff_f000 bytes to one read or write: std's own limit, since macOS refuses a count above
+`INT_MAX`.
+
+On the Mac, a `File`'s `read` or `read_vectored` into no room gives `Ok(0)` without asking the system, so it gives no
+error, such as `EISDIR` for a folder or `EBADF` for a file that is only open for writing. macOS would throw a waiting
+datagram away there if the file is a socket, and asking what the file is would be a call that reading doesn't allow.
+
+What belongs in the layer: a number, a struct's layout, a call, or one call made of another system's two. A public
+contract in a shared file says what is true on every system, in the words of `specs.sys`: on Linux those are by
+definition what it said before. What a system alone has stays in its own module (`os::linux`, `os::macos`).
+
+To add a system, give it the files of the table and a layer folder that `lay_std.py` puts in front.
+
+Upstream's std is Linux's. A change of a shared file merges as any other; where it adds a call or a number, it names it
+through `sys`, and each system's layer gets the name. A shared file here differs from upstream's only in such names.
+
+Not all has moved yet: `macos/copies` lists the files that are still copies, and `tools/rattle-mac/std_layer.py` fails
+on a new one. `src/sys/macos*`, the older layer that gives Linux's numbers over libSystem, goes when the last has moved.

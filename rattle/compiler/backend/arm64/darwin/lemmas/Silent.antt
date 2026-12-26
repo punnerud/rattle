@@ -6,18 +6,24 @@
 -- This says nothing of what a thread does after such a step. In the model of `order` it stands at an address with no word, and goes no further.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Chip use
-    Calls, IsPlain, Maps, MayCallOnItself, MayCallQuietly, MayMap, MayWriteId, Quiet, Silent, WritesId, adds_zero, asks_error, closes_map,
-    darwin_chip, detaches_itself, id_place, opens_map, place_of, tells_id, tells_self, tells_task
+    Calls, IsPlain, Leaves, Maps, MayCallOnItself, MayCallQuietly, MayMap, MayWriteId, Quiet, Silent, WritesId, adds_zero, asks_error,
+    closes_map, darwin_chip, detaches, detaches_itself, gets_place, gets_self, gets_task, id_place, opens_map, own_id, own_task, place_of,
+    tells_id, tells_self, tells_task
+from Rattle.arm64_darwin.specs.LastError use error_place
+from Rattle.arm64_darwin.specs.System use FindsError
+from Rattle.arm64_order.specs.Lemmas.Calls use answer, returned_silently
+from RattleLists.Cases use both_true, by_test as by_bool
 from Rattle.arm64_theorems.specs.Lemmas.InCode use AddsNoAtomic
 from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
-from RattleFunction.Processor use Cpu, Image, Rights
+from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
 from RattleLanguage.Options use is_some
-from std.Bool use true
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, false, true, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use none
-from std.Path use refl, subst⁻¹, ◌≡◌
+from std.Option use Option, get_or, none, none-ne-some, some
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 mod _ (quiet : Quiet) where
   abbrev pub RunsSilently : Image → Rights → Cpu Registers → Type 0
@@ -72,3 +78,93 @@ mod _ (quiet : Quiet) where
       go (inr (inr (_, inl (is, _, _)))) = at_one tells_task is
       go (inr (inr (_, inr (inl (is, _, _, _))))) = at_one opens_map is
       go (inr (inr (_, inr (inr (is, _))))) = at_one closes_map is
+
+-- ## In the words of a run
+
+-- **The functions that show nothing and have a word** (`silent_word` in `order`), by what X0 then holds: where the thread's error is,
+-- its own ID, any number after it detaches itself, and the name of its task. `OSAtomicAdd32` has none yet: what it gives is right only
+-- if the number at that place has 32 bits.
+abbrev pub silent_gave : Silent → Option ℕ
+silent_gave asks_error = some error_place
+silent_gave tells_self = some own_id
+silent_gave detaches_itself = some 0
+silent_gave tells_task = some own_task
+silent_gave _ = none
+
+mod _ (quiet : Quiet) where
+  -- What there is at an address: the number of the word of the function there, if it has one.
+  abbrev pub gave_at : (address : ℕ) → Option ℕ
+  gave_at a =
+      cond (eqb a quiet.finds_error) (silent_gave asks_error)
+        (cond (eqb a quiet.knows_self) (silent_gave tells_self)
+          (cond (eqb a quiet.detaches) (silent_gave detaches_itself)
+            (cond (eqb a quiet.knows_task) (silent_gave tells_task) none)))
+
+  pub gave_is_at : (a gave : ℕ) → gave_at a ≡ some gave → (which : Silent) × ((a ≡ place_of quiet which) × (silent_gave which ≡ some gave))
+  gave_is_at a gave it = by_bool (eqb a quiet.finds_error)
+      (λ is. (asks_error, (grind_qf only is, sym (rw is refl) ∙ it)))
+      (λ one. by_bool (eqb a quiet.knows_self)
+        (λ is. (tells_self, (grind_qf only is, sym (rw (one, is) refl) ∙ it)))
+        (λ two. by_bool (eqb a quiet.detaches)
+          (λ is. (detaches_itself, (grind_qf only is, sym (rw (one, two, is) refl) ∙ it)))
+          (λ three. by_bool (eqb a quiet.knows_task)
+            (λ is. (tells_task, (grind_qf only is, sym (rw (one, two, three, is) refl) ∙ it)))
+            (λ four.
+              let nothing : gave_at a ≡ none = rw (one, two, three, four) refl in
+              absurd (none-ne-some gave (sym nothing ∙ it))))))
+
+mod _ {quiet : Quiet} {image : Image} (finds : FindsError quiet image) where
+  -- **Where the processor lets a thread go on at such a place, its rights are plain and it may step to what the word says**, with no byte
+  -- changed. So the thread of the process takes the step that the words take.
+  pub steps_quietly : (which : Silent) (gave : ℕ) → silent_gave which ≡ some gave → (s : Registers) → s.pc ≡ place_of quiet which
+      → (rights : Rights) (bytes : ℕ → ℕ) → (silent_steps quiet).MayRun image rights (record { registers = s; bytes = bytes })
+      → IsPlain rights × (silent_steps quiet).Step image rights (record { registers = s; bytes = bytes })
+          (record { registers = returned_silently gave s; bytes = bytes })
+  steps_quietly which gave it s at rights bytes runs =
+      (plain_rights rights runs, step which it at)
+    where
+      outside : image.bytes s.pc ≡ none
+      outside = ap image.bytes at ∙ finds.outside which
+
+      plain_rights : (rights : Rights) → RunsSilently quiet image rights (record { registers = s; bytes = bytes }) → IsPlain rights
+      plain_rights _ (inl (is_plain, _, _)) = is_plain
+      plain_rights (plain _ _) (inr _) = tt
+      plain_rights (atomic _) (inr (inl (_, _, never))) = absurd never
+      plain_rights (atomic _) (inr (inr (_, inl (_, never, _)))) = absurd never
+      plain_rights (atomic _) (inr (inr (_, inr (inl (_, never, _, _))))) = absurd never
+      plain_rights (atomic _) (inr (inr (_, inr (inr (_, never))))) = absurd never
+
+      leaves : (n : ℕ) → Leaves s (returned_silently n s)
+      leaves n = record {
+        to_caller = refl;
+        stack = refl;
+        registers = λ number stays.
+            let (from, to) = both_true (leb 19 number) (ltb number 30) stays in
+            let small : ltb number 32 ≡ true = grind_qf only (from, to) in
+            let not_zero : eqb number 0 ≡ false = grind_qf only (from, to) in
+            let kept : ltb 18 number && ltb number 30 ≡ true = grind_qf only (from, to) in
+            rw (small, not_zero, kept) refl;
+        number = refl;
+        place = refl;
+        doubles = λ number from to.
+            let kept : ltb 7 number && ltb number 16 ≡ true = grind_qf only (from, to) in
+            let is : (returned_silently n s).q number ≡ s.q number % 2 ^ 64 + 2 ^ 64 * answer s (32 + number) = rw kept refl in
+            omega only (ap (λ v. v % 2 ^ 64) is);
+      }
+
+      step : (which : Silent) → silent_gave which ≡ some gave → s.pc ≡ place_of quiet which
+          → StepsSilently quiet image (record { registers = s; bytes = bytes }) (record { registers = returned_silently gave s; bytes = bytes })
+      step asks_error it at =
+          let same : gave ≡ error_place = sym (ap (λ (o : Option ℕ). get_or o 0) it) in
+          inl (outside, gets_place at (leaves gave) (ap (λ n. (returned_silently n s).x 0) same), refl)
+      step tells_self it at =
+          let same : gave ≡ own_id = sym (ap (λ (o : Option ℕ). get_or o 0) it) in
+          inl (outside, gets_self at (leaves gave) (ap (λ n. (returned_silently n s).x 0) same) refl, refl)
+      step detaches_itself it at = inl (outside, detaches at (leaves gave), refl)
+      step tells_task it at =
+          let same : gave ≡ own_task = sym (ap (λ (o : Option ℕ). get_or o 0) it) in
+          inr (inr (outside, gets_task at refl (leaves gave) (ap (λ n. (returned_silently n s).x 0) same) refl))
+      step adds_zero it _ = absurd (none-ne-some gave it)
+      step tells_id it _ = absurd (none-ne-some gave it)
+      step opens_map it _ = absurd (none-ne-some gave it)
+      step closes_map it _ = absurd (none-ne-some gave it)

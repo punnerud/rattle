@@ -12,10 +12,10 @@ ghost { from native.List use length };
 ghost { from std.List use ◌++◌ };
 
 use base::Name;
-use object::{Code, Contents, Declaration, Definition, Field, Marker, Relocation, Symbol, foreign_id};
+use object::{Code, Contents, Declaration, Definition, Field, Marker, Object, Relocation, Symbol, foreign_id};
 
-/// The load's offset is below 256, and an address takes 8 bytes.
-pub const MOST: usize = 32;
+/// The offset, 8 bytes for each, has to fit in MOVZ's 16 bits, and 4096 is more than any program needs.
+pub const MOST: usize = 4096;
 
 fn put(bytes: &mut Vec<u8>, word: u32)
     ensures { bytes.new ≡ bytes.old ++ little_endian 4 word }
@@ -25,16 +25,19 @@ fn put(bytes: &mut Vec<u8>, word: u32)
 
 /// The item for the function whose address is number `slot` in the table.
 pub fn stub(slot: u32) -> Code
-    requires { slot < 32 }
+    requires { slot < 4096 }
     ensures { result ≡ stub_code slot }
 {
-    let mut bytes = Vec::with_capacity(28);
+    let mut bytes = Vec::with_capacity(36);
     put(&mut bytes, 0x1000_00B0); // ADR X16, the address after the distance
     put(&mut bytes, 0x9800_0071); // LDRSW X17, the distance
     put(&mut bytes, 0x8B11_0210); // ADD X16, X16, X17
     put(&mut bytes, 0x1400_0002); // B past the distance
     put(&mut bytes, 0);
-    put(&mut bytes, 0xF840_0210 + slot * 0x8000); // LDUR X16, [X16, #8 * slot]
+    // The model of the processor has no load with an offset this large, so it is added first.
+    put(&mut bytes, 0xD280_0011 + slot * 0x100); // MOVZ X17, #8 * slot
+    put(&mut bytes, 0x8B11_0210); // ADD X16, X16, X17
+    put(&mut bytes, 0xF840_0210); // LDUR X16, [X16]
     put(&mut bytes, 0xD61F_0200); // BR X16
     let mut relocations = Vec::with_capacity(1);
     relocations.push(Relocation::new(16, Field::NearWord, Symbol::Marker(Marker::LocalsEnd)));
@@ -43,7 +46,7 @@ pub fn stub(slot: u32) -> Code
 
 /// An item for each of the C functions, in the order that the table has them in.
 pub fn stubs(names: &[&str]) -> Vec<Definition>
-    requires { length names.now ≤ 32 }
+    requires { length names.now ≤ 4096 }
     ensures { result ≡ stubs_from 0 names.now }
 {
     let mut all = Vec::with_capacity(names.len());
@@ -53,4 +56,80 @@ pub fn stubs(names: &[&str]) -> Vec<Definition>
         all.push(Definition::new(declaration, Contents::Code(stub(index as u32))));
     }
     all
+}
+
+/// The foreign functions that the objects declare and none of them defines, each once: what libSystem has to give.
+pub fn needed(objects: &[Object]) -> Vec<&str> {
+    let mut defined: Vec<&str> = Vec::new();
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                if definition.declaration().is_foreign() {
+                    defined.push(definition.declaration().name().as_str());
+                }
+            }
+        }
+    }
+    let mut needed: Vec<&str> = Vec::new();
+    for object in objects {
+        for import in object.imports() {
+            let name = import.name().as_str();
+            if let Symbol::Function(_) = import.symbol()
+                && import.is_foreign()
+                && !defined.contains(&name)
+                && !needed.contains(&name)
+            {
+                needed.push(name);
+            }
+        }
+    }
+    needed
+}
+
+/// The objects without their imports of foreign functions that nothing in them refers to and none of them defines. A
+/// crate keeps the declarations of what its dependencies need, referred to or not, and the linker wants each import
+/// met: of libSystem, nothing is asked for them.
+pub fn without_unused(objects: Vec<Object>) -> Vec<Object> {
+    let mut used: Vec<Symbol> = Vec::new();
+    for object in &objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                for relocation in definition.contents().relocations() {
+                    if let Symbol::Function(_) = relocation.target() {
+                        used.push(relocation.target());
+                    }
+                }
+                if definition.declaration().is_foreign() {
+                    used.push(definition.symbol());
+                }
+            }
+        }
+    }
+    let mut kept = Vec::with_capacity(objects.len());
+    for object in objects {
+        let mut imports = Vec::new();
+        for import in object.imports() {
+            if !import.is_foreign() || used.contains(&import.symbol()) {
+                imports.push(import.clone());
+            }
+        }
+        kept.push(Object::from_batches(object.into_batches(), imports));
+    }
+    kept
+}
+
+/// The stubs of these functions, and their names as the linker's table takes them, with C's underscore. Both are made
+/// here, so that they have one order.
+pub fn reached(names: &[&str]) -> (Vec<Definition>, Vec<Vec<u8>>)
+    requires { length names.now ≤ 4096 }
+{
+    let definitions = stubs(names);
+    let mut table = Vec::with_capacity(names.len());
+    for index in 0..names.len() {
+        let mut name = Vec::new();
+        name.push(b'_');
+        name.extend_from_slice(names[index].as_bytes());
+        table.push(name);
+    }
+    (definitions, table)
 }

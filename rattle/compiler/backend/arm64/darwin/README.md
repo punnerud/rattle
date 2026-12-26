@@ -145,6 +145,13 @@ stack. A refused spawn is one that was refused a thread or memory, and here "a t
 its machine has the memory order of x86, and an ARM64 processor allows more (see [What is assumed](#what-is-assumed)).
 Such a program needs one premise more, `HasThreads`: what macOS promises of the functions that the six routines call.
 `ThreadedWhole.antt` has a program with the six routines that meets every premise, but its `main` starts no thread.
+What the memory order of ARM64 allows a program that does start threads is in `lemmas/Sourced.antt`
+([see order](../order/README.md#from-a-safe-source-on-macos)): it takes `StartsAsAsked` too (`lemmas/AskedStarts.antt`, assumption
+21 below), that a new thread of the run begins as `pthread_create` was asked to begin it. No program is yet shown to meet every
+premise of it at once. It doesn't yet cover a real program's started thread, which calls
+`pthread_self` before its function: the theorem follows a thread only up to such a call. `lemmas/Loosest.antt` has a theorem with less to
+show of the kernel, only for a program that neither starts a thread nor makes the mapping call, which `map_pages` makes
+for a large block: every other program is to look in `Sourced.antt`.
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
@@ -370,9 +377,10 @@ up to the call of the row's function. The runtime doesn't emit it. What it takes
   numbers of errors would have to change.
 - That the other registers and memory come back as the calling convention and the row say (`RowReturns`).
 
-`specs/Reporting.antt` says what covering `core`'s panics with a message would take for granted: a call of
-`write$NOCANCEL` with descriptor 2, which the runtime's `report` makes, is MIR's event `report`. **No theorem uses it
-yet.** `Quiet.antt` still refuses such a program.
+`specs/Reporting.antt` says what covering `core`'s panics with a message takes for granted: a call of
+`write$NOCANCEL` with descriptor 2, which the runtime's `report` makes, is MIR's event `report`, and the trace has `EIO`
+for a failed report whatever macOS answered, so that it doesn't tell which error it was (a count stays that count). The
+theorem about calls by name uses it. `Quiet.antt`, for the hosted theorem, still refuses such a program.
 
 ### The routines that call libSystem
 
@@ -383,7 +391,8 @@ for a program that has them. What that takes for granted:
   aren't public: that text is from XNU's published source, and a later macOS may change them. The public calls that do
   the same need macOS 14.4, and macOS 13 is supported.
 - **`_kernelrpc_mach_vm_map_trap` and `task_self_trap`** do as `MachVmMap.antt` there says. `map_pages` uses the first
-  for its mask: a mapping of 2 MiB or more starts at a multiple of 2 MiB, which `mmap` can't be asked for. They are a
+  for its mask: a mapping of 2 MiB or more starts at a multiple of 2 MiB, which `mmap` can't be asked for (the words of
+  `order` assume this too, and count an answer that the mask forbids as a refusal: `asked` in `Calls`). The two calls are a
   lower level than `mach_vm_map`. Apple's header declares them with no version, and they are in the published XNU of macOS 11
   to 15 and 26. The trial has passed on macOS 26.7.1 and 26.7.2. Without either name no program would start.
   - The rule asks more of the caller than that text does (`MayMap`): the 8 bytes for the start are mapped, readable,
@@ -524,7 +533,10 @@ following.
 20. `pthread_create` with no attributes, `pthread_exit`, `mprotect`, `mmap`, `munmap`, `sched_yield`, `__ulock_wait2`, `__ulock_wake`
     and `_kernelrpc_mach_vm_map_trap` do what `Threads.antt` says, by their texts in [`logic/darwin`](../../../../logic/darwin/README.md).
     `pthread_self`, `pthread_detach` and `task_self_trap` are steps of the processor that ask the kernel for nothing (`Chip.antt`).
-21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16.
+21. A new thread begins at the routine that it was given, with the argument in X0 and SP at a multiple of 16. The theorem about a
+    program's threads in turns (`Sourced.antt`) takes this as `StartsAsAsked` in `lemmas/AskedStarts.antt`, of the threads of its run.
+    It follows from `HasThreads` where the kernel started them with the run's registers (`starts_as_the_kernel_gave` in
+    `Starting.antt`).
 22. **A thread doesn't run before the call of `pthread_create` that starts it.** A call that is granted stores something,
     after the caller's instructions before it, and the new thread loads it before its first instruction. Neither is taken
     to be a release or an acquire. POSIX asks for more (XBD 4.12 in POSIX.1-2017). With Arm's rules this puts each `DMB
@@ -550,6 +562,35 @@ datagrams, so no theorem tells the two functions apart. One answer differs: an e
 
 Not described: other thread functions than these, signals, what `errno` is after any other call, and any call that isn't
 named above.
+
+**Functions that are called by name** (`Behaves.antt`). No theorem assumes this yet. For each row of macOS's table
+(`logic/macos/calls`) that a program calls: a thread at libSystem's function, with room below SP, whose registers the
+row allows, asks for what the row says, and comes back with the result that the row says. It is assumed that libSystem
+doesn't look at the upper half of the register of an argument that is 32 bits wide: MIR says nothing of it, the routine
+passes it as it is, and Apple's arm64 convention leaves those bits unspecified. `logic/macos/calls/tests/rowtest.py`
+tries it on a Mac, which shows the answers and `errno`s of one system only. Its `errno` after a success,
+and the registers that macOS's convention lets a function change, may hold anything. A call that the row refuses isn't
+covered: nothing is assumed of it. Nor of the vectored calls and the messages, whose list of
+buffers a row's kinds don't describe. `read` and `write` are not among
+them, since `IsDarwin` speaks of them, and neither is a `pread` of no bytes at offset 0, which it speaks of too and
+calls a "read". `lemmas/Behaving.antt` proves that one row at most allows a call of one
+function, and `lemmas/Behaved.antt` that one kernel is as `IsDarwin` says and as this says of all the rows, so that the
+two don't contradict each other. That kernel shows nothing about macOS.
+
+**Whole calls by name.** `lemmas/NamedRows.antt` proves that MIR's call of a
+row that `Behaves` covers does what MIR says of it, by the routine that calls by name, where there is room for the
+row's function. `lemmas/NamedMoves.antt` and `NamedExit.antt` prove the same of `read`, `write` and `exit`, where
+libSystem is as `IsDarwin` says. They and `report` take one assumption more, of `specs/Assumed.antt`: **`read`, `write`
+and `report`'s `write$NOCANCEL` each answer with a `long`, a success below 2^63 or the word -1** (`read_answers`,
+`write_answers` and `IsReporting`), and `report` that what libSystem is asked is MIR's `report`
+(`specs/Reporting.antt`; the trace has `EIO` for a failed report whatever macOS answered). A program that calls `pread`
+isn't covered. Neither is one with threads, a vectored call or a message.
+
+`lemmas/NamedProgram.antt` proves the theorem about a whole program that makes these calls
+(`named_program_follows`): the process does what the MIR says. It has the premises in a table at its head, and no
+theorem about a built program meets all of them yet. `core`, which every program links whole, calls `report` in its
+panics, which `lemmas/NamedReport.antt` proves for the 37 words of the runtime's routine. `tests/witness` is the program
+that is to meet them all; `tests/witness/run.sh` builds it with no verdict and runs it.
 
 ## Checking
 

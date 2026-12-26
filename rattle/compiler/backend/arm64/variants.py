@@ -141,7 +141,7 @@ pub is_linked :
          "      (refl,\n        λ sound.")]),
     ("an item may have any recipe, so growth isn't fixed", "same_updates", TO_THEOREMS, [
         ("theorems/specs/Runs.antt", "≡ recipes item", "≡ is_linked.recipe_of item"),
-        ("theorems/lemmas/Loading.antt", "are_recipes = recipes_are_chosen source choices there space is_there fits holds refl;", "are_recipes = λ _. refl;"),
+        ("theorems/lemmas/Loading.antt", "are_recipes = recipes_are_chosen source choices there space is_there (lays_out fits) holds refl;", "are_recipes = λ _. refl;"),
         ("theorems/lemmas/Loading.antt", "use recipes_are_chosen, tables_are_linked", "use tables_are_linked")]),
     ("another recipe for an item without one in the file", "same_recipe", TO_THEOREMS, [
         ("theorems/specs/Runs.antt", "use Choices, FitsBackend, HoldsCode\n", """use Choices, FitsBackend, HoldsCode
@@ -183,7 +183,7 @@ pub same_recipe : {program : Program} (choices : TableChoices) {definitions : Li
     → recipe_if choices holds item test exists ≡ other_if choices holds item test exists
 same_recipe _ _ _ true _ = refl
 same_recipe _ _ _ false _ = refl"""),
-        ("theorems/lemmas/Loading.antt", "are_recipes = recipes_are_chosen source choices there space is_there fits holds refl;",
+        ("theorems/lemmas/Loading.antt", "are_recipes = recipes_are_chosen source choices there space is_there (lays_out fits) holds refl;",
          """are_recipes = λ item. recipes_are_chosen source choices there space is_there fits holds refl item
               ∙ same_recipe choices.tables holds.tables item (choices.tables.has_recipe item) (λ exists. exists);""")]),
     ("a processor whose registers hold more than a word", "other_are_words", TO_THEOREMS, [
@@ -872,6 +872,19 @@ pub arrives_at : {image"""),
            known.contents.ensures.value, known.relocations-relocations.ensures.value,
            known.all_reach.ensures.value, known.if-all_reach.is)))"""),
         ("../link/src/reach.rt", "if all_reach(relocations, size) {", "if all_reach(relocations, size / 2) {")]),
+    # The words of the mapping call that `map_pages` makes, on macOS.
+    ("the words of a mapping write its start before they clear its pages", "told_at", TO_THEOREMS, [
+        ("theorems/lemmas/InProcess.antt",
+         "      → (word_at (a + 2 ^ 64) ≡ to_map_zeros) × (word_at (a + 2 ^ 64 + 2 ^ 64) ≡ to_map_start)",
+         "      → (word_at (a + 2 ^ 64) ≡ to_map_start) × (word_at (a + 2 ^ 64 + 2 ^ 64) ≡ to_map_zeros)")]),
+    ("a mapping's start is written in 7 bytes", "tells_as", ["arm64_order contracts", *TO_THEOREMS], [
+        ("order/lemmas/Calls.antt",
+         "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 8)",
+         "map_access tells_start s = some (writes ((start_written s).x 0 % 2 ^ 64) 7)")]),
+    ("a mapping takes a start that the mask of 2 MiB forbids", "by_misplaced", ["arm64_order contracts", *TO_THEOREMS], [
+        ("order/lemmas/Calls.antt",
+         "asked s = record (sized s) { x = λ n. cond (eqb n 128 && is_misplaced s) 0 ((sized s).x n) }",
+         "asked s = sized s")]),
 ]
 
 # Those that do the same to one thread, and that no theorem refuses. There are none now.
@@ -880,6 +893,8 @@ ORDER_ONLY = []
 
 # The same as one that is refused, but right.
 CONTROLS = [
+    ("control, the address and the value of a closing's store are taken one by one", TO_THEOREMS, [
+        ("theorems/lemmas/InProcess.antt", "≡ to_close\n    → (a v : ℕ) → next_writes", "≡ to_close\n    → (a : ℕ) → (v : ℕ) → next_writes")]),
     ("control, only a comment in the check of a relocation's word", OBJECT, [
         (FITS, "/// Where the first relocation is that", "/// The place of the first relocation that")]),
     ("control, only a comment in the check for X18 to X29", LEAVING, [

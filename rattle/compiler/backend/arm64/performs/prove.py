@@ -1662,6 +1662,8 @@ WRONG = [
     ("the first line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are && (its_own || position == 0);", "o3_emit theorem"),
     ("a line's answer about X18 to X29 is dropped", O + "emit/src/encode/leaving.rt", "are = are && its_own;", "are = are || its_own;", "o3_emit theorem"),
     ("no line's words are looked at for X18 to X29", O + "emit/src/encode/leaving.rt", "are_low(&bytes[start..end])", "are_low(&bytes[start..start])", "o3_emit theorem"),
+    # The claim is false, not only unproved. BLSR of 0 and BLSI of 1: x86 sets CF (`bits_flags`), and the words end in `CMP d, #0`,
+    # which sets C, so the CF that they show is 0 (`shown_flag` of `after_zero_test`). Both sides were evaluated with `refl`.
     ("CF is claimed after the lowest bit is cleared", A + "performs/src/flags.rt", [
         (A + "performs/src/flags.rt", "BitsOp::Blsi | BitsOp::Blsr, .. } => set_if(sets, Flags { cf: false, ..INTEGERS }),", "BitsOp::Blsi | BitsOp::Blsr, .. } => set_if(sets, INTEGERS),"),
         (form("Bits"), "after_lowest Flag.cf = Origin.lost", "after_lowest Flag.cf = Origin.set")], None, "arm64_performs contracts"),
@@ -1671,6 +1673,8 @@ WRONG = [
         "registers(and, d, n, 16), zero_test(wide, d)),\n            BitsOp::Blsr", "registers(and, d, n, 16), zero_test(wide, n)),\n            BitsOp::Blsr", "arm64_performs theorem"),
     ("a shift in memory isn't tested where its flags are read", A + "performs/src/changed.rt",
         "if sets { tested(wide, op, 17, by) } else { quiet(wide, op, 17, by) }", "quiet(wide, op, 17, by)", "arm64_performs theorem"),
+    # The claim is false, not only unproved. SHR of 1 by 1: x86's CF is the digit that went out, 1 (`shift_flags`), and the words end
+    # in `CMP X17, #0`, so the CF that they show is 0. Both sides were evaluated with `refl`.
     ("CF is claimed after a shift in memory", A + "performs/src/flags.rt", [
         (A + "performs/src/flags.rt", "set_if(sets, Flags { zf: true, sf: true, ..NONE }),", "set_if(sets, Flags { cf: true, zf: true, sf: true, ..NONE }),"),
         (form("Shifts"), "after_result Flag.zf = Origin.set", "after_result Flag.cf = Origin.set\nafter_result Flag.zf = Origin.set")], None,

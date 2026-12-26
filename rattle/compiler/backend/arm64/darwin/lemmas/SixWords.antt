@@ -1,0 +1,126 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a row finds, and whether it may be asked, reads the six argument words alone: a kind reads its own word, and
+-- a counted one the word that the table names. Each row of `Table.rows` has at most six kinds and names no word past
+-- the sixth, which is computed over the table.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌%◌, ◌^◌
+from Rattle.arm64_darwin.specs.Behaves use find_of_row, may_ask_row, operands_of_row
+from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use of_member
+from Rattle.linux.specs.Lemmas.Operands use
+    Operand, arguments_of, count_for, counts_in, is_lendable, itself, operand_at, operands_from,
+    resolved, rooms_of, span, transfer_with
+from RattleCallTable.Linux.External.Signature use Extent
+from RattleLanguage.Options use all, only_if
+from RattleLinux.Translation use Kind, keeps_apart
+
+from RattleMacos.SystemCalls use meaning, test_for
+use RattleMacos.Calls as Table
+from RattleThreads.Kernel use Transfer, sent_from
+from X86.Std.List use ◌∈◌
+from native.Bool use ltb
+from native.List use get_or
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev Agree : (x y : ℕ → ℕ) → Type 0
+Agree x y = (i : ℕ) → ltb i 6 ≡ true → x i ≡ y i
+
+abbrev extent_reads : Extent → Bool
+extent_reads extent = elim extent [ Extent.items index _ ↦ ltb index 6 | _ ↦ true ]
+
+abbrev kind_reads : Kind → Bool
+kind_reads (Kind.input extent _) = extent_reads extent
+kind_reads (Kind.output extent _) = extent_reads extent
+kind_reads (Kind.updated extent _) = extent_reads extent
+kind_reads _ = true
+
+abbrev reads_from : (index : ℕ) → List Kind → Bool
+reads_from _ [] = true
+reads_from i (first ∷ rest) = ltb i 6 && (kind_reads first && reads_from (suc i) rest)
+
+abbrev row_reads : Table.Row → Bool
+row_reads row = reads_from 0 row.kinds
+
+every_row_reads : all row_reads Table.rows ≡ true
+every_row_reads = refl
+
+counted : (kinds : List Kind) (x y : ℕ → ℕ) → Agree x y
+    → (extent : Extent) → extent_reads extent ≡ true
+    → count_for (counts_in kinds (λ i. x i)) extent ≡ count_for (counts_in kinds (λ i. y i)) extent
+counted kinds x y agree (Extent.items index size) below =
+    ap (λ (word : ℕ). elim (get_or kinds index Kind.unknown) [
+          | Kind.narrow ↦ word % 2 ^ 32
+          | _ ↦ word
+        ])
+      (agree index below)
+counted _ _ _ _ _ _ = refl
+
+operand : (kinds : List Kind) (x y bytes : ℕ → ℕ) → Agree x y
+    → (i : ℕ) → ltb i 6 ≡ true
+    → (kind : Kind) → kind_reads kind ≡ true
+    → operand_at itself x bytes (counts_in kinds (λ i. x i)) i kind
+      ≡ operand_at itself y bytes (counts_in kinds (λ i. y i)) i kind
+operand kinds x y bytes agree i below Kind.narrow _ = ap (λ (word : ℕ). Operand.narrow word) (agree i below)
+operand kinds x y bytes agree i below Kind.wide _ = ap (λ (word : ℕ). Operand.wide word) (agree i below)
+operand kinds x y bytes agree i below Kind.unknown _ = ap (λ (word : ℕ). Operand.wide word) (agree i below)
+operand kinds x y bytes agree i below Kind.path _ =
+    ap (λ (word : ℕ). operand_at itself (λ _. word) bytes (λ _. 0) i Kind.path) (agree i below)
+operand kinds x y bytes agree i below (Kind.input extent is_counted) named =
+    ap (λ (word : ℕ). Operand.sending word extent is_counted
+          (count_for (counts_in kinds (λ i. x i)) extent))
+      (agree i below)
+    ∙ ap (λ (count : ℕ). Operand.sending (y i) extent is_counted count)
+        (counted kinds x y agree extent named)
+operand kinds x y bytes agree i below (Kind.output extent is_counted) named =
+    ap (λ (word : ℕ). Operand.filling word extent is_counted
+          (count_for (counts_in kinds (λ i. x i)) extent))
+      (agree i below)
+    ∙ ap (λ (count : ℕ). Operand.filling (y i) extent is_counted count)
+        (counted kinds x y agree extent named)
+operand kinds x y bytes agree i below (Kind.updated extent form) named =
+    ap (λ (word : ℕ). Operand.updating word extent form
+          (count_for (counts_in kinds (λ i. x i)) extent))
+      (agree i below)
+    ∙ ap (λ (count : ℕ). Operand.updating (y i) extent form count)
+        (counted kinds x y agree extent named)
+
+from_here : (kinds : List Kind) (x y bytes : ℕ → ℕ) → Agree x y
+    → (i : ℕ) (rest : List Kind) → reads_from i rest ≡ true
+    → operands_from itself x bytes (counts_in kinds (λ i. x i)) i rest
+      ≡ operands_from itself y bytes (counts_in kinds (λ i. y i)) i rest
+from_here _ _ _ _ _ _ [] _ = refl
+from_here kinds x y bytes agree i (first ∷ rest) each =
+    let below : ltb i 6 ≡ true = grind_qf only each in
+    let named : kind_reads first ≡ true = grind_qf only each in
+    let later : reads_from (suc i) rest ≡ true = grind_qf only each in
+    ap (λ (it : Operand ℕ). it ∷ operands_from itself x bytes (counts_in kinds (λ i. x i)) (suc i) rest)
+      (operand kinds x y bytes agree i below first named)
+    ∙ ap (λ (tail : List (Operand ℕ)).
+          operand_at itself y bytes (counts_in kinds (λ i. y i)) i first ∷ tail)
+        (from_here kinds x y bytes agree (suc i) rest later)
+
+abbrev may_of : Table.Row → List (Operand ℕ) → Bool
+may_of row operands =
+    keeps_apart row.kinds (map (span itself) (rooms_of itself operands))
+    && test_for row (λ i. get_or (arguments_of itself operands) i 0)
+
+abbrev find_in : Table.Row → (bytes : ℕ → ℕ) → List (Operand ℕ) → Option Transfer
+find_in row bytes operands =
+    let it = transfer_with itself row.name operands in
+    only_if (all (is_lendable itself) operands && (meaning row).accepts (sent_from bytes it)) it
+
+-- **The six words**: for every row of the table.
+pub six_words : (row : Table.Row) → row ∈ Table.rows
+    → (x y : ℕ → ℕ) → ((i : ℕ) → ltb i 6 ≡ true → x i ≡ y i)
+    → (may_ask_row row x ≡ may_ask_row row y)
+      × ((bytes : ℕ → ℕ) → find_of_row row x bytes ≡ find_of_row row y bytes)
+six_words row member x y agree =
+    let each = of_member row_reads Table.rows member every_row_reads in
+    let same : (bytes : ℕ → ℕ) → operands_of_row row x bytes ≡ operands_of_row row y bytes =
+      λ bytes. ap (map (resolved itself))
+        (from_here row.kinds x y bytes agree 0 row.kinds each) in
+    (ap (λ (operands : List (Operand ℕ)). may_of row operands) (same (λ _. 0)),
+      λ bytes. ap (λ (operands : List (Operand ℕ)). find_in row bytes operands) (same bytes))

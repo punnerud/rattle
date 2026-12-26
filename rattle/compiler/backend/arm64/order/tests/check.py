@@ -12,6 +12,7 @@ STARTING = "Starting"
 GRANTING = "Granting"
 GATED_RUN = "GatedRun"
 PLACING, STARTED, LIFTED, SPAWNED, HANDED, LATE = "Placing", "Started", "Lifted", "Spawned", "Handed", "Late"
+CLEARED = "Cleared"
 MODEL = os.path.realpath(HERE + "/../../model")
 
 WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse it
@@ -308,12 +309,19 @@ WRONG = [  # what breaks, the file, the old text, the new, and who has to refuse
     ("a granted start opens no gate", GRANTING, "(some (gate_of (answer s 71))) none) none", "none none) none", "grants"),
     ("without the store after the call there is no race", LATE, "(cond (eqb pc 12) 0xB9000274", "(cond (eqb pc 12) 0xD503201F", "stores_word"),
     ("the store after the call goes where the call left nothing", LATE, "(cond (eqb pc 12) 0xB9000274", "(cond (eqb pc 12) 0xB9000001", "stores_word"),
-    ("the call of the example passes attributes", HANDED, "(cond (eqb n 103) 1 0)", "(cond (eqb n 103) 1 (cond (eqb n 1) 8 0))", "no_attributes_here"),
+    ("the call of the example passes attributes", HANDED, "(cond (eqb n 199) 1 0)", "(cond (eqb n 199) 1 (cond (eqb n 1) 8 0))", "no_attributes_here"),
     ("the system writes a thread's ID in four bytes", "Calls", "accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 8)", "accesses_of tells s = some (writes (s.x 0 % 2 ^ 64) 4)", "p4"),
     ("the gate of the first started thread counts as a byte of the program's", "Dropped",
      "pub bytes : (a : ℕ) → a < parts.limit →", "pub bytes : (a : ℕ) → a < parts.limit + 10 →", "gives_same"),
     ("a thread past its gate has had one turn more than it was at it", "Dropped",
      "→ (run gated ram turns).slot t ≡ k + (run plain ram kept).slot t", "→ (run gated ram turns).slot t ≡ suc k + (run plain ram kept).slot t", "further"),
+    ("an address from the limit on may be moved below it", CLEARED, "(limit + 4 * (a - limit))", "(4 * (a - limit))", "moved_high"),
+    ("the addresses between the moved ones hold what a moved one did", CLEARED, "(cond (ltb 0 ((a - limit) % 4)) 0", "(cond (ltb 1 ((a - limit) % 4)) 0", "cleared_free"),
+    ("a new thread finds 0 at the gate that it's past", LIFTED, "asked (suc u)) ≡ 1\n", "asked (suc u)) ≡ 0\n", "lifted_gate"),
+    ("a started thread has had no turn at its gate", SPAWNED, "≡ runs (skip word_at start parts its_graph its_run its_is_run ram its_events formed size is_size asked t)", "≡ runs 0", "threads_in_turns"),
+    ("the parent of the example has no barrier before its call", HANDED, "(cond (eqb pc 4) 0xD5033BBF", "(cond (eqb pc 4) 0xD503201F", "barrier_p"),
+    ("the call of the example asks for another routine", HANDED, "(cond (eqb n 2) 20", "(cond (eqb n 2) 24", "asks_routine"),
+    ("the call of the example passes another argument", HANDED, "(cond (eqb n 3) 64", "(cond (eqb n 3) 72", "asks_argument"),
 ]
 
 

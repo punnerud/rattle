@@ -1,0 +1,139 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **What is assumed of libSystem's functions that the runtime calls by name**, one row of macOS's table
+-- (`RattleMacos.Calls.every_row`) at a time, and only for the rows that the program calls. It is a premise like
+-- `IsDarwin` of `System.antt`: about libSystem and the kernel, and not proved. It doesn't say that macOS is like this.
+--
+-- What a call asks for is read from its registers as the row's kinds say, in the same way as Linux's calls are
+-- (`Rattle.linux.specs.Lemmas.Operands`). Nothing is said of a call that the row's test refuses, or that lends a
+-- buffer it may not.
+--
+-- **What `resumes` leaves open.** The thread's error (`errno`) may be anything after a success. The registers that
+-- macOS's convention lets a function change (X0 to X17, apart from X0's result) may hold anything. What memory changes
+-- is said by the request and its reply alone, so only what the row fills. A function that fails leaves -1.
+--
+-- `../lemmas/Behaved.antt` has one kernel that is as `IsDarwin` says and as this says of every row together.
+
+from Arm64.State use Registers
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String, compare
+from Rattle.arm64_darwin.specs.ByName use
+    Answer, RowReturns, int_answer, long_answer, unsigned_answer, zero_answer
+from Rattle.arm64_darwin.specs.Chip use Quiet, darwin_chip
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use argument
+from Rattle.linux.specs.Lemmas.Operands use
+    Operand, arguments_of, counts_in, is_lendable, itself, operands_from, resolved, rooms_of, sent_by, span, transfer_with
+from RattleCallTable.Linux.External.Signature use Result
+from RattleLanguage.Options use all, any, only_if
+from RattleIntegers.Integer use ℤ
+from RattleLemmas.Text use codes
+from RattleLinux.Translation use keeps_apart
+from RattleMacos.Calls use every_row
+use RattleDarwin.Pread
+use RattleMacos.Calls as Table
+from RattleMacos.SystemCalls use meaning, same_name, test_for
+from RattleThreads.Kernel use Kernel, Service, Transfer, finds_transfer, sent_from
+from native.Compare use is_eq
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The name that libSystem has for the row's function, with C's underscore in front. A function that C declares with
+-- `...` is called by the name that takes all its arguments in registers.
+abbrev pub symbol_of_row : Table.Row → Name
+symbol_of_row row = 95 ∷ elim row.fixed [
+  | none ↦ codes row.symbol
+  | some _ ↦ codes "__" ++ codes row.symbol
+]
+
+-- What the row's function answers. `proc_pidpath` alone answers 0 when it fails.
+abbrev pub answer_of_row : Table.Row → Answer
+answer_of_row row =
+    elim (is_eq (compare row.name "proc_pidpath")) [
+      | true ↦ zero_answer
+      | false ↦ elim row.result [
+        | Result.wide ↦ long_answer
+        | Result.unsigned ↦ unsigned_answer
+        | _ ↦ int_answer
+      ]
+    ]
+
+abbrev pub operands_of_row : Table.Row → (word bytes : ℕ → ℕ) → List (Operand ℕ)
+operands_of_row row word bytes =
+    map (resolved itself)
+      (operands_from itself word bytes (counts_in row.kinds (λ i. word i)) 0 row.kinds)
+
+-- Which bytes it sends and fills, and with which arguments.
+abbrev pub transfer_of_row : Table.Row → (word bytes : ℕ → ℕ) → Transfer
+transfer_of_row row word bytes =
+    transfer_with itself row.name (operands_of_row row word bytes)
+
+abbrev pub find_of_row : Table.Row → (word bytes : ℕ → ℕ) → Option Transfer
+find_of_row row word bytes =
+    let operands = operands_of_row row word bytes in
+    let it = transfer_of_row row word bytes in
+    only_if (all (is_lendable itself) operands && (meaning row).accepts (sent_from bytes it)) it
+
+-- No two filled buffers overlap, and the row's test passes. Where an argument is 32 bits wide, the upper half of its
+-- register may hold anything: MIR says nothing of it, the row's kinds read the lower half, and it is assumed that
+-- libSystem does too. Apple's arm64 convention, as AAPCS64, leaves those bits unspecified, so a function that depended on
+-- them would fail its C callers too. An argument narrower than 32 bits is another matter: Apple has the caller extend it
+-- to 32, which the rows with a `mode_t` ask by their test.
+abbrev pub may_ask_row : Table.Row → (word : ℕ → ℕ) → Bool
+may_ask_row row word =
+    let operands = operands_of_row row word (λ _. 0) in
+    keeps_apart row.kinds (map (span itself) (rooms_of itself operands))
+    && test_for row (λ i. get_or (arguments_of itself operands) i 0)
+
+abbrev pub service_of_row : Table.Row → (word : ℕ → ℕ) → Option Service
+service_of_row row word = only_if (may_ask_row row word) (finds_transfer (find_of_row row word))
+
+-- `read` and `write` are functions that `IsDarwin` speaks of, at every count, so their rows are left out here. It
+-- speaks of `pread` only where the count and the offset are both 0, and calls that a "read": the start of a program on
+-- Linux's table asks it, for a `read` with no room, which `read` itself would answer otherwise. So `pread`'s row is
+-- assumed of every other call, and a `pread` of no bytes at offset 0 has no assumption about its row. The way out, once
+-- nothing links that routine for a program of macOS's table: what `IsDarwin` says of `_pread` becomes a premise of its
+-- own, which only the theorem about that routine takes, and the exception here goes.
+--
+-- The vectored calls and the messages (`Table.listing`) are left out too: their memory is that of a list's buffers, which
+-- a row's kinds don't say. A row of theirs would assume that `writev` sends the list alone and that `readv` stores
+-- nothing into its buffers, which is false.
+abbrev pub is_covered : Table.Row → (word : ℕ → ℕ) → Bool
+is_covered row word =
+    not (any (λ (it : Table.Row). same_name it.name row.name) Table.listing)
+    && not (same_name row.name "read" || same_name row.name "write")
+    && not (same_name row.name "pread" && Pread.asks (word 2) (word 3))
+
+abbrev pub row_named : String → List Table.Row → Option Table.Row
+row_named _ [] = none
+row_named name (row ∷ rest) = cond (same_name row.name name) (some row) (row_named name rest)
+
+abbrev pub row_of : (name : String) → Option Table.Row
+row_of name = row_named name every_row
+
+-- A thread at the row's function, with room for it, asks for what the row says, and comes back as the row says.
+pub record Behaves (called : String → Bool) {quiet : Quiet} (abi : Running.Abi (darwin_chip quiet))
+    (kernel : Kernel (processor_of (darwin_chip quiet) abi)) (address_of : Name → ℕ)
+    (may_call : Name → (sp : ℕ) → Bool) : Type 0 where
+  pub serves : (name : String) (row : Table.Row) → called name ≡ true → row_of name ≡ some row
+      → (registers : Registers)
+      → is_covered row (argument registers) ≡ true
+      → registers.pc ≡ address_of (symbol_of_row row)
+      → may_call (symbol_of_row row) registers.sp ≡ true
+      → (service : Service) → service_of_row row (argument registers) ≡ some service
+      → kernel.service_at registers ≡ some service
+  pub resumes : (name : String) (row : Table.Row) → called name ≡ true → row_of name ≡ some row
+      → (before after : Registers) (result : ℤ)
+      → is_covered row (argument before) ≡ true
+      → before.pc ≡ address_of (symbol_of_row row)
+      → (service : Service) → service_of_row row (argument before) ≡ some service
+      → kernel.Resumes before result after
+      → RowReturns (record {
+          name = row.name; symbol = symbol_of_row row; answer = answer_of_row row; kinds = [];
+        }) before result after

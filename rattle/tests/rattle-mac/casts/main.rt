@@ -2,12 +2,12 @@
 #![dialect(Rust)]
 
 //! Numbers that cross to libSystem with another sign. `as` needs one that fits, and a build without
-//! proofs checks nothing, so a wrong cast here gave wrong answers. `openat`, `newfstatat` and `poll`
-//! go through the runtime's C shim, as all of `std::os::linux` does, and the rest through `sys/macos.rt`.
+//! proofs checks nothing, so a wrong cast here gave wrong answers. `openat`, `fstatat` and `poll` are called by name
+//! in `std::os::macos`, and the rest through std.
 
 use std::fs::{self, File};
-use std::io::{self, IoSliceMut, Read, Seek, Write, read_vectored_with};
-use std::os::linux::{newfstatat, openat, poll};
+use std::io::{self, IoSliceMut, Read, Seek, Write};
+use std::os::macos::{fstatat, openat, poll};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, UNIX_EPOCH};
@@ -17,9 +17,10 @@ unsafe extern "C" {
     safe fn c_is_negative() -> u64;
 }
 
-const HERE: u32 = 0xffff_ff9c;
-/// Darwin's number for the current folder, which is no descriptor on Linux.
-const DARWIN_HERE: u32 = 0xffff_fffe;
+/// macOS's number for the current folder.
+const HERE: u32 = 0xffff_fffe;
+/// Linux's number for the current folder, which is no descriptor on macOS.
+const LINUX_HERE: u32 = 0xffff_ff9c;
 
 fn main() -> io::Result<()> {
     // Whether Darwin's number is negative changes when the machine starts. Each line below compares it with C's either way.
@@ -35,9 +36,9 @@ fn main() -> io::Result<()> {
 
     fs::write("file", "0123456789")?;
     let mut status = [0u8; 144];
-    println!("here {} {}", openat(HERE, b"file\0", 0, 0) >= 0, newfstatat(HERE, b"file\0", &mut status, 0));
-    for directory in [DARWIN_HERE, 0xffff_ffff, 0x7fff_ffff] {
-        println!("no folder {} {}", openat(directory, b"file\0", 0, 0), newfstatat(directory, b"file\0", &mut status, 0));
+    println!("here {} {}", openat(HERE, b"file\0", 0, 0) >= 0, fstatat(HERE, b"file\0", &mut status, 0));
+    for directory in [LINUX_HERE, 0xffff_ffff, 0x7fff_ffff] {
+        println!("no folder {} {}", openat(directory, b"file\0", 0, 0), fstatat(directory, b"file\0", &mut status, 0));
     }
 
     let mut file = File::options().read(true).write(true).open("file")?;
@@ -51,8 +52,7 @@ fn main() -> io::Result<()> {
     let mut bytes = [0u8; 3];
     println!("seek {:?} {:?}", file.read(&mut bytes)?, std::str::from_utf8(&bytes));
     println!("before the start {:?}", file.seek(io::SeekFrom::Current(-20)).map_err(|error| error.raw_os_error()));
-    let descriptor = file.as_raw_fd() as u32;
-    let count = read_vectored_with(descriptor, &mut [IoSliceMut::new(&mut bytes)], usize::MAX, 0);
+    let count = file.read_vectored(&mut [IoSliceMut::new(&mut bytes)]);
     println!("position {:?} {:?}", count.ok(), std::str::from_utf8(&bytes));
 
     // It waits without an end, for what is there.

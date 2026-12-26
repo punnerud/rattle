@@ -229,8 +229,10 @@ pub struct Arguments<'a> {
     pub is_trial: bool,
     pub skips_callees: bool,
     pub writes_mir: bool,
-    /// Whose calls the program names. Left out of the usage text until macOS's names can be used outside our tests.
+    /// Whose calls the program names: macOS's for aarch64-macos, and Linux's else. `--system` is left out of the usage
+    /// text, since it can only say what the target says already.
     pub names_macos_calls: bool,
+    given_system_is_macos: Option<bool>,
     /// For `link`: the file of MIR that the program's verdict wrote, whose system has to be the link's.
     pub verdict_mir: Option<&'a str>,
     pub refuses_fallback: bool,
@@ -301,6 +303,7 @@ impl<'a> Arguments<'a> {
             skips_callees: false,
             writes_mir: false,
             names_macos_calls: false,
+            given_system_is_macos: None,
             verdict_mir: None,
             refuses_fallback: false,
             asks_for_notes: false,
@@ -515,44 +518,35 @@ impl<'a> Arguments<'a> {
         Ok(())
     }
 
-    /// macOS's calls are only for a program that runs on macOS, and only a verdict and the link choose by them.
-    fn check_system(&self) -> Result<(), String> {
+    /// A program for aarch64-macos names macOS's calls, built with a proof or without, so that one source doesn't have
+    /// two meanings. `--system` may say so, and nothing else.
+    fn check_system(&mut self) -> Result<(), String> {
         let is_link = matches!(self.step, Step::Link) && self.target == BuildTarget::Arm64Macos;
         if self.verdict_mir.is_some() && !is_link {
             return Err(String::from("error: only `link` for aarch64-macos takes `--verdict`"));
         }
-        if !self.names_macos_calls {
-            return Ok(());
+        self.names_macos_calls = self.target == BuildTarget::Arm64Macos;
+        match self.given_system_is_macos {
+            Some(false) if self.names_macos_calls => Err(String::from(
+                "error: a program for aarch64-macos names macOS's calls; `--system linux` is for x86_64-linux",
+            )),
+            Some(true) if !self.names_macos_calls => {
+                Err(String::from("error: `--system macos` is only for aarch64-macos"))
+            }
+            _ => Ok(()),
         }
-        if matches!(self.step, Step::Link) && self.verdict_mir.is_none() {
-            return Err(String::from("error: `link --system macos` needs the `--verdict` that was proved with it"));
-        }
-        if !matches!(self.step, Step::Verdict | Step::Link) || self.image.is_some() {
-            return Err(String::from(
-                "error: only `link`, and `verdict` with no `--image`, take `--system macos`",
-            ));
-        }
-        if self.target != BuildTarget::Arm64Macos {
-            return Err(String::from("error: `--system macos` is only for aarch64-macos"));
-        }
-        // The verdict's own program has the runtime that names no calls of macOS, so it is linked from the MIR.
-        if matches!(self.step, Step::Verdict) && !self.writes_mir {
-            return Err(String::from(
-                "error: `verdict --system macos` takes `--mir`, and `link --system macos` writes the program",
-            ));
-        }
-        Ok(())
     }
 
-    /// For aarch64-macos, only the baseline generator has a promise about the objects of a whole program.
+    /// For aarch64-macos, a verdict writes the program with the baseline generator, or with -O3 with whichever of O3, Quick
+    /// and the baseline takes each function.
     fn check_verdict_target(&self) -> Result<(), String> {
         if matches!(self.step, Step::Verdict)
             && !self.writes_mir
             && self.target == BuildTarget::Arm64Macos
-            && !(matches!(self.level(), Level::Baseline) && self.writes_executable && self.image.is_none())
+            && !(matches!(self.level(), Level::Baseline | Level::O3) && self.writes_executable && self.image.is_none())
         {
             return Err(String::from(
-                "error: for aarch64-macos, `verdict` writes a program with `--baseline --executable` and a `--native-object` for each half of the runtime in C, and takes no `--image`. tools/prove/rattle-prove gives it these. Use `--mir` to check the proofs and only write the MIR that they verified, or `rattle build --unproved` for a program with no proof.",
+                "error: for aarch64-macos, `verdict` writes a program with `--baseline --executable` or `-O3 --executable`, and a `--native-object` for each half of the runtime in C, and takes no `--image`. tools/prove/rattle-prove gives it these. Use `--mir` to check the proofs and only write the MIR that they verified, or `rattle build --unproved` for a program with no proof.",
             ));
         }
         Ok(())
@@ -607,9 +601,9 @@ impl<'a> Arguments<'a> {
                 "error: native -O3 is unavailable for aarch64-macos. Use --baseline or tools/rattle-mac/build.sh --o3 for experimental LLVM code generation.",
             ));
         }
-        if !matches!(self.step, Step::Object | Step::Build) {
+        if !matches!(self.step, Step::Object | Step::Build | Step::Verdict) {
             return Err(String::from(
-                "error: for aarch64-macos only `build` and `object` take `-O3`",
+                "error: for aarch64-macos only `build`, `object` and `verdict` take `-O3`",
             ));
         }
         Ok(())
@@ -792,7 +786,7 @@ impl<'a> Arguments<'a> {
             "--stack-size" => self.stack_size = parse_stack_size(value)?,
             "--table-space" => self.table_space = parse_size(value)?,
             "--processor" => self.uses_avx512 = parse_processor(value)?,
-            "--system" => self.names_macos_calls = parse_system(value)?,
+            "--system" => self.given_system_is_macos = Some(parse_system(value)?),
             "--verdict" => self.verdict_mir = Some(value),
             "--foreign-stack" => self.foreign_stack = parse_size(value)?,
             "--panic-function" => self.panic_function = Some(value),

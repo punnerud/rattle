@@ -1,0 +1,146 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A call that a row of macOS's table allows, of operands that the registers hold, is one that `Behaves` speaks of.
+
+from Prim.Native.Nat use Ordering, ℕ, ◌+◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.arm64_darwin.specs.Behaves use find_of_row, is_covered, may_ask_row, operands_of_row, row_of
+from Rattle.linux.specs.Lemmas.Operands use arguments_of, itself, rooms_of, span
+from Rattle.runtime_theory.specs.Lemmas.SystemCalls use
+    HoldsFirst, are_passed, is_a_reading, was_checked
+from RattleDenotation.Platform use Buffer, Footprint
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Value use Value
+from RattleLinux.Translation use add_operands, keeps_apart
+use RattleMacos.Calls as Table
+from RattleMacos.SystemCalls use find_row, macos_calls, meaning, same_name, test_for
+from RattleMemory.Memory use Memory
+from RattleThreads.Kernel use sent_from
+from RattleThreads.Stubs use AllShared, transfer_of
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from text.TextPositions use compare_refl
+from std.List use List, [], map, ◌∷◌
+from X86.Std.List use ◌∈◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- **What MIR's call sends and fills is what `Behaves` says of the row**, for every row whose kinds the routine's
+-- registers can hold.
+pub is_matched : (row : Table.Row) (operands : List Value) (header listed : Bytes) (footprint : Footprint)
+    → are_passed 6 row.kinds 0 row.kinds ≡ true
+    → (meaning row).footprint header listed operands ≡ some footprint
+    → (memory : Memory) (word : ℕ → ℕ)
+    → HoldsFirst operands 6 memory word
+    → (may_ask_row row word ≡ true)
+      × (AllShared memory footprint.sent × AllShared memory footprint.filled)
+      × ((bytes : ℕ → ℕ)
+          → (meaning row).accepts (sent_from bytes (transfer_of row.name footprint)) ≡ true
+          → find_of_row row word bytes ≡ some (transfer_of row.name footprint))
+is_matched row operands _ _ footprint passed is_defined memory word holds =
+    let test = λ (it : Footprint).
+        keeps_apart row.kinds (transfer_of "" it).filled
+        && test_for row (λ i. get_or it.arguments i 0) in
+    let (added, passes) =
+        was_checked test footprint
+          (add_operands operands (length row.kinds) row.kinds operands
+            record { arguments = []; sent = []; filled = [] })
+          is_defined in
+    let reading = is_a_reading operands 6 row.kinds footprint passed omega added in
+    let (arguments, rooms, shared, found) = reading.is_read memory word holds in
+    ((λ k.
+          keeps_apart row.kinds (rooms k)
+          && test_for row (λ i. get_or (arguments k) i 0))
+        ∙ passes,
+      shared,
+      found row.name)
+
+-- ## The name
+
+-- No two rows of the list have one name.
+abbrev differs : String → List Table.Row → Bool
+differs _ [] = true
+differs name (row ∷ rest) = not (same_name name row.name) && differs name rest
+
+abbrev names_apart : List Table.Row → Bool
+names_apart [] = true
+names_apart (row ∷ rest) = differs row.name rest && names_apart rest
+
+itself_named : (name : String) → same_name name name ≡ true
+itself_named name =
+    ap (λ (order : Ordering). elim order [ Ordering.eq ↦ true | _ ↦ false ]) (compare_refl name)
+
+split : (p q : Bool) → p && q ≡ true → (p ≡ true) × (q ≡ true)
+split _ _ is = (grind_qf only (is), grind_qf only (is))
+
+not_named : (name : String) (rows : List Table.Row) (row : Table.Row)
+    → row ∈ rows → differs name rows ≡ true → same_name name row.name ≡ false
+not_named _ [] _ never _ = elim never [ ]
+not_named name (first ∷ rest) row ◌∈◌.head is =
+    let apart = (split (not (same_name name first.name)) (differs name rest) is).0 in
+    grind_qf only (apart)
+not_named name (first ∷ rest) row (◌∈◌.tail member) is =
+    not_named name rest row member
+        (split (not (same_name name first.name)) (differs name rest) is).1
+
+found_is : (rows : List Table.Row) → names_apart rows ≡ true → (row : Table.Row) → row ∈ rows
+    → find_row row.name rows ≡ some (meaning row)
+found_is [] _ _ never = elim never [ ]
+found_is (row ∷ rest) _ _ ◌∈◌.head =
+    ap (λ is. cond is (some (meaning row)) (find_row row.name rest)) (itself_named row.name)
+found_is (first ∷ rest) apart row (◌∈◌.tail member) =
+    ap (λ is. cond is (some (meaning first)) (find_row row.name rest))
+        (not_named first.name rest row member
+            (split (differs first.name rest) (names_apart rest) apart).0)
+    ∙ found_is rest (split (differs first.name rest) (names_apart rest) apart).1 row member
+
+-- ## Every row of the table
+
+-- No row has more arguments than the routine passes, or a buffer whose count it can't hold.
+abbrev all_passed : List Table.Row → Bool
+all_passed [] = true
+all_passed (row ∷ rest) = are_passed 6 row.kinds 0 row.kinds && all_passed rest
+
+passed_in : (rows : List Table.Row) → all_passed rows ≡ true → (row : Table.Row) → row ∈ rows
+    → are_passed 6 row.kinds 0 row.kinds ≡ true
+passed_in [] _ _ never = elim never [ ]
+passed_in (row ∷ rest) is _ ◌∈◌.head =
+    (split (are_passed 6 row.kinds 0 row.kinds) (all_passed rest) is).0
+passed_in (first ∷ rest) is row (◌∈◌.tail member) =
+    passed_in rest (split (are_passed 6 first.kinds 0 first.kinds) (all_passed rest) is).1 row
+        member
+
+rows_pass : all_passed Table.rows ≡ true
+rows_pass = refl
+
+rows_apart : names_apart Table.rows ≡ true
+rows_apart = refl
+
+pub passes : (row : Table.Row) → row ∈ Table.rows → are_passed 6 row.kinds 0 row.kinds ≡ true
+passes row member = passed_in Table.rows rows_pass row member
+
+-- **A row is what macOS's table answers to its name.** The vectored calls, the messages and `exit` have meanings of
+-- their own, and their names are of no row in `rows`.
+pub is_found : (row : Table.Row) → row ∈ Table.rows
+    → find_row row.name Table.rows ≡ some (meaning row)
+is_found row member = found_is Table.rows rows_apart row member
+
+-- ## A program's rows
+
+-- What `Behaves` asks of the registers, before what MIR says of the call: that the row is covered and the registers may be
+-- asked. For a program that calls `fstatat` and `getpid`, as `std::fs::metadata` and `std::process::id` do, every register
+-- passes, so these premises of `runs_row` are met.
+abbrev asked_at : (name : String) (word : ℕ → ℕ) → Bool
+asked_at name word =
+    elim (row_of name) [
+      | some row ↦ is_covered row word && may_ask_row row word
+      | none ↦ false
+    ]
+
+pub fstatat_is_asked : (word : ℕ → ℕ) → asked_at "fstatat" word ≡ true
+fstatat_is_asked _ = refl
+
+pub getpid_is_asked : (word : ℕ → ℕ) → asked_at "getpid" word ≡ true
+getpid_is_asked _ = refl

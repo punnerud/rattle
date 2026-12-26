@@ -34,6 +34,7 @@ The commit has to have this folder and be on that branch. Without one, it is the
 | `arm64-ground` | The logic in four layers, and the interfaces and contracts of all crates in `prove.py`. Then AnTT reads the crates of [macOS's table of functions](../../logic/macos/calls/README.md), which the compiler doesn't use yet. A theorem there says that what crates assume of each call is what is proved of the table | `build` |
 | `arm64-theorems` 1 to 4 | A theorem for each crate in `THEOREMS` | `arm64-ground` |
 | `arm64-wrong` 1 to 4 | The wrong encodings, wrong last theorems and other wrong variants, with their controls. `order/`'s own are a group by themselves. Its litmus tests need an ARM64 Mac, so only `check.sh` runs them | `arm64-ground` |
+| `darwin-wrong` 1 to 6 | Part `darwin`: the wrong variants of `arm64_darwin`, by their own script, `darwin/tests/wrong.py`. A run on a work branch takes a row from an earlier run by the same compiler if the key of `arm64_darwin`'s contracts, the files of `darwin/` and `macho/`, the row and the lines that judge it are the same. A run from nothing tries all | `arm64-ground` |
 | `arm64-model` | `--slow`'s part: the proofs refuse the six errors in the model | `build` |
 | `x86-ground` | As above, for the crates below `rattle`, `link` and `resolve`, with upstream's assembler | `build` |
 | `x86-theorems` 1 to 4 | The theorems of the crates in `X86` | `x86-ground` |
@@ -93,8 +94,8 @@ are in no part.
 ## The part `x86-all`
 
 `all` proves the crates in `X86`, and `check.sh` those that ARM64 changes. The compiler has many more. `x86-all` has the x86-64 theorem
-of each crate under `compiler/` that isn't in `X86`: 194 now. **It hasn't been run yet.** Start it with `-f parts=x86-all`. It ends
-with exit code 10 even if all is accepted, since it is no full check.
+of each crate under `compiler/` that isn't in `X86`: 194 now. **It hasn't been run yet.** Start it with `-f parts=x86-all`. Its verdict
+says `full: no`, since it is no full check.
 
 - **The list comes from the build files**: every `theorem_test` outside folders of tests, and the crates below that are proved without one.
 - The summary names what is left: the library, whose theorems aren't checked here and of which `core`, `alloc`
@@ -148,8 +149,8 @@ The key covers the compiler, which has AnTT in it, the options, the logic, the i
 the same compiler, also if that run had refused steps, and takes those with the same key whose files still have their sums, if they were run by the same `one_step.py`. So
 
 - **a branch that changes the compiler's own code gains nothing here**, because its compiler is another one,
-- the wrong variants, the wrong models, `recheck` and `hardware` always run ([one exception](#put-together-from-steps-proved-from-nothing) for `hardware`),
-- such a run ends with exit code 10 and `ACCEPTED, N OF M STEPS REUSED from runs ...`, never as a full check. The verdict refuses reused
+- the wrong variants, but for the rows of part `darwin`, the wrong models, `recheck` and `hardware` always run ([one exception](#put-together-from-steps-proved-from-nothing) for `hardware`),
+- such a run says `ACCEPTED, N OF M STEPS REUSED from runs ...` and `full: no`, never that it was a full check. The verdict refuses reused
   steps in any other run.
 
 **What the run says about it.** The summary counts the steps that were taken and those that ran, with the runs and commits that first proved the taken ones, and
@@ -178,8 +179,7 @@ has none.
 ## Put together from steps proved from nothing
 
 `put_together` gives the answer for a commit without running every step. Its verdict says `ACCEPTED, PUT TOGETHER FROM STEPS PROVED FROM
-NOTHING`, with how many steps ran now and which runs the others are from. It never says that the check was from nothing. With all the parts and no fault it ends with exit code 0, as it is an answer for the whole
-commit. With fewer parts it ends with 10.
+NOTHING`, with how many steps ran now and which runs the others are from. It never says that the check was from nothing.
 
 **Which steps count.** One that a run with `from_nothing` ran. Such a run takes no step from another, so all that the step read was made there
 too. Each entry in a job's result has the run and the commit that first ran the step, whether that run was from nothing, the sum of
@@ -246,8 +246,13 @@ It doesn't say that the written file holds the program. `compiler/backend/macho/
 modules are refused, and isn't run here. `plan` fails if a crate in `X86` has no theorem. One below them without a theorem has to be in
 `UNPROVED`, and then the verdict's first line names it. There is none now.
 
-With fewer parts than all, it ends with exit code 10 even if all that was asked for was accepted, as `quick.py` does.
-So such a run is red, and its summary says that it was no full check.
+### Green isn't the same as full
+
+A run with no fault ends green, whatever ran. What it was is said apart from that, in three places: the first line of the summary, the
+name of the job `answer` (`ACCEPTED, N of M steps reused, no full check from nothing (full: no)`), and the outputs `said` and `full` of the
+job `verdict`. **`full: yes` means every part, no fault and no step of an earlier run, and a release asks for that and not for green:**
+
+    gh run view RUN --json jobs -q '.jobs[].name' | grep '(full: yes)'
 
 The summary also has a table with the time and the peak memory of every command.
 

@@ -1,0 +1,283 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The pages that a thread is closing are its own as long as the call lasts.** While a thread of the process is inside `mprotect`, those pages aren't
+-- mapped, no thread's instruction has them as its own, and no other thread is inside a call that closes them. That they are still out of use is the
+-- process's safety (`still_closed`): so no thread maps them again meanwhile.
+
+from Prim.Native.Nat use ℕ
+from RattleFunction.Processor use Processor
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use assigned
+from RattleThreads.Kernel use Service, closes, whole_pages
+from RattleThreads.Machine use
+    Host, KernelStep, Label, Phase, Process, ProcessStep, Task, UserStep, absent, answered, by_kernel, by_user, entered, executing, flushes, flushes_early, in_kernel, ready, working, with_task,
+    begins, acts, retires, enters, resumes, leaves, reserves_pages, grants_pages, refuses_pages, removes_pages, keeps_pages, moves_pages, refuses_move, takes_advice, has_advised, starts_discard, has_discarded, starts_closing, has_closed, refuses_closing, grants_thread, refuses_thread, set_up, has_set_up, tells_size, has_told, grants_stack, refuses_stack, ends, sleeps, retries, settles, skips_sleep, stops_sleeping, has_yielded, wakes_some, gathers, uses_stack, sends, replies, copies, has_copied, abandons, clobbers, withdraws, clobbers_early, woken_up
+from RattleThreads.Proofs.Endless.Timeline use assigned_other, assigned_same
+from RattleThreads.Runs use IsSound, ProcessSteps, service_of, stays, then_steps
+from native.Decide use ℕ_discrete
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, []
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Where a step maps the pages of `given` and leaves the rest as `rest` says, a page that is leaving isn't among them.
+none_given : (given loaded mapped leaving rest : Bool) → (given ≡ true → loaded || mapped || leaving ≡ false) → leaving ≡ true → rest ≡ false
+    → given || rest ≡ false
+none_given false _ _ _ _ _ _ is = is
+none_given true _ _ _ _ free is_leaving _ = absurd (false≢true (grind_qf only (free refl, is_leaving)))
+
+less : (part : Bool) (was : Bool) → was ≡ false → not part && was ≡ false
+less part was is = grind_qf only is
+
+mod _ {processor : Processor} where
+  -- The thread is inside a call that closes this byte's page, and the kernel has the call.
+  pub record IsShutting (task : Task processor) (address : ℕ) : Type 0 where
+    pub registers : processor.Registers
+    pub part : Range
+    pub is_in : task ≡ in_kernel registers (closes part) working
+    pub has : in_range (whole_pages part) address ≡ true
+
+  abbrev is_working : Phase → Bool
+  is_working working = true
+  is_working _ = false
+
+  abbrev is_close : Service → Bool
+  is_close (closes _) = true
+  is_close _ = false
+
+  abbrev pub is_closing : Task processor → Bool
+  is_closing (in_kernel _ service phase) = is_working phase && is_close service
+  is_closing _ = false
+
+  abbrev part_of : Task processor → Range
+  part_of (in_kernel _ (closes part) _) = part
+  part_of _ = range 0 0
+
+  not_shutting : {task : Task processor} {address : ℕ} → is_closing task ≡ false → IsShutting task address → ⊥
+  not_shutting isnt it = false≢true (sym isnt ∙ ap is_closing it.is_in)
+
+  not_closed : {task : Task processor} {other : Task processor} {address : ℕ} → task ≡ other → is_closing other ≡ false → IsShutting task address → ⊥
+  not_closed is isnt it = not_shutting (ap is_closing is ∙ isnt) it
+
+  pub record IsOutOfReach (now : Process processor) (address : ℕ) : Type 0 where
+    pub isnt_mapped : now.mapped address ≡ false
+    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ false
+
+  pub record AreShut (now : Process processor) : Type 0 where
+    pub shut : (t : ThreadId) (a : ℕ) → IsShutting (now.tasks t) a → IsOutOfReach now a
+    pub once : (one two : ThreadId) → ¬ (one ≡ two) → (a : ℕ) → IsShutting (now.tasks one) a → IsShutting (now.tasks two) a → ⊥
+
+  -- A step in which no thread begins to close, and in which what is out of reach stays so.
+  held : {now next : Process processor} → AreShut now
+      → ((t : ThreadId) (a : ℕ) → IsShutting (next.tasks t) a → IsShutting (now.tasks t) a)
+      → ((t : ThreadId) (a : ℕ) → IsShutting (now.tasks t) a → IsOutOfReach now a → IsOutOfReach next a)
+      → AreShut next
+  held it back stays_so = record {
+    shut = λ t a is. stays_so t a (back t a is) (it.shut t a (back t a is));
+    once = λ one two differs a here there. it.once one two differs a (back one a here) (back two a there);
+  }
+
+  -- The tasks of a step that changes one thread's, to one that closes nothing.
+  one_moves : (tasks : ThreadId → Task processor) (id : ThreadId) (task : Task processor) → is_closing task ≡ false
+      → (t : ThreadId) (a : ℕ) → IsShutting (assigned tasks id task t) a → IsShutting (tasks t) a
+  one_moves tasks id task isnt t a is = elim (ℕ_discrete t id) [
+    | yes same ↦ absurd (not_closed (ap (assigned tasks id task) same ∙ assigned_same tasks id task) isnt is)
+    | no differs ↦ record {
+      registers = is.registers; part = is.part; has = is.has;
+      is_in = sym (assigned_other tasks id task t differs) ∙ is.is_in;
+    }
+  ]
+
+mod _ {processor : Processor} {host : Host processor} where
+  user_keeps : {now : Process processor} {id : ThreadId} {task : Task processor} {label : Label} {after : Process processor}
+      → UserStep host now id task label after → AreShut now → AreShut after
+  user_keeps {now = now} {id = id} (begins _) it = held it (one_moves now.tasks id _ refl) (λ _ a _ out. record {
+      isnt_mapped = out.isnt_mapped;
+      isnt_stable = λ u. elim (ℕ_discrete u id) [
+        | yes same ↦ ap (λ (has : ℕ → Bool). has a) (ap (assigned now.stable id now.mapped) same ∙ assigned_same now.stable id now.mapped) ∙ out.isnt_mapped
+        | no differs ↦ ap (λ (has : ℕ → Bool). has a) (assigned_other now.stable id now.mapped u differs) ∙ out.isnt_stable u
+      ];
+    })
+  user_keeps {now = now} {id = id} (acts _ _ _) it = held it (one_moves now.tasks id _ refl) (λ _ _ _ out. record { isnt_mapped = out.isnt_mapped; isnt_stable = out.isnt_stable })
+  user_keeps {now = now} {id = id} (retires _ _ _ _) it = held it (one_moves now.tasks id _ refl) (λ _ _ _ out. record { isnt_mapped = out.isnt_mapped; isnt_stable = out.isnt_stable })
+  user_keeps {now = now} {id = id} (enters _) it = held it (one_moves now.tasks id _ refl) (λ _ _ _ out. record { isnt_mapped = out.isnt_mapped; isnt_stable = out.isnt_stable })
+  user_keeps {now = now} {id = id} (resumes _) it = held it (one_moves now.tasks id _ refl) (λ _ _ _ out. record { isnt_mapped = out.isnt_mapped; isnt_stable = out.isnt_stable })
+  user_keeps {now = now} {id = id} leaves it = held it (one_moves now.tasks id _ refl) (λ _ _ _ out. record { isnt_mapped = out.isnt_mapped; isnt_stable = out.isnt_stable })
+
+  mod _ {now : Process processor} {id : ThreadId} {registers : processor.Registers} (it : AreShut now)
+      (sound : (t : ThreadId) → IsSound host now t) where
+    still_leaving : (t : ThreadId) (a : ℕ) → IsShutting (now.tasks t) a → now.leaving a ≡ true
+    still_leaving t a is = (sound t).still_closed is.registers is.part a is.is_in is.has
+
+    -- A kernel step that changes no thread's task but the caller's, which it doesn't leave closing.
+    plain_step : {service : Service} {next : Phase} (after : Process processor)
+        → is_closing {processor = processor} (in_kernel registers service next) ≡ false
+        → after.tasks ≡ now.tasks
+        → ((t : ThreadId) (a : ℕ) → IsShutting (now.tasks t) a → IsOutOfReach now a → IsOutOfReach after a)
+        → AreShut (with_task after id (in_kernel registers service next))
+    plain_step {service} {next} after isnt same stays_so = held it
+        (λ t a is. subst (λ (tasks : ThreadId → Task processor). IsShutting (tasks t) a) same
+          (one_moves after.tasks id (in_kernel registers service next) isnt t a is))
+        (λ t a was out. let kept = stays_so t a was out in record { isnt_mapped = kept.isnt_mapped; isnt_stable = kept.isnt_stable })
+
+    same_pages : (after : Process processor) → after.mapped ≡ now.mapped → after.stable ≡ now.stable
+        → (t : ThreadId) (a : ℕ) → IsShutting (now.tasks t) a → IsOutOfReach now a → IsOutOfReach after a
+    same_pages after mapped stable t a _ out = record {
+      isnt_mapped = ap (λ (has : ℕ → Bool). has a) mapped ∙ out.isnt_mapped;
+      isnt_stable = λ u. ap (λ (has : ThreadId → ℕ → Bool). has u a) stable ∙ out.isnt_stable u;
+    }
+
+    kernel_keeps : {service : Service} {phase next : Phase} {after : Process processor}
+        → now.tasks id ≡ in_kernel registers service phase
+        → KernelStep host now id registers service phase next after
+        → AreShut (with_task after id (in_kernel registers service next))
+    kernel_keeps _ reserves_pages = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (refuses_pages _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (keeps_pages _ _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (refuses_move _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ takes_advice = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (has_advised _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (has_discarded _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (has_closed _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (refuses_closing _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (refuses_thread _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ set_up = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (has_set_up _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (tells_size _ _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (has_told _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ refuses_stack = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ ends = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (sleeps _ _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ retries = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ settles = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (skips_sleep _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (stops_sleeping _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (has_yielded _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ gathers = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (uses_stack _ _ _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ sends = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (replies _ _ _ _ _ _ _ _ _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (copies _ _ _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (has_copied _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ abandons = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (clobbers _ _ _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ withdraws = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (clobbers_early _ _ _) = plain_step _ refl refl (same_pages _ refl refl)
+    kernel_keeps _ (grants_pages _ _ _ _ free) = plain_step _ refl refl (λ t a was out. record {
+        isnt_mapped = none_given _ (host.is_loaded a) (now.mapped a) (now.leaving a) (now.mapped a) (free a) (still_leaving t a was) out.isnt_mapped;
+        isnt_stable = out.isnt_stable;
+      })
+    kernel_keeps _ (removes_pages _ _) = plain_step _ refl refl (λ _ a _ out. record {
+        isnt_mapped = less _ _ out.isnt_mapped;
+        isnt_stable = λ u. less _ _ (out.isnt_stable u);
+      })
+    kernel_keeps _ (moves_pages {part = part} _ _ _ _ free) = plain_step _ refl refl (λ t a was out. record {
+        isnt_mapped = none_given _ (host.is_loaded a) (not (in_range (whole_pages part) a) && now.mapped a) (now.leaving a)
+            (not (in_range (whole_pages part) a) && now.mapped a) (free a) (still_leaving t a was) (less _ _ out.isnt_mapped);
+        isnt_stable = λ u. less _ _ (out.isnt_stable u);
+      })
+    kernel_keeps _ (starts_discard _) = plain_step _ refl refl (λ _ a _ out. record {
+        isnt_mapped = less _ _ out.isnt_mapped;
+        isnt_stable = λ u. less _ _ (out.isnt_stable u);
+      })
+    kernel_keeps is_at (starts_closing {part = part} _) = record { shut = shut; once = once; }
+      where
+        after : ThreadId → Task processor
+        after = assigned now.tasks id (in_kernel registers (closes part) working)
+
+        -- The caller closes what it asked to; every other thread is as it was.
+        caller_has : (t : ThreadId) (a : ℕ) → t ≡ id → IsShutting (after t) a → in_range (whole_pages part) a ≡ true
+        caller_has t a same is =
+            let is_in = sym (ap after same ∙ assigned_same now.tasks id (in_kernel registers (closes part) working)) ∙ is.is_in in
+            subst⁻¹ (λ (p : Range). in_range (whole_pages p) a ≡ true) (ap part_of is_in) is.has
+
+        was : (t : ThreadId) (a : ℕ) → ¬ (t ≡ id) → IsShutting (after t) a → IsShutting (now.tasks t) a
+        was t a differs is = record {
+          registers = is.registers; part = is.part; has = is.has;
+          is_in = sym (assigned_other now.tasks id (in_kernel registers (closes part) working) t differs) ∙ is.is_in;
+        }
+
+        next : Process processor
+        next = record now {
+          tasks = after;
+          mapped = λ address. not (in_range (whole_pages part) address) && now.mapped address;
+          leaving = λ address. in_range (whole_pages part) address || now.leaving address;
+          stable = λ other address. not (in_range (whole_pages part) address) && now.stable other address;
+        }
+
+        shut : (t : ThreadId) (a : ℕ) → IsShutting (after t) a → IsOutOfReach next a
+        shut t a is = elim (ℕ_discrete t id) [
+          | yes same ↦
+              let has = caller_has t a same is in
+              record {
+                isnt_mapped = ap (λ b. not b && now.mapped a) has;
+                isnt_stable = λ u. ap (λ b. not b && now.stable u a) has;
+              }
+          | no differs ↦
+              let out = it.shut t a (was t a differs is) in
+              record { isnt_mapped = less _ _ out.isnt_mapped; isnt_stable = λ u. less _ _ (out.isnt_stable u); }
+        ]
+
+        -- The caller's pages were mapped when it asked, and no other thread's in such a call are.
+        apart : (one two : ThreadId) → one ≡ id → ¬ (two ≡ id) → (a : ℕ) → IsShutting (after one) a → IsShutting (after two) a → ⊥
+        apart one two same differs a here there =
+            let mapped = (sound id).closing registers part a is_at (caller_has one a same here) in
+            let out = it.shut two a (was two a differs there) in
+            false≢true (grind_qf only (mapped, out.isnt_mapped))
+
+        once : (one two : ThreadId) → ¬ (one ≡ two) → (a : ℕ) → IsShutting (after one) a → IsShutting (after two) a → ⊥
+        once one two differs a here there = elim (ℕ_discrete one id) [
+          | yes first ↦ apart one two first (λ second. differs (first ∙ sym second)) a here there
+          | no not_one ↦ elim (ℕ_discrete two id) [
+            | yes second ↦ apart two one second not_one a there here
+            | no not_two ↦ it.once one two differs a (was one a not_one here) (was two a not_two there)
+          ]
+        ]
+    kernel_keeps _ (grants_thread child _ _ _) = held it
+        (λ t a is. started t a (one_moves (assigned now.tasks now.task_count (ready child)) id _ refl t a is))
+        (λ _ _ _ out. record { isnt_mapped = out.isnt_mapped; isnt_stable = out.isnt_stable })
+      where
+        started : (t : ThreadId) (a : ℕ) → IsShutting (assigned now.tasks now.task_count (ready child) t) a → IsShutting (now.tasks t) a
+        started = one_moves now.tasks now.task_count (ready child) refl
+    kernel_keeps is_at (grants_stack {probe = probe} _ _) = record {
+        shut = λ t a is. absurd (no_one t a (one_moves now.tasks id _ refl t a is));
+        once = λ one _ _ a here _. no_one one a (one_moves now.tasks id _ refl one a here);
+      }
+      where
+        no_one : (t : ThreadId) (a : ℕ) → IsShutting (now.tasks t) a → ⊥
+        no_one t a is = elim ((sound id).claims_alone probe t (ap service_of is_at)) [
+          | inl same ↦ not_closed (ap now.tasks same ∙ is_at) refl is
+          | inr nobody ↦ not_closed nobody refl is
+        ]
+    kernel_keeps _ (wakes_some is_woken _ _ _ _) = held it
+        (λ t a is. woken (is_woken t) (now.tasks t) a (one_moves (λ other. cond (is_woken other) (woken_up (now.tasks other)) (now.tasks other)) id _ refl t a is))
+        (λ _ _ _ out. record { isnt_mapped = out.isnt_mapped; isnt_stable = out.isnt_stable })
+      where
+        woken_up_was : (task : Task processor) (a : ℕ) → IsShutting (woken_up task) a → IsShutting task a
+        woken_up_was (ready _) _ is = is
+        woken_up_was (executing _ _) _ is = is
+        woken_up_was absent _ is = is
+        woken_up_was (in_kernel _ _ _) _ is = absurd (not_shutting refl is)
+
+        woken : (b : Bool) (task : Task processor) (a : ℕ) → IsShutting (cond b (woken_up task) task) a → IsShutting task a
+        woken true task a is = woken_up_was task a is
+        woken false _ _ is = is
+
+  step_keeps : {now : Process processor} {id : ThreadId} {label : Label} {after : Process processor}
+      → ProcessStep host now id label after → ((t : ThreadId) → IsSound host now t) → AreShut now → AreShut after
+  step_keeps (by_user _ step) _ it = user_keeps step it
+  step_keeps (by_kernel is_at step) sound it = kernel_keeps it sound is_at step
+  step_keeps (flushes _ _ _) _ it = held it (λ _ _ is. is) (λ _ _ _ out. record { isnt_mapped = out.isnt_mapped; isnt_stable = out.isnt_stable })
+  step_keeps (flushes_early _ _ _ _ _ _) _ it = held it (λ _ _ is. is) (λ _ _ _ out. record { isnt_mapped = out.isnt_mapped; isnt_stable = out.isnt_stable })
+
+  -- Along the steps of a process that is safe at each.
+  pub steps_keep : {now after : Process processor} {labels : _} → ProcessSteps host now labels after
+      → ((mid : Process processor) → (before : _) → ProcessSteps host now before mid → mid.ended ≡ none → (t : ThreadId) → IsSound host mid t)
+      → AreShut now → AreShut after
+  steps_keep stays _ it = it
+  steps_keep (then_steps id goes_on step rest) sound it =
+      steps_keep rest
+        (λ mid before more. sound mid _ (then_steps id goes_on step more))
+        (step_keeps step (sound _ [] stays goes_on) it)

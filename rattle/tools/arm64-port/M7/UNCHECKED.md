@@ -47,3 +47,59 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 
 This isn't a crate without a theorem but a case that the theorem of the start leaves out: a program with thread-locals in its own Mach-O
 sections isn't covered. Nothing is said of the thread register at `main`, nor of what `dyld` gives the main thread's variables.
+
+## Calls by name on a Mac
+
+The theorem about a whole program that calls by name (`named_program_follows`, `arm64/darwin/lemmas/NamedProgram.antt`)
+is proved for one thread, under premises that no theorem about a built program meets yet: the table at its head says who
+is to meet each. That the runtime's `report` is the 37 words that are proved (`NamedReport.antt`) is read off a built
+program and not shown. Proved, for the routines that call by name: `report` (`NamedReport.antt`), where libSystem
+answers as `IsReporting` says; `read`, `write` and `exit` whole (`NamedMoves.antt`, `NamedExit.antt` of `arm64/darwin/lemmas`), where libSystem behaves
+as `IsDarwin` says and answers as `IsAssumedBeyond` does; and a covered row's call (`NamedRows.antt`), where it behaves
+as `Behaves` says and there is room for its function. The theorem of the Darwin wrappers
+(`program_follows`) is about a start and routines that the compiler doesn't build.
+
+Left out too:
+
+- Which error a failed `report` had: MIR is told `EIO` for every one.
+- `readv`, `writev` and the other vectored calls, `sendmsg` and `recvmsg`: their memory is that of a list's buffers,
+  which a row's kinds don't say.
+- `pread` of no bytes at offset 0: what is assumed of `_pread` there calls it a `read` with no room, so the row's
+  assumption can't stand beside it.
+
+## What macOS does that no row says
+
+macOS guards some descriptors that its own libraries open. `close` on one, or `dup2` onto one, stops the program. The rows of both
+say only what a call that comes back gives.
+
+## What has been accepted by hand on ARM64
+
+No script checks these, so they stay in the tables above. On 25 December 2026 their theorems were accepted on the ARM64 tree
+(`over/`), with the proof store (not from nothing), after `beside` was taken out of the dependencies for the trial: its source
+names what an x86-64 executable is.
+
+- `driver`, `prover`, `link_versions`: whole.
+- `rewrite`, `apply`, `folded`, `pruning`, `plain_atomics`, `mir_optimizer`: whole.
+- In part, with these modules left out: `inlined` (`Lemmas.Hosts`, `Lemmas.Theorem`), `recurred` (`Lemmas.Theorem`),
+  `one_thread` (`Lemmas.Chain`), `pruned` (`Hollowing`, `Vacating`, `Lemmas.Crates`, `Lemmas.Hollowed`, `Lemmas.Theorem`,
+  `Lemmas.Vacated`), `specialized` (`Driver`, `Lemmas.Linking`, `Lemmas.Theorem`, and of `Lemmas.Items`: `Copies`, `Holding`,
+  `Reaching`, `Specializing`, `Theorem`), `rewrite_theory` (`Lemmas.Declaring`, `Lemmas.Joining`). What is left out is what
+  composes a pass with the theorem about an x86-64 executable, so no chain from a pass to an ARM64 program follows from this.
+
+## What the generators' note says
+
+`verdict -O3` for macOS prints how many functions came from O3, from Quick and from the baseline. The function that prints
+is `#[unconfined]`: it takes the three numbers and returns nothing, so neither the objects nor the verdict depend on it.
+
+## What a macOS verdict says that isn't macOS
+
+A verdict for `aarch64-macos` reads `IsVerified x86_64 limits macos_calls linux_loader code main guarantee`. Only the table of
+calls is macOS's in it.
+
+| Part | What isn't known |
+| --- | --- |
+| Page size | `x86_64` has 4096 bytes and a Mac 16384, so the statement allows unmapping or remapping a part aligned to 4096, which macOS doesn't do as stated |
+| Past a mapping | nothing promises a fault: an access past a mapping's end, or in an unmapped part, is a fault of the MIR, which a verified program is proved never to make, and the theorem says nothing of what the machine does there. A part that a program unmaps is so no guard page on a Mac, and the statement never said that it was |
+| Target | the fix is an `aarch64_macos` target through the backend's proofs, which rewrite the target to `x86_64` in many places (237 by roscopeco's count). Not done |
+| Loader | nothing `linux_loader` says is false of macOS's data, but the claim it makes about the start is proved for Linux's start. On a Mac a reader has to trust the start, which this verdict doesn't cover: a `macos_loader` of its own isn't written |
+| Executable | the theorem is about MIR. The executable comes from the runtime and, per function, from the baseline generator or, with `-O3`, from O3, Quick or the baseline |
