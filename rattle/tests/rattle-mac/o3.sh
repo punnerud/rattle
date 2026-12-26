@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 
-# o3.sh: writes the program of prove.sh's case o3. `big` is too large for O3.
+# o3.sh: writes the program of prove.sh's case o3. `big` is too large for O3, and neither it nor `frame` may be inlined away.
 cat <<'END'
 #![dialect(Rust)]
 
@@ -82,6 +82,7 @@ fn mixed(n: u32) -> u64 {
 }
 
 END
+echo '#[inline(never)]'
 echo 'fn big(seed: u64) -> u64 {'
 echo '    let v0 = seed;'
 for i in $(seq 1 1499); do echo "    let v$i = seed.wrapping_mul($((2 * i + 3))).wrapping_add(v$((i - 1)));"; done
@@ -89,6 +90,7 @@ echo '    let mut out = 0u64;'
 for i in $(seq 0 1499); do echo "    out = out.wrapping_add(v$i).rotate_left(1);"; done
 printf '    out\n}\n\n'
 cat <<'END'
+#[inline(never)]
 fn frame(seed: u64) -> u64 {
     let mut a = [0u64; 3000];
     let mut i = 0;
