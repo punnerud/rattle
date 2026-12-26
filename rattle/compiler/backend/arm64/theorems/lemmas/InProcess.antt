@@ -13,7 +13,8 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌
 from Rattle.arm64_order.specs.Lemmas.Calls use
     Op, answer, call_of_others, chip, clears, gives as gives_pages, granted, has_entry, is_for_call, is_for_pages, is_granted, macos, next_in_call, no_pages, op_of, page_access,
     page_sets, pages, returned, returned_from_others, returned_with, size_asked, spoils, table_at, table_size, takes, creates, tells, to_clear, to_create, to_give, to_spoil, to_take, to_tell, is_silent, returned_silently, silent_base, silently, to_close, closes as closing_op,
-    mapping, asks_pages, tells_start, zeroes_pages, to_map, to_map_start, to_map_zeros
+    mapping, asks_pages, tells_start, zeroes_pages, to_map, to_map_start, to_map_zeros,
+    sized, start_written
 from Rattle.arm64_order.specs.Lemmas.OnArm64 use after, arm64, does, in_kind, is_casal, is_fenced_at, is_known, isn't_exchange
 from Rattle.arm64_order.specs.Lemmas.Kept use NextTouches, next_writes
 from Rattle.arm64_order.specs.Lemmas.Paired use KeepsBarriers, Loose, NoRaces, Races
@@ -534,6 +535,24 @@ pub record MayStart (more : More) (abi : Abi (wider more)) (host : Host (process
   pub resumes : (result : ℤ) → IsStartAnswer result (answer s 0) → host.kernel.Resumes asker result writer
   pub writes : WritesID more abi host s writer
 
+-- ### The mapping call that `map_pages` makes
+--
+-- The words ask for the pages at `to_map`, with the size in X2 (`sized`). The process comes to where the kernel is asked, which is past
+-- libSystem's own look at the 8 bytes for the start (`Maps.goes_to_ask` in `arm64/darwin`): they must be the thread's own and hold 0, which
+-- `map_pages` sees to, and whoever shows that the thread comes there shows it.
+pub record ReachesMapping (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (Asks : Service → Registers → Type 0) (now : Process (processor_of (wider more) abi))
+    (t : ThreadId) (s : Registers) : Type 0 where
+  pub reached : ReachesSystem more abi host Asks now t s (maps (size_asked (sized s)))
+  pub passes : PassesArguments s reached.asker
+
+-- **What the system may do at this call**, when the words get `word`: the start of the pages, or `no_pages` if it is refused (`MayMap` holds for
+-- that one too). The kernel answers so that the thread is at `writer`, and the write of the start from there is one step that leaves what the
+-- third word leaves, with the pages' start in the 8 bytes or, if refused, any 8 bytes and a code whose low half isn't 0 (`start_written`).
+pub record MayTellStart (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (s asker : Registers) (word : ℕ) : Type 0 where
+  pub writer : Registers
+  pub resumes : host.kernel.Resumes asker (mapped_result word) writer
+  pub writes : WritesID more abi host (start_written (next_in_call word s)) writer
+
 abbrev pub CallsReach : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
     (Asks : Service → Registers → Type 0)
     (origin : Process (processor_of (wider more) abi)) → Type 0
@@ -545,6 +564,7 @@ CallsReach more abi host word_at Asks origin =
       × (word_at s.pc ≡ call_of_others → ReachesOthers more abi host Asks now t s)
       × (word_at s.pc ≡ to_create → ReachesStart more abi host Asks now t s)
       × (word_at s.pc ≡ to_close → ReachesSystem more abi host Asks now t s (closes (asked_for s)) × HasWholePages s)
+      × (word_at s.pc ≡ to_map → ReachesMapping more abi host Asks now t s)
 
 -- **The system may give the answer that a thread takes at this call.** `s` is where the thread calls, and `asker` where its words come to the system's function.
 -- `child_of` has the registers that a new thread starts with, by the number that the program gets for it: the numbering of the code in turns
@@ -562,6 +582,10 @@ FitsAt more abi host word_at Asks child_of s =
       → KeepsCallers s asker → PassesArguments s asker → MayStart more abi host child_of s asker)
     × (word_at s.pc ≡ to_close → (asker : Registers) → host.kernel.service_at asker ≡ some (closes (asked_for s)) → Asks (closes (asked_for s)) asker
       → KeepsCallers s asker → host.kernel.Resumes asker (result_of s) (returned s))
+    -- A mapping that is refused is here too: `word` is `no_pages` then.
+    × (word_at s.pc ≡ to_map → (asker : Registers) → host.kernel.service_at asker ≡ some (maps (size_asked (sized s)))
+      → Asks (maps (size_asked (sized s))) asker → KeepsCallers s asker → PassesArguments s asker
+      → (word : ℕ) → MayMap word (size_asked (sized s)) → MayTellStart more abi host s asker word)
 
 -- **What a call that closes pages stores is what stands there.** `mprotect` keeps what the pages hold, and the word that stands for it stores what
 -- one answer says (`kept_byte` in `order`), so the answer is to say those bytes. It is asked at each piece of the store, of what memory holds then.
