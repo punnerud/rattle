@@ -44,6 +44,7 @@ from RattleThreads.Kernel use
     Service, advises, claims_stack, closes, discards, ends_process, ends_thread, finds_transfer, maps, reads_size, remaps, sets_up, starts_thread, transfers,
     unmaps, waits, wakes, yields
 from RattleThreads.Machine use Host, Label, Process
+from RattleThreads.Kernel use Transfer
 from RattleThreads.Mixing use MayMix
 from RattleThreads.Runs use ProcessSteps
 from RattleThreads.Start use IsStartWith, Layouts
@@ -191,6 +192,50 @@ mod _ (address_of : Name → ℕ) (image : Image) where
       none_shuts _ wakes_every_thread is = not_shut (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
       none_shuts _ a_yield is = false≢true (ap shuts is)
 
+  abbrev moves : Option Service → Bool
+  moves found = elim found [
+    | none ↦ false
+    | some service ↦ elim service [
+      | maps _ ↦ false
+      | unmaps _ ↦ false
+      | remaps _ _ ↦ false
+      | advises _ ↦ false
+      | discards _ ↦ false
+      | closes _ ↦ false
+      | starts_thread ↦ false
+      | ends_thread ↦ false
+      | ends_process _ ↦ false
+      | waits _ _ _ ↦ false
+      | wakes _ _ ↦ false
+      | yields ↦ false
+      | transfers _ ↦ false
+      | finds_transfer _ ↦ true
+      | sets_up _ ↦ false
+      | reads_size _ _ ↦ false
+      | claims_stack _ ↦ false
+    ]
+  ]
+
+  not_moving : (asked : Bool) (service : Service) {find : (ℕ → ℕ) → Option Transfer} → moves (some service) ≡ false
+      → only_if asked service ≡ some (finds_transfer find) → ⊥
+  not_moving false _ _ is = none-ne-some _ is
+  not_moving true service isnt is = false≢true (sym isnt ∙ ap moves is)
+
+  -- **None of these calls moves bytes**: `read` and `write` aren't among them, so a program that comes to the words for those can't meet
+  -- `CallsReach` with `AtCall`, and the theorem below says nothing of it.
+  pub never_moves : {find : (ℕ → ℕ) → Option Transfer} (asker : Registers) → AtCall (finds_transfer find) asker → ⊥
+  never_moves {find = find} asker (call, followed, _, asks) = none_moves call followed asks
+    where
+      none_moves : (call : Call) → IsFollowed call → service_for image call (argument asker) ≡ some (finds_transfer find) → ⊥
+      none_moves _ an_unmap is = not_moving (Munmap.asks (argument asker 0) (argument asker 1)) _ refl is
+      none_moves _ a_map is =
+          not_moving (Mmap.asks (argument asker 0) (argument asker 1) (argument asker 2) (argument asker 3) (argument asker 4) (argument asker 5)) _ refl is
+      none_moves _ a_wait is =
+          not_moving (WaitOnAddress.asks (argument asker 0) (argument asker 1) (argument asker 2) (argument asker 3)) _ refl is
+      none_moves _ wakes_a_thread is = not_moving (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
+      none_moves _ wakes_every_thread is = not_moving (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
+      none_moves _ a_yield is = false≢true (ap moves is)
+
   -- **It may give each answer that a run takes.**
   pub fits : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
       (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ) → ClosesKeep word_at start parts ram
@@ -202,7 +247,9 @@ mod _ (address_of : Name → ℕ) (image : Image) where
         λ is_other asker service asks kind is_there same. inr (service, is_there, others_may_answer service kind _ asker same),
         λ is_create asker asks is_there. absurd (never_starts asker is_there),
         λ is_close asker asks is_there. absurd (never_closes asker is_there),
-        λ is_map asker asks is_there. absurd is_there),
+        λ is_map asker asks is_there. absurd is_there,
+        λ is_write asker find asks is_there. absurd (never_moves asker is_there),
+        λ is_read asker find asks is_there. absurd (never_moves asker is_there)),
       keeps)
 
 -- **The theorem of `Safe.antt`, with nothing asked of the answers but what a closing stores** (`ClosesKeep`; an image with no word for a closing
