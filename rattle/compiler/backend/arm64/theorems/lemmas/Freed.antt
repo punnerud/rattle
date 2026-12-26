@@ -3,21 +3,23 @@
 -- **What a call that unmaps pages does to the process.** Its pages are gone as soon as the system has them, and no byte of memory changes.
 -- So it is taken for one that fails too: the original's machine allows both there, and a program that is safe in it can't count on either.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use suc, ℕ
 from Rattle.arm64_theorems.specs.Lemmas.Landed use Goes, IsGone, IsLanded, goes_twice, one_step, still_awake
 from Rattle.arm64_theorems.specs.Lemmas.Unmapped use IsApart
 from RattleFunction.Processor use Processor
-from RattleIntegers.Integer use ℤ
+from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, in_range
 from RattleMemory.Memory use ThreadId
-from RattleThreads.Kernel use unmaps, whole_pages
+from RattleThreads.Buffers use Buffered
+from RattleThreads.Kernel use closes, unmaps, whole_pages
 from RattleThreads.Machine use
-    Host, Process, Task, answered, by_kernel, by_user, entered, enters, in_kernel, ready, removes_pages, resumes, with_task
+    Host, Process, ProcessStep, Task, answered, by_kernel, by_user, entered, enters, has_closed, other_step, refuses_closing, sleeps_at, starts_closing,
+    working, in_kernel, ready, removes_pages, resumes, with_task
 from RattleThreads.Proofs.Endless.Timeline use assigned_other, assigned_same
 from RattleThreads.Runs use IsSound
-from std.Bool use false, true
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.Option use none, some
-from std.Path use refl, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 mod _ {processor : Processor} (host : Host processor) where
   -- One thread went on, and no byte changed.
@@ -85,3 +87,96 @@ mod _ {processor : Processor} (host : Host processor) where
       isnt_loaded = it.isnt_loaded; isnt_mapped = it.isnt_mapped; isnt_leaving = it.isnt_leaving; isnt_stable = it.isnt_stable;
     };
   })
+
+-- ## A call of `mprotect` that closes pages
+--
+-- The process is in the call for as long as the words' store takes: the first step takes the pages out of use, and the answer comes with the last.
+-- No byte changes.
+
+-- What the call answers: 0, or -1.
+abbrev pub closed_result : (ok : Bool) → ℤ
+closed_result ok = cond ok (pos 0) (negsuc 0)
+
+mod _ {processor : Processor} (host : Host processor) where
+  mod _ (now : Process processor) (landed : IsLanded host now) (t : ThreadId) where
+    -- To where the kernel has the call and the pages are out of use.
+    pub starts_to_close : (s : processor.Registers) (part : Range) → now.tasks t ≡ ready s → host.kernel.service_at s ≡ some (closes part)
+        → ((inner : Process processor) → Goes host now inner → inner.ended ≡ none → IsSound host inner t)
+        → (next : Process processor) × HasMoved host now t (in_kernel s (closes part) working) next
+    starts_to_close s part is_at asks sound = (_, record {
+        goes = goes_twice host goes_inside (one_step host t landed.goes_on (by_kernel is_inside (starts_closing (landed.nothing_waits t))));
+        is_landed = record { goes_on = landed.goes_on; nothing_waits = landed.nothing_waits; is_awake = still_awake (still_awake landed.is_awake t (λ _. refl)) t (λ _. refl) };
+        here = assigned_same inside.tasks t (in_kernel s (closes part) working);
+        there = λ other differs.
+            assigned_other inside.tasks t (in_kernel s (closes part) working) other differs
+            ∙ assigned_other now.tasks t (in_kernel s (closes part) entered) other differs;
+        ram = λ _. refl;
+        gone = λ a it.
+            let outside : in_range (whole_pages part) a ≡ false = not_mine (in_range (whole_pages part) a) a refl it in
+            record {
+              isnt_loaded = it.isnt_loaded;
+              isnt_mapped = grind_qf only (outside, it.isnt_mapped);
+              isnt_leaving = grind_qf only (outside, it.isnt_leaving);
+              isnt_stable = λ other. grind_qf only (outside, it.isnt_stable other);
+            };
+      })
+      where
+        inside : Process processor
+        inside = with_task now t (in_kernel s (closes part) entered)
+
+        is_inside : inside.tasks t ≡ in_kernel s (closes part) entered
+        is_inside = assigned_same now.tasks t (in_kernel s (closes part) entered)
+
+        goes_inside : Goes host now inside
+        goes_inside = one_step host t landed.goes_on (by_user is_at (enters asks))
+
+        -- The program's safety asks that the pages be mapped, so none of them is gone.
+        not_mine : (b : Bool) (a : ℕ) → in_range (whole_pages part) a ≡ b → IsGone host now a → in_range (whole_pages part) a ≡ false
+        not_mine false _ is _ = is
+        not_mine true a is it =
+            let mapped = (sound inside goes_inside landed.goes_on).closing s part a is_inside is in
+            absurd (false≢true (grind_qf only (mapped, it.isnt_mapped)))
+
+    answers : (mid : Process processor) (before : processor.Registers) (part : Range) (result : ℤ)
+        → ProcessStep host now t other_step (with_task mid t (in_kernel before (closes part) (answered result)))
+        → mid.tasks ≡ now.tasks → mid.memory ≡ now.memory → mid.mapped ≡ now.mapped → mid.leaving ≡ now.leaving
+        → mid.stable ≡ now.stable → mid.ended ≡ now.ended → mid.task_count ≡ now.task_count
+        → {after : processor.Registers} → host.kernel.Resumes before result after
+        → (next : Process processor) × HasMoved host now t (ready after) next
+    answers mid before part result step tasks memory mapped leaving stable ended _ {after = after} resumed = (_, record {
+        goes = goes_twice host (one_step host t landed.goes_on step) (one_step host t (ended ∙ landed.goes_on) (by_user is_answered (resumes resumed)));
+        is_landed = record {
+          goes_on = ended ∙ landed.goes_on;
+          nothing_waits = λ u. ap (λ (m : Buffered). m.buffers u) memory ∙ landed.nothing_waits u;
+          is_awake = still_awake (still_awake (λ u a. ap (λ (tasks : ThreadId → Task processor). sleeps_at a (tasks u)) tasks ∙ landed.is_awake u a) t (λ _. refl)) t (λ _. refl);
+        };
+        here = assigned_same answered_at.tasks t (ready after);
+        there = λ other differs.
+            assigned_other answered_at.tasks t (ready after) other differs
+            ∙ assigned_other mid.tasks t (in_kernel before (closes part) (answered result)) other differs
+            ∙ ap (λ (tasks : ThreadId → Task processor). tasks other) tasks;
+        ram = λ a. ap (λ (m : Buffered). m.ram a) memory;
+        gone = λ a it. record {
+          isnt_loaded = it.isnt_loaded;
+          isnt_mapped = ap (λ (has : ℕ → Bool). has a) mapped ∙ it.isnt_mapped;
+          isnt_leaving = ap (λ (has : ℕ → Bool). has a) leaving ∙ it.isnt_leaving;
+          isnt_stable = λ other. ap (λ (has : ThreadId → ℕ → Bool). has other a) stable ∙ it.isnt_stable other;
+        };
+      })
+      where
+        answered_at : Process processor
+        answered_at = with_task mid t (in_kernel before (closes part) (answered result))
+
+        is_answered : answered_at.tasks t ≡ in_kernel before (closes part) (answered result)
+        is_answered = assigned_same mid.tasks t (in_kernel before (closes part) (answered result))
+
+    -- The kernel's answer, and the thread goes on in the program.
+    pub ends_closing : (ok : Bool) {before after : processor.Registers} {part : Range}
+        → now.tasks t ≡ in_kernel before (closes part) working
+        → host.kernel.Resumes before (closed_result ok) after
+        → (next : Process processor) × HasMoved host now t (ready after) next
+    ends_closing true {before = before} {part = part} is_at resumed =
+        answers now before part (closed_result true) (by_kernel is_at (has_closed 0)) refl refl refl refl refl refl refl resumed
+    ends_closing false {before = before} {part = part} is_at resumed =
+        answers (record now { ledger.refused_threads = suc now.ledger.refused_threads }) before part (closed_result false)
+          (by_kernel is_at (refuses_closing 0)) refl refl refl refl refl refl refl resumed

@@ -4,6 +4,11 @@
 -- each answer to `munmap`, `mmap`, a wait, a wake or `sched_yield` that has the form. That is a kernel as `IsDarwin` says too (`still_darwin`), so all that is proved of such kernels holds
 -- of it. Each run under the first is one under it, with the same answers and steps (`runs_there` in `Looser`). And it gives what `order` takes from
 -- a call (`fits`). What follows in `Safe.antt`, `NoRaces`, is of the words alone and has no kernel in it.
+--
+-- **It says nothing of a program that starts a thread or makes the mapping call** (`to_map`, which `map_pages` makes for a large block,
+-- also in a program that starts none): neither call is made by one of the functions here. That limit is in no premise of its own. It is in
+-- `CallsReach`, which takes `AsksMapping` as `⊥` here, so no program that comes to the mapping call meets it (as with `AtCall` and a thread
+-- start). `Starting.antt` and `Sourced.antt` have the theorems that take both, and ask for no thread to be started.
 
 from Arm64.Decode use Instr, decode
 from Arm64.State use Registers
@@ -20,9 +25,9 @@ from Rattle.arm64_order.specs.Lemmas.Paired use NoRaces
 from Rattle.arm64_order.specs.Lemmas.Stepped use Parts, code
 from Rattle.arm64_order.specs.Lemmas.Threads use begins
 from Rattle.arm64_processor.specs.Chip use HasWord
-from Rattle.arm64_theorems.specs.Lemmas.InProcess use AnswersFit, CallsReach, HasPageCalls, IsSame
+from Rattle.arm64_theorems.specs.Lemmas.InProcess use AnswersFit, CallsReach, ClosesKeep, HasPageCalls, IsSame
 from Rattle.arm64_theorems.specs.Lemmas.Looser use looser, runs_there
-from Rattle.arm64_theorems.specs.Lemmas.Safe use apart, never_race_in_turns, never_races, sound, unborn
+from Rattle.arm64_theorems.specs.Lemmas.Safe use apart, never_race_in_turns, never_races, shut_at_origin, sound, unborn
 from Rattle.arm64_theorems.specs.Lemmas.Wider use More, wider
 from Rattle.assembler.specs.Lemmas.Running use Abi, processor_of
 from RattleInstances.Behavior use IsSafe, Source
@@ -144,18 +149,65 @@ mod _ (address_of : Name → ℕ) (image : Image) where
       none_starts _ a_yield is = false≢true (ap starts is)
 
 
+  abbrev shuts : Option Service → Bool
+  shuts found = elim found [
+    | none ↦ false
+    | some service ↦ elim service [
+      | maps _ ↦ false
+      | unmaps _ ↦ false
+      | remaps _ _ ↦ false
+      | advises _ ↦ false
+      | discards _ ↦ false
+      | closes _ ↦ true
+      | starts_thread ↦ false
+      | ends_thread ↦ false
+      | ends_process _ ↦ false
+      | waits _ _ _ ↦ false
+      | wakes _ _ ↦ false
+      | yields ↦ false
+      | transfers _ ↦ false
+      | finds_transfer _ ↦ false
+      | sets_up _ ↦ false
+      | reads_size _ _ ↦ false
+      | claims_stack _ ↦ false
+    ]
+  ]
+
+  not_shut : (asked : Bool) (service : Service) {part : Range} → shuts (some service) ≡ false → only_if asked service ≡ some (closes part) → ⊥
+  not_shut false _ _ is = none-ne-some _ is
+  not_shut true service isnt is = false≢true (sym isnt ∙ ap shuts is)
+
+  -- **None of these calls closes pages**: `mprotect` isn't among them, so what's asked of one is vacuous here.
+  pub never_closes : {part : Range} (asker : Registers) → AtCall (closes part) asker → ⊥
+  never_closes {part = part} asker (call, followed, _, asks) = none_shuts call followed asks
+    where
+      none_shuts : (call : Call) → IsFollowed call → service_for image call (argument asker) ≡ some (closes part) → ⊥
+      none_shuts _ an_unmap is = not_shut (Munmap.asks (argument asker 0) (argument asker 1)) _ refl is
+      none_shuts _ a_map is =
+          not_shut (Mmap.asks (argument asker 0) (argument asker 1) (argument asker 2) (argument asker 3) (argument asker 4) (argument asker 5)) _ refl is
+      none_shuts _ a_wait is =
+          not_shut (WaitOnAddress.asks (argument asker 0) (argument asker 1) (argument asker 2) (argument asker 3)) _ refl is
+      none_shuts _ wakes_a_thread is = not_shut (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
+      none_shuts _ wakes_every_thread is = not_shut (WakeByAddress.asks (argument asker 0) (argument asker 1) (argument asker 2)) _ refl is
+      none_shuts _ a_yield is = false≢true (ap shuts is)
+
   -- **It may give each answer that a run takes.**
   pub fits : (more : More) (abi : Abi (wider more)) (host : Host (processor_of (wider more) abi)) (word_at : (address : ℕ) → ℕ)
-      (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ)
-      → AnswersFit more abi (looser host HasForm) word_at AtCall start parts ram
-  fits more abi host word_at start parts ram turns allowed t n can low =
-      (λ is_call asker asks is_there same. inr (_, is_there, may_answer _ _ asker same),
+      (start : (thread : ℕ) → Registers) (parts : Parts) (ram : (address : ℕ) → ℕ) → ClosesKeep word_at start parts ram
+      → AnswersFit more abi (looser host HasForm) word_at AtCall (λ _ _. ⊥) start parts ram
+  fits more abi host word_at start parts ram keeps = (
+      λ turns allowed t n can low. (
+        λ is_call asker asks is_there same. inr (_, is_there, may_answer _ _ asker same),
         λ is_call asker asks is_there same word may_be. inr (_, is_there, mapping_may_answer _ _ asker same word may_be),
         λ is_other asker service asks kind is_there same. inr (service, is_there, others_may_answer service kind _ asker same),
-        λ is_create asker asks is_there. absurd (never_starts asker is_there))
+        λ is_create asker asks is_there. absurd (never_starts asker is_there),
+        λ is_close asker asks is_there. absurd (never_closes asker is_there),
+        λ is_map asker asks is_there. absurd is_there),
+      keeps)
 
--- **The theorem of `Safe.antt`, with nothing asked of the answers.** The process runs under its own kernel, `own`. What the original asks of a program is
--- asked under the looser one, which is what a proof from `IsDarwin` gives.
+-- **The theorem of `Safe.antt`, with nothing asked of the answers but what a closing stores** (`ClosesKeep`; an image with no word for a closing
+-- meets it by itself, `closes_nothing`). The process runs under its own kernel, `own`. What the original asks of a program is asked under the
+-- looser one, which is what a proof from `IsDarwin` gives.
 mod _ (address_of : Name → ℕ) (more : More) (abi : Abi (wider more)) (own : Host (processor_of (wider more) abi)) (source : Source)
     -- What the original asks.
     (layouts : Layouts (looser own (HasForm address_of own.image)) source) (given : Option Range) (first : Process (processor_of (wider more) abi))
@@ -176,22 +228,25 @@ mod _ (address_of : Name → ℕ) (more : More) (abi : Abi (wider more)) (own : 
     (has_stack : is_some given ≡ true)
     -- From here on the threads that there are take turns, each in pieces that `parts` says.
     (origin : Process (processor_of (wider more) abi)) (before : List Label) (path : ProcessSteps own first before origin)
-    (to_system : CallsReach more abi (looser own (HasForm address_of own.image)) word_at (AtCall address_of own.image) origin)
+    (to_system : CallsReach more abi (looser own (HasForm address_of own.image)) word_at (AtCall address_of own.image) (λ _ _. ⊥) origin)
     (start : (thread : ℕ) → Registers) (parts : Parts) (is_wide : table_at macos + table_size macos ≤ parts.limit) where
   mod _ (ram : (address : ℕ) → ℕ)
       (as_origin : IsSame more abi (looser own (HasForm address_of own.image)) word_at is_image none_outside asks calls start parts is_wide origin source
         (never_races more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
-          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) to_system start parts is_wide)
+          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) (λ _ _. ⊥) to_system start parts is_wide)
         (sound more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
-          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) to_system start parts is_wide)
+          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) (λ _ _. ⊥) to_system start parts is_wide)
         (apart more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
-          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) to_system start parts is_wide)
-        starts.writable_is_loaded (AtCall address_of own.image) to_system start
+          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) (λ _ _. ⊥) to_system start parts is_wide)
+        (shut_at_origin more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
+          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) (λ _ _. ⊥) to_system start parts is_wide)
+        starts.writable_is_loaded (AtCall address_of own.image) (λ _ _. ⊥) to_system start
         (unborn more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
-          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) to_system start parts is_wide)
-        (begins (code (arm64 word_at) start parts) ram) origin) where
+          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) (λ _ _. ⊥) to_system start parts is_wide)
+        (begins (code (arm64 word_at) start parts) ram) origin)
+      (keeps : ClosesKeep word_at start parts ram) where
     pub never_race_on_macos : NoRaces (code (arm64 word_at) start parts) ram
     never_race_on_macos =
         never_race_in_turns more abi (looser own (HasForm address_of own.image)) source layouts given first linked starts safe never_mixes word_at is_image none_outside asks calls
-          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) to_system start parts is_wide
-          ram as_origin (fits address_of own.image more abi own word_at start parts ram)
+          has_stack origin before (runs_there own (HasForm address_of own.image) (λ _ _. ⊥) path) (AtCall address_of own.image) (λ _ _. ⊥) to_system start parts is_wide
+          ram as_origin (fits address_of own.image more abi own word_at start parts ram keeps)

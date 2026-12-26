@@ -698,6 +698,8 @@ WRONG_RACES = [
     # Pages that a thread gives back.
     ("a thread may still use a page that is gone", [("    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ false", "    pub isnt_stable : (id : ThreadId) → now.stable id address ≡ now.stable id address")], "Landed"),
     ("a page may be given back twice", [("× ((a : ℕ) → in_range (whole_pages part) a ≡ true → ¬ (IsGone host now a))", "× ((a : ℕ) → a ≡ a → ¬ (IsGone host now a))")], "Freed"),
+    ("what a closing stores may differ from what stands there", [("    → v ≡ (run (code (arm64 word_at) start parts) ram turns).memory a\n", "    → v ≡ v\n")], "InProcess"),
+    ("pages are closing before the kernel has the call", [("    pub is_in : task ≡ in_kernel registers (closes part) working\n", "    pub is_in : task ≡ in_kernel registers (closes part) entered\n")], "Shutting"),
     ("a call that keeps its pages gives them back", [("(removes_pages result (landed.nothing_waits t))", "(keeps_pages result (landed.nothing_waits t))"), ("in_kernel, ready, removes_pages,", "in_kernel, keeps_pages, ready,")], "Freed"),
     ("a mapped page may be the program's own", [("abbrev pub IsApart : Process processor → Type 0\n  IsApart now = (address : ℕ) → now.mapped address || now.leaving address ≡ true", "abbrev pub IsApart : Process processor → Type 0\n  IsApart now = (address : ℕ) → now.mapped address && now.leaving address ≡ true")], "Unmapped"),
     ("the turns free a page that the process keeps", [("abbrev pub asked_for : Registers → Range\nasked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 64)", "abbrev pub asked_for : Registers → Range\nasked_for s = range (s.x 0 % 2 ^ 64) (s.x 1 % 2 ^ 32)")], "Asking"),
@@ -1329,8 +1331,8 @@ WRONG_MACOS = [
     ("a place of another function is a start of a thread", "darwin/lemmas/Chosen.antt", [
         ("(cond (is_other a) call_of_others (", "(cond (is_other a) to_create ("), ("others_here : chosen a ≡ call_of_others", "others_here : chosen a ≡ to_create"),
         ("isn't call_of_others is refl second", "isn't to_create is refl second")], "Chosen"),
-    ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear 0)", "to_give (cond (eqb first to_take) to_give 0)")], "Chosen"),
-    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) 0))))\n", "(word_there a % 2 ^ 32) 0xD503201F))))\n")], "Chosen"),
+    ("the second step of a mapping stands at an unmapping", "darwin/lemmas/Chosen.antt", [("to_give (cond (eqb first to_take) to_clear (", "to_give (cond (eqb first to_take) to_give (")], "Chosen"),
+    ("outside the image stands a NOP", "darwin/lemmas/Chosen.antt", [("(word_there a % 2 ^ 32) (quiet_word (gave_at a))", "(word_there a % 2 ^ 32) 0xD503201F")], "Chosen"),
     ("the import's stand-in is an ordinary word", "darwin/lemmas/Chosen.antt", [
         ("      cond (is_unmap a) to_spoil", "      cond (is_unmap a) 0xD503201F"), ("unmaps_here : chosen a ≡ to_spoil", "unmaps_here : chosen a ≡ 0xD503201F")], "Chosen"),
     ("a function that shows nothing may make an atomic access", "darwin/specs/Chip.antt", [("IsPlain (atomic _) = ⊥", "IsPlain (atomic _) = Unit")], "Silent"),

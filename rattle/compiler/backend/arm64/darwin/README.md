@@ -149,7 +149,9 @@ What the memory order of ARM64 allows a program that does start threads is in `l
 ([see order](../order/README.md#from-a-safe-source-on-macos)): it takes `StartsAsAsked` too (`lemmas/AskedStarts.antt`, assumption
 21 below), that a new thread of the run begins as `pthread_create` was asked to begin it. No program is yet shown to meet every
 premise of it at once. It doesn't yet cover a real program's started thread, which calls
-`pthread_self` before its function: the theorem follows a thread only up to such a call.
+`pthread_self` before its function: the theorem follows a thread only up to such a call. `lemmas/Loosest.antt` has a theorem with less to
+show of the kernel, only for a program that neither starts a thread nor makes the mapping call, which `map_pages` makes
+for a large block: every other program is to look in `Sourced.antt`.
 
 - **`Suits`** says that the baseline compiled the program (`HoldsCode`, `HoldsStatics`), that this start code, two traps
   and the routines for its system calls are linked with it, and that a yes-or-no check of the MIR passes.
@@ -380,7 +382,8 @@ for a program that has them. What that takes for granted:
   aren't public: that text is from XNU's published source, and a later macOS may change them. The public calls that do
   the same need macOS 14.4, and macOS 13 is supported.
 - **`_kernelrpc_mach_vm_map_trap` and `task_self_trap`** do as `MachVmMap.antt` there says. `map_pages` uses the first
-  for its mask: a mapping of 2 MiB or more starts at a multiple of 2 MiB, which `mmap` can't be asked for. They are a
+  for its mask: a mapping of 2 MiB or more starts at a multiple of 2 MiB, which `mmap` can't be asked for (the words of
+  `order` assume this too, and count an answer that the mask forbids as a refusal: `asked` in `Calls`). The two calls are a
   lower level than `mach_vm_map`. Apple's header declares them with no version, and they are in the published XNU of macOS 11
   to 15 and 26. The trial has passed on macOS 26.7.1 and 26.7.2. Without either name no program would start.
   - The rule asks more of the caller than that text does (`MayMap`): the 8 bytes for the start are mapped, readable,
