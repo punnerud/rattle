@@ -43,6 +43,37 @@ from each crate's own description. The work belongs to [M7.8](../../../docs/STAT
 | `assembly_theory`, `x64_routines`, `x64_assembly` | nothing that an ARM64 program uses today: they are about `asm fn`s of x86-64, and a program with one is refused for ARM64. If ARM64 gets them, `x64_assembly` needs its theorem |
 | `x64_performs`, `x86_processor`, `linux` | that what these say of x86-64's processor and of a process on Linux still holds with our `x64`, whose arithmetic on floats gives ARM64's NaN and not x86's. None of `prove.py`'s three lists for ARM64 reads them |
 
+## From `dyld` to the source on a Mac
+
+`arm64/darwin/lemmas/Composed.antt`. `start_runs`: every run of a process that has just loaded the file has got to `main`
+having shown nothing, or is still in the start, or has ended there, having shown at most a beginning of one of three fixed
+texts on file 2. `every_run_from_dyld`: with `named_program_follows` on top, from `main` on the process does what the
+source's `main` says. Both accepted with the proof store, not from nothing.
+
+- **No program meets the premises on the built program**, so `every_run_from_dyld` isn't shown to speak of any. No
+  concrete instance of the start's own premises (`StartPremises`) exists yet either.
+- **A run may stay in the start for ever**, as far as these theorems know. The original's theorem on x86-64 says more
+  (`threads/src/Theorem.antt`: `FollowsSource` from the loader's state, by `Prepares`).
+- **`prepares` as `Composed.antt` states it can't be met** (`Prepares` from `main`'s state needs a `sets_up` still to come).
+  It is being replaced by `IsPreparedWith` at `main`.
+- Requests are counted from `main`: the start's own `mmap` of the main stack isn't taken for the source's.
+- One thread only. The theorem of threads (`source_theorem`, with its premise `ClosesKeep`) isn't put on the start.
+
+| Premise | Who is to meet it | State |
+| --- | --- | --- |
+| `is_start` (the start's words) | the runtime crate, of what its Rust makes | not applied to a program |
+| `loaded_start`, `linking`, `pointers`, `image_is_there`, settings and bounds writable, `enters`, `code_is_fixed` | our linker | NOT met, to be proved |
+| `loaded`, `counts`, `counts_writable`, `writable_is_read`, `sizes_fit` | the loading of the file | NOT met, to be proved |
+| `somewhere`, `placement`, `statics`, `is_initial`, `prepares` | our compiler and linker | NOT met, to be proved |
+| `built`, `routines`, `traps`, `keeps`, `room`, `of_macos`, `safe` | as `NamedProgram.antt`'s table | as there |
+| `may`, `may_room` | how `may_call` is chosen, from the room that `dyld` gives | a choice |
+| the first process (`IsFresh`) | `dyld` | assumed; that nothing is mapped is how a run is read |
+| `is_darwin`, `darwin` | macOS: libSystem's functions that the program calls take and give back what `specs/System.antt`'s rows say, keep SP and the saved registers, and no other word of the program enters the system | assumed |
+| `is_started` | macOS: `signal`, `getrlimit`, `sysconf` and `_exit` behave as `specs/StartCalls.antt` says | assumed |
+| `closes_pages` | macOS: `mprotect` with no rights closes the pages that it names | assumed |
+| `behaves` | macOS: each row's function does what `specs/Behaves.antt` says of it | assumed |
+| `assumed` | macOS: what `read`, `write` and a report answer is as `specs/Assumed.antt` says | assumed |
+
 ## The start of a Mac program
 
 This isn't a crate without a theorem but a case that the theorem of the start leaves out: a program with thread-locals in its own Mach-O
