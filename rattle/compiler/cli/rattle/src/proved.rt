@@ -19,10 +19,12 @@ use backend::{Built, Config, Program, Retry};
 use chosen::Chosen;
 use cli::arguments::{Arguments, Level};
 use cli::{disk, messages, mir_file, steps};
-use codegen::{BuildError, NoBackend};
+use codegen::{BuildError, NoBackend, Unit};
+use o3_worker::Worker;
 use object::Rope;
 use pool::Pool;
 use prover::Verdict;
+use rewrite::Rewrite;
 use runtime::RuntimeConfig;
 use std::fs::File;
 use std::io;
@@ -102,9 +104,10 @@ pub fn write_mir(arguments: &Arguments<'_>, verdict: Verdict, ids: Ids) -> Resul
     disk::write(arguments.output, &file)
 }
 
-/// For arm64 macOS. It compiles the MIR that the verdict verified, and no source, with `mac_objects`: the objects that it
-/// hands to the writer hold the verified crates. There is no pass on the MIR. The baseline generator writes the code, or with -O3
-/// each function gets O3's, Quick's or the baseline's, in that order. That the file has
+/// For arm64 macOS. It compiles the MIR that the verdict verified, and no source. With --baseline, `mac_objects`: the objects
+/// that it hands to the writer hold the verified crates, and the baseline generator writes the code. With -O3,
+/// `optimized_mac_objects`: the passes over MIR run first, and each function gets O3's, Quick's or the baseline's code, in that
+/// order. That the file has
 /// the objects, and that the process does as the MIR says, is trusted: the runtime's routines call C (runtime/darwin), and
 /// no theorem covers the writer.
 #[never_panics]
@@ -119,18 +122,31 @@ pub fn write_mach_program(
     if !verdict.assembly().is_empty() {
         return Err(String::from("error: an `asm fn` is x86-64 code, so a program for aarch64-macos can't have one"));
     }
-    // The generators take no hints here. Reading the files refuses those that were built with other limits, as the
-    // verdict for Linux does.
-    bodies::read_all(&arguments.bodies, verdict.limits())?;
+    // Reading the files refuses those that were built with other limits, as the verdict for Linux does.
+    let hints = bodies::read_all(&arguments.bodies, verdict.limits())?;
     let objects = if let Level::O3 = arguments.level() {
         let workers = config::workers(arguments, config::of_whole_build(arguments), pool)?;
+        let profile = Worker::profile_of(&workers);
         let mut backends = Chosen::several(workers);
-        let objects = mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, &mut backends, pool);
+        let optimized = mac_objects::optimized_mac_objects(
+            verdict.crates(),
+            &hints,
+            verdict.main(),
+            verdict.limits(),
+            sizes,
+            arguments.is_whole_program,
+            &profile,
+            &mut backends,
+            pool,
+        );
         if arguments.wants_notes() {
             let (o3, quick, baseline) = counts_of(&backends);
             note_generators(o3, quick, baseline);
+            if let Ok(it) = &optimized {
+                note_passes(rewritten_in(&it.runs), functions_in(verdict.crates()), functions_in(&it.units));
+            }
         }
-        objects
+        optimized.map(|it| it.objects)
     } else {
         let mut none: Vec<NoBackend> = Vec::new();
         mac_objects::mac_objects(verdict.crates(), verdict.main(), verdict.limits(), sizes, &mut none, pool)
@@ -149,6 +165,31 @@ fn counts_of(backends: &[Chosen]) -> (usize, usize, usize) {
         baseline = baseline.saturating_add(c);
     }
     (o3, quick, baseline)
+}
+
+#[never_panics]
+fn rewritten_in(runs: &[Rewrite]) -> usize {
+    let mut all = 0usize;
+    for run in runs {
+        all = all.saturating_add(run.changed().len());
+    }
+    all
+}
+
+#[never_panics]
+fn functions_in(units: &[Unit]) -> usize {
+    let mut all = 0usize;
+    for unit in units {
+        all = all.saturating_add(unit.functions().len());
+    }
+    all
+}
+
+/// What the passes over MIR did.
+#[never_panics]
+#[unconfined]
+fn note_passes(rewritten: usize, before: usize, after: usize) {
+    let _ = disk::note(&format!("passes: the optimizer rewrote {rewritten} functions; {before} functions before, {after} after"));
 }
 
 /// Only prints the counts. It takes them as values and returns nothing, so neither the objects nor the verdict depend on

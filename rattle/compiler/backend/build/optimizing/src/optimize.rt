@@ -3,19 +3,54 @@
 
 //! The steps of a build that prepare for the MIR optimizer and clean up after it.
 
-ghost { from Rattle.optimizing_mir.specs.Internal use IsHollowed, IsSourceFor };
+ghost { from Rattle.optimizing_mir.specs.Internal use Finishes, IsHollowed, IsSourceFor };
 ghost { from Rattle.pruning.specs.Roots use PrunesFrom };
 ghost { from Rattle.rewrite.specs.Internal.Applied use Applies };
 ghost { from RattleLemmas.Results use IfOk };
 
 use crate::units::Units;
+use crate::{exposed, recur};
 use apply::Misfit;
 use base::ItemId;
-use codegen::{BuildError, Unit};
+use codegen::{BuildError, Named, Unit};
 use limits::CompilationConfig;
+use mir::PackedFunction;
 use plain_atomics::make_plain;
 use pool::Pool;
 use rewrite::Rewrite;
+use static_loads::fold_loads;
+
+/// What the passes after the optimizer's runs give back.
+#[derive(Drop)]
+pub struct Finished {
+    pub units: Vec<Unit>,
+    /// The instances that a descriptor may lead to.
+    pub copies: Vec<Named<PackedFunction>>,
+}
+
+/// Applies the runs to `source`, and cleans up after them.
+pub fn finish(
+    source: &[Unit],
+    runs: &[Rewrite],
+    main: ItemId,
+    limits: CompilationConfig,
+    pool: &Pool,
+) -> Result<Finished, BuildError>
+    ensures { IfOk result λ it. Finishes limits source.now main runs.now it.units it.copies }
+{
+    // These aren't `Pass`es, since they have to keep the copies, which `main` may not reach.
+    let copies = exposed::all(runs);
+    let roots = exposed::ids(&copies);
+    let applied = apply(source, runs, limits)?;
+    let recurred = recur::crates(&applied, pool);
+    let folded = fold_loads(&recurred, pool);
+    let hollowed = hollow(folded, main, &roots, pool);
+    let kept = prune(&hollowed, main, roots, pool)?;
+    Ok(Finished {
+        units: kept,
+        copies,
+    })
+}
 
 /// If the program starts a thread, this turns the setting off, so that no retry blames it.
 pub fn remove_atomics<'a>(crates: &'a [Unit], removes_atomics: &mut bool) -> Units<'a>

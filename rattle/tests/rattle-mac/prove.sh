@@ -12,9 +12,9 @@
 #   changed  two crates without std, one of whose sources becomes another program when the verdict has ended. The
 #        driver's program is still the proved one and exits 42. With --objects, which compiles the sources, the
 #        driver refuses and leaves no program.
-#   o3   one crate without std, built with -O3 and without: both exit with the same status, and the verdict's note
-#        counts at least one function from each of O3, Quick and the baseline generator. The program has a function
-#        too large for O3.
+#   o3   one crate without std, built with -O3 and without: both exit with the same status, and the verdict's notes
+#        count at least one function from each of O3, Quick and the baseline generator, and say that the passes over
+#        MIR rewrote functions and left fewer of them. The program has a function too large for O3.
 #   io   a proved hello on std (prove-io.crates), built with --prove and without it: both print
 #        `Hello, world!`; with RATTLE_SHIM_LOG=2, the proved one's write goes through the runtime's shim (the
 #        Linux-call layer) and the unproved one's doesn't (std's libSystem layer).
@@ -142,6 +142,11 @@ END
     [ -x "$d/app-O3" ] && [ "$a" = "$b" ]; check o3/same $? "exit $a with -O3, $b without"
     grep -qE 'generators: [1-9][0-9]* functions from O3, [1-9][0-9]* from Quick, [1-9][0-9]* from the baseline' "$d/-O3.log"
     check o3/generators $? "$(grep -o 'generators: .*' "$d/-O3.log")"
+    # The passes over MIR changed the program: the optimizer rewrote functions, and pruning left fewer of them.
+    line=$(grep -o 'passes: the optimizer rewrote .*' "$d/-O3.log")
+    read -r rewritten before after < <(echo "$line" | sed -nE 's/.* rewrote ([0-9]+) functions; ([0-9]+) functions before, ([0-9]+) after.*/\1 \2 \3/p')
+    [ "${rewritten:-0}" -gt 0 ] && [ "${after:-0}" -gt 0 ] && [ "$after" -lt "${before:-0}" ]
+    check o3/passes $? "$line"
     ;;
   std)
     d=$work/std

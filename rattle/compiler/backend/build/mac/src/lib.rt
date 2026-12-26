@@ -8,15 +8,22 @@
 #![targets("x86_64-linux", "aarch64-macos")]
 #![never_panics]
 
-ghost { from Rattle.mac_objects.specs.Program use IsMacProgramOf };
+ghost { from Rattle.mac_objects.specs.Program use IsMacProgramOf, IsOptimizedMacProgramOf };
 ghost { from RattleLemmas.Results use IfOk };
 
 use base::ItemId;
 use codegen::{BuildError, ProvedBackend, Unit, executable_beside};
 use lanes::context;
 use limits::CompilationConfig;
+use mir_library::{Bodies, Library};
+use mir_optimizer::{Budget, Outgrown};
 use object::Object;
+use optimizing_mir::optimize::{finish, remove_atomics};
+use optimizing_mir::rewrites::program_runs;
+use optimizing_mir::signature::crates_suit;
 use pool::Pool;
+use profile::Profile;
+use rewrite::Rewrite;
 use runtime::RuntimeConfig;
 
 /// The objects of the whole program, with every function of `crates`, also those that `main` can't reach. The program calls no
@@ -51,4 +58,62 @@ where
         pool,
     )?;
     unlinked.with_macos_runtime(crates, limits, config)
+}
+
+/// The objects, with what the passes over MIR did, for the build's notes.
+#[derive(Drop)]
+pub struct Optimized {
+    pub objects: Vec<Object>,
+    /// The MIR whose code the objects hold.
+    pub units: Vec<Unit>,
+    pub runs: Vec<Rewrite>,
+}
+
+/// The same as `mac_objects`, of the MIR that the passes over MIR make of `crates`: those of an -O3 build, without the ones
+/// that are only for a library. `hints` needn't be trusted.
+pub fn optimized_mac_objects<level l, B: ProvedBackend + Send + Drop>(
+    crates: &[Unit],
+    hints: &[Bodies],
+    main: ItemId,
+    limits: CompilationConfig,
+    config: RuntimeConfig,
+    is_whole_program: bool,
+    profile: &Profile,
+    backends: &mut Vec<B>,
+    pool: &Pool,
+) -> Result<Optimized, BuildError>
+where
+    l >= 1,
+    logic l
+    requires never_panics { (call : _) → (it : _) → (id : _) → (function : _) → (layouts : _) → (signatures : _) → B-ProvedBackend.compile_proved-allows call it id function layouts signatures panic → ⊥ }
+    ensures { IfOk result λ it. IsOptimizedMacProgramOf limits config crates.now main it.objects }
+{
+    if !crates_suit(crates, main) {
+        return Err(BuildError::NoMain);
+    }
+    // A program that starts a thread keeps its atomics.
+    let mut removes_atomics = true;
+    let plain = remove_atomics(crates, &mut removes_atomics);
+    let source = plain.as_slice();
+    let library = Library::of_functions(hints, limits);
+    let outgrown = Outgrown::none();
+    let runs = program_runs(
+        crates,
+        source,
+        &library,
+        limits,
+        Budget::large(),
+        is_whole_program,
+        removes_atomics,
+        profile,
+        &outgrown,
+        pool,
+    );
+    let finished = finish(source, &runs, main, limits, pool)?;
+    let objects = mac_objects(&finished.units, main, limits, config, backends, pool)?;
+    Ok(Optimized {
+        objects,
+        units: finished.units,
+        runs,
+    })
 }
